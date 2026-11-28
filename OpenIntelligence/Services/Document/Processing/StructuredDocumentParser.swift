@@ -892,7 +892,20 @@ actor StructuredDocumentParser {
                 let box = table.boundingRegion.normalizedPath.boundingBox
                 let runs = TextLayerTableDetector.segmentCount(in: box, words: words)
                 let cells = Set(table.rows.flatMap { $0 }.map { "\($0.rowRange):\($0.columnRange)" }).count
-                if Double(cells) >= Double(runs) * 0.7 { keptBoxes.append(box) } else { weakTables.append((index, box)) }
+                // Vision's grid can hold enough cells and still have too few columns (5.9, 2026-11-28): it read the PAH
+                // paper's Table 7, seven columns, as six, so values sat under their neighbours' names. When the text
+                // layer's words inside its box make a table of more columns, its own table is used instead.
+                let visionColumns = (table.rows.flatMap { $0 }.map(\.columnRange.upperBound).max() ?? -1) + 1
+                let padded = box.insetBy(dx: -0.004, dy: -0.004)
+                let layerColumns =
+                    TextLayerTableDetector.tables(
+                        in: words.filter { padded.contains(CGPoint(x: $0.box.midX, y: $0.box.midY)) }
+                    ).first?.rows.first?.count ?? 0
+                if Double(cells) >= Double(runs) * 0.7, layerColumns <= visionColumns {
+                    keptBoxes.append(box)
+                } else {
+                    weakTables.append((index, box))
+                }
             }
             // Prose paragraphs are not searched either (12 or more words, under a quarter of them numbers): justified
             // text has wide word gaps, and the PAH paper's right column became four columns of a 9-column table beside

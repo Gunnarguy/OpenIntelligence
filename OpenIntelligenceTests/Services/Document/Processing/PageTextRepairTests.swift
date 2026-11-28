@@ -76,7 +76,8 @@ final class PageTextRepairTests: XCTestCase {
     func testEverythingHeldGivesNothing() {
         let items = [TextLayerWord(text: "word", box: CGRect(x: 0.1, y: 0.5, width: 0.05, height: 0.01))]
         XCTAssertEqual(
-            StructuredDocumentParser.uncoveredBlocks(items: items, covered: [CGRect(x: 0, y: 0, width: 1, height: 1)]).count,
+            StructuredDocumentParser.uncoveredBlocks(items: items, covered: [CGRect(x: 0, y: 0, width: 1, height: 1)])
+                .count,
             0)
     }
 
@@ -109,7 +110,9 @@ final class PageTextRepairTests: XCTestCase {
                 var x = cell.x
                 return cell.text.split(separator: " ").map { word in
                     defer { x += CGFloat(word.count) * 0.008 + 0.004 }
-                    return TextLayerWord(text: String(word), box: CGRect(x: x, y: line.y, width: CGFloat(word.count) * 0.008, height: 0.01))
+                    return TextLayerWord(
+                        text: String(word),
+                        box: CGRect(x: x, y: line.y, width: CGFloat(word.count) * 0.008, height: 0.01))
                 }
             }
         }
@@ -137,6 +140,58 @@ final class PageTextRepairTests: XCTestCase {
     /// A value wrapped under its cell, then a label-only line, must not end the table (5.8, 2026-11-12): the region was
     /// joined only while each line overlapped the line above, and "(57.2)" under the third column shares no width with a
     /// label at the left, so JAMA's Table 1 split in two and its second half lost its header.
+    /// The PAH paper's Table 7 as its text layer places it (page 9, read 2026-11-28 with the last-character trim): an
+    /// empty corner over the row labels, names over units over a third line ("FL" / "(mg/" / "kg)"), and each label on
+    /// two lines ("Sample" over "A"), the second set in under the first. It was stored with six columns, values under
+    /// their neighbours' names and "A Sample 0.23 B" as a label (5.9).
+    func testATableWithAnEmptyCornerAndTwoLineLabelsKeepsEveryValueUnderItsColumn() {
+        func word(_ text: String, _ minX: CGFloat, _ midY: CGFloat, _ maxX: CGFloat) -> TextLayerWord {
+            TextLayerWord(text: text, box: CGRect(x: minX, y: midY - 0.0049, width: maxX - minX, height: 0.0098))
+        }
+        let words = [
+            word("NaP", 0.162, 0.874, 0.188), word("Phe", 0.219, 0.874, 0.243), word("Chr", 0.276, 0.874, 0.299),
+            word("FL", 0.333, 0.874, 0.348), word("AcPy", 0.380, 0.874, 0.412), word("Pyr", 0.444, 0.874, 0.465),
+            word("(mg/kg)", 0.150, 0.861, 0.199), word("(mg/kg)", 0.207, 0.861, 0.256),
+            word("(mg/kg)", 0.263, 0.861, 0.312), word("(mg/", 0.326, 0.861, 0.356),
+            word("(mg/kg)", 0.372, 0.861, 0.421), word("(mg/kg)", 0.429, 0.861, 0.479),
+            word("kg)", 0.331, 0.848, 0.350),
+            word("Sample", 0.097, 0.830, 0.140), word("0.13", 0.163, 0.827, 0.188), word("0.08", 0.276, 0.827, 0.300),
+            word("A", 0.109, 0.818, 0.118),
+            word("Sample", 0.097, 0.805, 0.140), word("0.23", 0.163, 0.802, 0.186), word("0.12", 0.220, 0.802, 0.244),
+            word("0.09", 0.329, 0.802, 0.353), word("B", 0.109, 0.793, 0.116),
+            word("Sample", 0.097, 0.780, 0.140), word("0.08", 0.385, 0.780, 0.408), word("0.46", 0.443, 0.780, 0.465),
+            word("C", 0.109, 0.774, 0.126),
+            word("Sample", 0.097, 0.755, 0.140), word("0.48", 0.163, 0.752, 0.186), word("0.09", 0.220, 0.752, 0.243),
+            word("0.13", 0.276, 0.752, 0.300), word("D", 0.109, 0.742, 0.118),
+            word("Sample", 0.097, 0.730, 0.140), word("0.09", 0.220, 0.727, 0.244), word("0.06", 0.329, 0.727, 0.353),
+            word("E", 0.109, 0.724, 0.126),
+        ]
+        let tables = TextLayerTableDetector.tables(in: words)
+        XCTAssertEqual(tables.count, 1)
+        guard let table = tables.first else { return }
+        XCTAssertEqual(
+            table.header,
+            ["", "NaP (mg/kg)", "Phe (mg/kg)", "Chr (mg/kg)", "FL (mg/ kg)", "AcPy (mg/kg)", "Pyr (mg/kg)"])
+        XCTAssertEqual(table.rows.count, 5)
+        XCTAssertEqual(table.rows.first, ["Sample A", "0.13", "", "0.08", "", "", ""])
+        XCTAssertEqual(table.rows[2], ["Sample C", "", "", "", "", "0.08", "0.46"])
+        XCTAssertEqual(table.rows[4], ["Sample E", "", "0.09", "", "0.06", "", ""])
+    }
+
+    /// A header phrase over one column ("Spiking level (ug/g)", the PAH paper's Table 3) stays one cell: its words are a
+    /// word space apart, where unit lines under neighbouring names are a column gap apart (5.9).
+    func testAHeaderPhraseIsNotSplitAcrossColumns() {
+        let words = layout([
+            (0.90, [(0.10, "PAH"), (0.30, "Spiking level"), (0.50, "Recovery (%)"), (0.70, "CV (%)")]),
+            (0.87, [(0.10, "NaP"), (0.30, "0.10"), (0.50, "101.36"), (0.70, "9.62")]),
+            (0.85, [(0.10, "AcPy"), (0.30, "0.05"), (0.50, "96.73"), (0.70, "9.54")]),
+            (0.83, [(0.10, "AcP"), (0.30, "0.05"), (0.50, "98.9"), (0.70, "4.22")]),
+            (0.81, [(0.10, "Flu"), (0.30, "0.05"), (0.50, "97.1"), (0.70, "3.10")]),
+        ])
+        let table = TextLayerTableDetector.tables(in: words).first
+        XCTAssertEqual(table?.header, ["PAH", "Spiking level", "Recovery (%)", "CV (%)"])
+    }
+
     func testAWrappedValueThenALabelLineDoNotSplitTheTable() {
         let words = layout([
             (0.90, [(0.10, "Characteristic"), (0.30, "Group A"), (0.50, "Group B"), (0.70, "SMD")]),
@@ -158,7 +213,14 @@ final class PageTextRepairTests: XCTestCase {
     func testTwoColumnsOfProseAreNotATable() {
         var lines: [(y: CGFloat, cells: [(x: CGFloat, text: String)])] = []
         for index in 0..<12 {
-            lines.append((0.9 - CGFloat(index) * 0.014, [(0.08, "the results of the study were consistent"), (0.55, "across every group that was measured here")]))
+            lines.append(
+                (
+                    0.9 - CGFloat(index) * 0.014,
+                    [
+                        (0.08, "the results of the study were consistent"),
+                        (0.55, "across every group that was measured here"),
+                    ]
+                ))
         }
         XCTAssertEqual(TextLayerTableDetector.tables(in: layout(lines)), [])
     }
@@ -166,13 +228,18 @@ final class PageTextRepairTests: XCTestCase {
     // MARK: - Running lines
 
     func testAFooterWithAnEnDashMatchesItsNormalizedLine() {
-        let pages = (1...6).map { (page: $0, text: "Body text on page \($0).\nBiochemical Society Transactions (2021) 49 541\u{2013}550") }
+        let pages = (1...6).map {
+            (page: $0, text: "Body text on page \($0).\nBiochemical Society Transactions (2021) 49 541\u{2013}550")
+        }
         let keys = DocumentProcessor.runningLineKeys(in: pages)
-        XCTAssertTrue(DocumentProcessor.isRunningLine("Biochemical Society Transactions (2021) 49 541-550", runningKeys: keys))
+        XCTAssertTrue(
+            DocumentProcessor.isRunningLine("Biochemical Society Transactions (2021) 49 541-550", runningKeys: keys))
     }
 
     func testABareWebAddressOnEveryPageIsARunningLine() {
-        let pages = (1...6).map { (page: $0, text: "Results on page \($0) were reported.\nwww.impactjournals.com/oncotarget") }
+        let pages = (1...6).map {
+            (page: $0, text: "Results on page \($0) were reported.\nwww.impactjournals.com/oncotarget")
+        }
         let keys = DocumentProcessor.runningLineKeys(in: pages)
         XCTAssertTrue(DocumentProcessor.isRunningLine("www.impactjournals.com/oncotarget", runningKeys: keys))
         XCTAssertFalse(DocumentProcessor.isBareWebAddress("see www.example.com for details"))
@@ -207,10 +274,14 @@ final class PageTextRepairTests: XCTestCase {
     }
 
     func testABoxThatMisreadOneWordStillHoldsIt() {
-        let words = (0..<10).map { TextLayerWord(text: "word\($0)", box: CGRect(x: 0.05 + CGFloat($0) * 0.04, y: 0.5, width: 0.03, height: 0.01)) }
+        let words = (0..<10).map {
+            TextLayerWord(
+                text: "word\($0)", box: CGRect(x: 0.05 + CGFloat($0) * 0.04, y: 0.5, width: 0.03, height: 0.01))
+        }
         var said = Set(words.map { $0.text.lowercased() })
         said.remove("word3")  // OCR read it differently
-        let region = StructuredDocumentParser.CoveredRegion(box: CGRect(x: 0, y: 0.4, width: 1, height: 0.2), words: said)
+        let region = StructuredDocumentParser.CoveredRegion(
+            box: CGRect(x: 0, y: 0.4, width: 1, height: 0.2), words: said)
         XCTAssertEqual(StructuredDocumentParser.uncoveredBlocks(items: words, regions: [region]).count, 0)
     }
 
@@ -237,7 +308,8 @@ final class PageTextRepairTests: XCTestCase {
     }
 
     func testAJoinRefusedAcrossALineBreakDoesNotCountTowardTheGate() {
-        let page = "Both authors prepared all of the gures shown here, and the media were de\nned in the methods section above."
+        let page =
+            "Both authors prepared all of the gures shown here, and the media were de\nned in the methods section above."
         XCTAssertEqual(LigatureRepair.repair(page), page, "only one repair can apply, so the page is not repaired")
     }
 
@@ -252,7 +324,10 @@ final class PageTextRepairTests: XCTestCase {
         let long = "mitochondrial disorders with stroke like episodes"
         let words = layout(
             (0..<5).map { index in
-                (0.9 - CGFloat(index) * 0.02, [(0.05, "Agent\(index)"), (0.15, long), (0.62, "10 mg"), (0.75, "0.1\(index)")])
+                (
+                    0.9 - CGFloat(index) * 0.02,
+                    [(0.05, "Agent\(index)"), (0.15, long), (0.62, "10 mg"), (0.75, "0.1\(index)")]
+                )
             })
         let table = TextLayerTableDetector.tables(in: words).first
         XCTAssertEqual(table?.rows.first?[1], long, "a long cell is a cell, not the page's other column")
@@ -288,7 +363,8 @@ final class PageTextRepairTests: XCTestCase {
             CGRect(x: 0.05, y: 0.5, width: 0.4, height: 0.4), CGRect(x: 0.55, y: 0.1, width: 0.4, height: 0.8),
             CGRect(x: 0.05, y: 0.1, width: 0.4, height: 0.3),
         ]
-        XCTAssertEqual(StructuredDocumentParser.inPageOrder(elements, boxes: boxes, flow: [0, 1]), ["left", "TABLE", "right"])
+        XCTAssertEqual(
+            StructuredDocumentParser.inPageOrder(elements, boxes: boxes, flow: [0, 1]), ["left", "TABLE", "right"])
     }
 
     func testUnspacedScriptsAndSequencesAreNotRunTogetherWords() {
@@ -300,18 +376,22 @@ final class PageTextRepairTests: XCTestCase {
         XCTAssertTrue(DocumentProcessor.textLayerLacksWordSpaces(runTogether))
     }
 
-
     func testAFooterOfTextAndAPageNumberStaysARunningLine() {
         // Refuting review, 2026-11-08: trimming a page token off the key took a footer's only number away, so
         // "Smith et al. 12" stopped being a running line. The trim is gone; this keeps it gone.
-        let pages = (1...20).map { (page: $0, text: "Body text of page \($0) with no repeats.\nSmith et al. \($0 + 10)") }
-        XCTAssertTrue(DocumentProcessor.isRunningLine("Smith et al. 15", runningKeys: DocumentProcessor.runningLineKeys(in: pages)))
+        let pages = (1...20).map {
+            (page: $0, text: "Body text of page \($0) with no repeats.\nSmith et al. \($0 + 10)")
+        }
+        XCTAssertTrue(
+            DocumentProcessor.isRunningLine(
+                "Smith et al. 15", runningKeys: DocumentProcessor.runningLineKeys(in: pages)))
     }
 
     func testARepeatedSectionHeadingWithoutANumberStaysContent() {
         let pages = (1...6).map { (page: $0, text: "Dosage and Administration\nTake \($0) tablets with water.") }
         XCTAssertFalse(
-            DocumentProcessor.isRunningLine("Dosage and Administration", runningKeys: DocumentProcessor.runningLineKeys(in: pages)))
+            DocumentProcessor.isRunningLine(
+                "Dosage and Administration", runningKeys: DocumentProcessor.runningLineKeys(in: pages)))
     }
 
     func testPdfplumbersTextStrategyReadsAnAlignedGrid() {
@@ -320,7 +400,8 @@ final class PageTextRepairTests: XCTestCase {
             let top = 100.0 + Double(line) * 12
             return TextLayerWord(
                 text: text,
-                box: CGRect(x: x / 612, y: (792 - top - 9) / 792, width: Double(text.count) * 5 / 612, height: 9.0 / 792),
+                box: CGRect(
+                    x: x / 612, y: (792 - top - 9) / 792, width: Double(text.count) * 5 / 612, height: 9.0 / 792),
                 pageSize: CGSize(width: 612, height: 792))
         }
         let words = [
@@ -355,7 +436,10 @@ final class PageTextRepairTests: XCTestCase {
     func testMarginaliaKeepsAColumnsLastLinesInTheFooterZone() {
         let elements: [StructuredElement] = [
             .paragraph(text: "Body text of the page, a long paragraph.", pageNumber: 7),
-            .paragraph(text: "Growth of B. lactis HN019 was assessed in a bioreactor on medium 4 under controlled and fixed conditions of pH,", pageNumber: 7),
+            .paragraph(
+                text:
+                    "Growth of B. lactis HN019 was assessed in a bioreactor on medium 4 under controlled and fixed conditions of pH,",
+                pageNumber: 7),
             .paragraph(text: "Frontiers in Bioengineering and Biotechnology", pageNumber: 7),
         ]
         let boxes: [CGRect?] = [
@@ -372,11 +456,17 @@ final class PageTextRepairTests: XCTestCase {
     private func pageWords(footnoteBox: CGRect) -> [TextLayerWord] {
         var words: [TextLayerWord] = []
         for row in 0..<60 {
-            words.append(TextLayerWord(text: "body", box: CGRect(x: 0.1, y: 0.2 + Double(row) * 0.012, width: 0.05, height: 0.012)))
+            words.append(
+                TextLayerWord(
+                    text: "body", box: CGRect(x: 0.1, y: 0.2 + Double(row) * 0.012, width: 0.05, height: 0.012)))
         }
         for row in 0..<4 {
-            words.append(TextLayerWord(
-                text: "note", box: CGRect(x: footnoteBox.minX + 0.01, y: footnoteBox.minY + Double(row) * 0.009, width: 0.04, height: 0.009)))
+            words.append(
+                TextLayerWord(
+                    text: "note",
+                    box: CGRect(
+                        x: footnoteBox.minX + 0.01, y: footnoteBox.minY + Double(row) * 0.009, width: 0.04,
+                        height: 0.009)))
         }
         return words
     }
@@ -384,11 +474,16 @@ final class PageTextRepairTests: XCTestCase {
     func testAFootnoteAtTheFootOfAColumnGoesAfterTheBody() {
         let footnoteBox = CGRect(x: 0.05, y: 0.05, width: 0.4, height: 0.05)
         let elements: [StructuredElement] = [
-            .paragraph(text: "Goodwin presents snippets annotated to show when the gaze of a listener turns to meet", pageNumber: 1),
+            .paragraph(
+                text: "Goodwin presents snippets annotated to show when the gaze of a listener turns to meet",
+                pageNumber: 1),
             .paragraph(text: "1 Research conducted during an internship.", pageNumber: 1),
             .paragraph(text: "the gaze of the speaker, and the speaker pauses.", pageNumber: 1),
         ]
-        let boxes: [CGRect?] = [CGRect(x: 0.05, y: 0.2, width: 0.4, height: 0.6), footnoteBox, CGRect(x: 0.55, y: 0.2, width: 0.4, height: 0.6)]
+        let boxes: [CGRect?] = [
+            CGRect(x: 0.05, y: 0.2, width: 0.4, height: 0.6), footnoteBox,
+            CGRect(x: 0.55, y: 0.2, width: 0.4, height: 0.6),
+        ]
         let order = StructuredDocumentParser.withFootnotesLastAndSentencesJoined(
             order: [0, 1, 2], elements: elements, boxes: boxes, words: pageWords(footnoteBox: footnoteBox))
         XCTAssertEqual(order, [0, 2, 1])
@@ -405,7 +500,8 @@ final class PageTextRepairTests: XCTestCase {
             CGRect(x: 0.55, y: 0.6, width: 0.4, height: 0.3),
         ]
         XCTAssertEqual(
-            StructuredDocumentParser.withFootnotesLastAndSentencesJoined(order: [0, 1, 2], elements: elements, boxes: boxes, words: []),
+            StructuredDocumentParser.withFootnotesLastAndSentencesJoined(
+                order: [0, 1, 2], elements: elements, boxes: boxes, words: []),
             [0, 2, 1])
     }
 
@@ -421,7 +517,8 @@ final class PageTextRepairTests: XCTestCase {
             .paragraph(text: "Patients were then randomised to two arms.", pageNumber: 1),
         ]
         XCTAssertEqual(
-            StructuredDocumentParser.withFootnotesLastAndSentencesJoined(order: [0, 1, 2], elements: withList, boxes: boxes, words: []),
+            StructuredDocumentParser.withFootnotesLastAndSentencesJoined(
+                order: [0, 1, 2], elements: withList, boxes: boxes, words: []),
             [0, 1, 2])
         let withTitle: [StructuredElement] = [
             .paragraph(text: "Materials and methods", pageNumber: 1),
@@ -429,7 +526,8 @@ final class PageTextRepairTests: XCTestCase {
             .paragraph(text: "Samples were collected in 2019.", pageNumber: 1),
         ]
         XCTAssertEqual(
-            StructuredDocumentParser.withFootnotesLastAndSentencesJoined(order: [0, 1, 2], elements: withTitle, boxes: boxes, words: []),
+            StructuredDocumentParser.withFootnotesLastAndSentencesJoined(
+                order: [0, 1, 2], elements: withTitle, boxes: boxes, words: []),
             [0, 1, 2])
     }
 
