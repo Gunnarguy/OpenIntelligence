@@ -282,6 +282,8 @@ confidence: high]`
 
 **Also 2026-11-13.** Two switches in `RetrievalAblation` for paired runs: `answerFirst` (Deep Think's and Maximum's final step open with a one-sentence answer and never call a given value missing) and `maximumSourcePassages` (Maximum's final step reads the top retrieved passages beside its claim bank). `EvidenceReachBenchmarkTests` asks Maximum answers on path `m`. A third, `draftAbstainNeedsFailedClaim`, lets the source-only check's drafting model flag an answer Needs Verification only when one of its claims failed its check (`SourceOnlyAnswerService`). `[evidence_level: code_verified, confidence: high]`
 
+**2026-11-28, for 5.9.** `tableCell`: Deep Think's final step is given the one table cell whose row and column labels use only words of the question, read word for word from the routed passages' table lines with its `[S#]` label (`TableCellLookup`); off, the final step reads passages and notes alone. Measured in `BenchmarkRuns/2026-11-28-table-cell`. `[evidence_level: code_verified and test_verified (TableCellLookupTests), confidence: high]`
+
 ## MMR and the passages' vectors (corrected 2026-10-14, for 5.7)
 
 The vector store hands passages back without their vectors (`BNNSVectorDatabase` keeps the vectors in
