@@ -2153,3 +2153,27 @@ way. The regression stays open on the roadmap. `[evidence_level: measured, confi
 5.9 writes) as a citation; the old pattern undercounted both builds (Standard answers with a citation, 158 questions:
 5.8 157, 5.9 154 after the change). A second limit is recorded, not changed: `holds` finds the cell anywhere in a long
 write-up, so a wrong stated value can pass when the answer quotes raw table text (two such cases here, both 5.8's).
+
+### 2026-11-27 to 11-28 Deep Think with 5.8's answer-first prompt put back, candidate A (`2026-11-27-deepthink-58-wording`, `2026-11-28-0553-answer-modes-twice-maximum-shipped-59dt58`, `2026-11-28-0646-answer-modes-twice-deepThink-shipped-59dt58`)
+
+Candidate A restores 5.8's `answerFirstInstruction` and its second copy in the source-passages prompt word for word
+(`AgenticOrchestrator+ReasoningChain.swift` only; commit b95631e3 on no branch), on 5.9's code. iOS 27.0 Simulators,
+Apple's on-device model, window 8,192, patched demo copies; table eighths in two lanes. `[evidence_level: measured]`
+
+| | 5.8 | 5.9 | 5.9 + label fix | A |
+|---|---|---|---|---|
+| Deep Think, 158 table questions | 139 | 131 | 137 | 135 (against 5.8 +2 / -6, p = 0.29; against 5.9 +9 / -5, p = 0.42) |
+| Ask twice, Maximum (20, two asks) | | 19, 20 | 19, 18 | 20, 20 |
+| Ask twice, Deep Think (20, two asks) | | 20, 20 | 20, 20 | 20, 20 |
+| Answers opening with 5.8's phrase as a heading | 14 of 158 | 0 | | 15 of 158 |
+
+By the rule written before the runs (README in the folder: at least 139 and gains >= losses against 5.8; above 131;
+Maximum asked twice at least 39 of 40), A fails the first clause and no app code changed. A wins back 8 of 5.9's 10
+losses and loses 4 questions both 5.8 and 5.9 had right; its six losses against 5.8 are row and column choices, one
+label-copy list, and one scorer artefact (`findings.md`). 5.8's wording also brings back the heading defect 5.9 removed.
+A and 5.8 share their Deep Think prompts and still disagree on 8 of 158, so the 5.9 drop cannot be pinned on the wording
+and may be partly run-to-run variation [inferred: no build has been run twice on the 158]. `[confidence: medium]`
+
+Run notes: the hold waited 23:00 to 02:03 for a game to close; free disk fell to 4 GiB during the imports, and the
+shut-down "OI ask twice" Simulator and 81 old phone-evidence pulls (moved to the SD card, owner's word, checksum
+checked) made room; no step failed. The question file is kept in the folder (`queries.jsonl`) for rescoring.

@@ -139,6 +139,16 @@ runs (+3 / -5 against 5.8; Maximum ask twice 19, 18 against 19, 20), so no app c
 fresh session: restore 5.8's answer-first wording as one sentence without the colon, measure Deep Think and Maximum
 separately (Maximum shares the sentence), and look at the "No. (%)" partial in both modes.
 
+**Measured and not kept (2026-11-28 07:47): candidate A, 5.8's answer-first string and its second copy put back word for
+word (`BenchmarkRuns/2026-11-27-deepthink-58-wording/`, ledger entry "Deep Think with 5.8's answer-first prompt put
+back").** Deep Think on the 158 table questions 135 (5.8 139, 5.9 131; against 5.8 +2 / -6), so it fails the rule written
+before the runs; Maximum asked twice 20, 20; Deep Think asked twice 20, 20 [measured]. 5.8's wording also brings back
+the heading defect (15 of 158 answers open with its phrase; 5.9 0). No app code changed. Two wordings (label fix 137,
+A 135) both land between 5.9 and 5.8, and A and 5.8 (same prompts) still disagree on 8 of 158, so the 5.9 drop may be
+partly run-to-run variation [inferred]. Next action: the owner's call between (a) running 5.9 twice on the 158 (about 4 h,
+about 10 GiB free) to size that spread before any further wording, and (b) accepting 5.9's wording as it stands. Then
+the 5.9 phone pass (not done: on 11-27 only one launch at 14:22 reached the journal), then he submits.
+
 **5.9 is open and items 1 to 7 and 9 of the 5.9 proposal are built (b2d121fc, pushed), at the owner's word
 ("Proceed: implement until this is all said and done").** `## 5.9` is open in `CHANGELOG.md` (5.8's heading dated
 November 21, 2026); `Docs/SHIPPED_VERSION.json` preparing is 5.9; no 5.9 record exists in App Store Connect and no

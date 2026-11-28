@@ -27,8 +27,9 @@ very clear"). So:
 The triage: 1 closed on recorded evidence, 44 for the agent (unit and UI tests, the iOS 27 Simulator demo copy, code
 checks), 21 moved to Future Backlog (unbuilt, or proof needs an event he cannot cause), the rest covered below.
 
-Before the phone pass: a development build of the final commit installed over Wi-Fi; Settings, Developer logging on;
-the X-Ray on. The first launch of that build is part of step 1 (the reranker's first load).
+Before the phone pass: a development build of the final commit installed over Wi-Fi; the X-Ray on (Settings ›
+General › the Appearance card › Telemetry HUD). There is no logging switch: the journal records by itself in every Debug build
+(`VerificationJournal.isEnabled`), and `install_to_phone.py` builds Debug (corrected 2026-11-27). The first launch of that build is part of step 1 (the reranker's first load).
 
 Phone:
 
