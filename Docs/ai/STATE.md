@@ -169,10 +169,16 @@ read against the page [measured]. Proven on two tables; Table 2's "CV (%)" over 
 history line: 8a304aa1, `VersionHistoryTests` 3 of 3. On 09d8b464: unit suite 1,958 run, 23 skipped, 0 failures
 [test_verified]; smoke build succeeded [build_verified]. His phone has 5.9 (1938.291156) = 2bb17bac, without these.
 
-**Exact next action:** ask him, in this order: push main; then whether to spend about 5 hours on Deep Think's 158 table
-questions on a library imported by this build (`BenchmarkRuns/2026-11-28-table-cell/run.sh` is the template, 131 against
-5.8's 139, the only known 5.9 regression, not re-measured); then whether to install this build on his phone (never during
-his phone pass). SourceOnly replacing Deep Think answers is a separate finding with no approval. Then the 5.9 phone pass and
+**Running since 2026-11-29 14:04 at his word ("This needs to be fully squared off before I even consider doing anything with
+5.9"): is Deep Think's table drop (131 against 139 of 158) real?** `BenchmarkRuns/2026-11-29-dt-square` (rule in README.md,
+script `run2.sh`, `progress.log`; done markers, so restarting the script resumes; `pgrep -fl dt-square` must be empty first).
+5.9 on all 158, then 26 flipping questions four times each on 5.9 and 5.8. It stops for a running game and resumes after.
+The first script stopped itself at 14:00: its game test matched a shell command that named the game's path (`run2.sh` reads
+running apps only). Nothing else on 5.9 moves until it ends in closed, real or not settled.
+
+**Exact next action:** when `progress.log` says RUN DONE, score (`merge.py`, `scripts/evidence_reach.py answers`), apply the
+rule, write findings, ledger, the Notion row (42549a74d54f810b93bfef1fdb0b6952) and this file. Then his calls: push main (3
+commits), install on his phone (never during his phone pass). SourceOnly replacing Deep Think answers is a separate finding with no approval. Then the 5.9 phone pass and
 he submits.
 
 **5.9 is open and items 1 to 7 and 9 of the 5.9 proposal are built (b2d121fc, pushed), at the owner's word
