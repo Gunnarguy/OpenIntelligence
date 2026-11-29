@@ -31,6 +31,8 @@ nonisolated enum TextLayerTableDetector {
         var text: String
         var box: CGRect
         var wordCount: Int
+        /// Each word's text and box, so a segment that crosses a column boundary can be placed word by word.
+        var words: [(text: String, box: CGRect)] = []
         /// Six or more words over a quarter of the page wide: running text, either a long cell or the other column of
         /// a two-column page beside the table.
         var isProse: Bool { wordCount >= 6 && box.width > 0.25 }
@@ -74,9 +76,10 @@ nonisolated enum TextLayerTableDetector {
                     last.text += " " + word.text
                     last.box = last.box.union(word.box)
                     last.wordCount += 1
+                    last.words.append((word.text, word.box))
                     segments[segments.count - 1] = last
                 } else {
-                    segments.append(Segment(text: word.text, box: word.box, wordCount: 1))
+                    segments.append(Segment(text: word.text, box: word.box, wordCount: 1, words: [(word.text, word.box)]))
                 }
             }
             let cells = segments.filter { !$0.isProse }
@@ -92,6 +95,28 @@ nonisolated enum TextLayerTableDetector {
         let inside = words.filter { box.contains(CGPoint(x: $0.box.midX, y: $0.box.midY)) }
         return lines(of: inside).reduce(0) { $0 + $1.cellCount }
     }
+
+    /// The table the words inside `box` make, when it has more columns than the one Vision read there and holds nearly all
+    /// of those words (`minimumHeld`); nil otherwise (5.9, 2026-11-29). Only words whose centre is in the box are read, so
+    /// text beside the table cannot enter its rows: searched over the whole page, the PAH paper's Table 7 took in the
+    /// reference list printed beside it, and "D", sharing its line with a reference, was no longer a label's second line.
+    static func table(
+        inside box: CGRect, words: [TextLayerWord], moreColumnsThan visionColumns: Int, minimumHeld: Double = 0.8
+    ) -> Table? {
+        let region = wordRegion(of: box)
+        let inside = words.filter { region.contains(CGPoint(x: $0.box.midX, y: $0.box.midY)) }
+        guard let table = tables(in: inside).first, let columns = table.rows.first?.count, columns > visionColumns else {
+            return nil
+        }
+        let held = ((table.header ?? []) + table.rows.flatMap { $0 }).reduce(0) {
+            $0 + $1.split(whereSeparator: \.isWhitespace).count
+        }
+        return Double(held) >= Double(inside.count) * minimumHeld ? table : nil
+    }
+
+    /// A Vision table box with the margin its edge words need: Vision draws the box to the glyphs, the text layer gives
+    /// each word its line's height.
+    static func wordRegion(of box: CGRect) -> CGRect { box.insetBy(dx: -0.004, dy: -0.004) }
 
     /// Tables on a page from its text-layer words, largest first. A table needs at least 4 body rows of 3 or more cells
     /// and numbers in at least a quarter of its body cells, so running text, reference lists and two-column prose are
@@ -109,6 +134,10 @@ nonisolated enum TextLayerTableDetector {
         var current: [Line] = []
         var pending: [Line] = []
         func close() {
+            // A last row's wrapped line (a label's second line just under it) is the table's, not text after it (5.9).
+            if let last = current.last, let next = pending.first, last.box.minY - next.box.maxY < height * 0.6 {
+                current.append(next)
+            }
             if current.filter({ $0.cellCount >= 3 }).count >= 4 { regions.append(current) }
             current = []
             pending = []
@@ -211,6 +240,23 @@ nonisolated enum TextLayerTableDetector {
                 columns.append((span.0, span.1))
             }
         }
+        // A column at the table's edge that the defining lines leave out: an empty header corner over the row labels
+        // (the PAH paper's Table 7: six named columns over a seventh, unnamed one of "Sample A" to "Sample E"). Segments
+        // of the other lines that overlap no column and lie wholly before the first or after the last become one, when
+        // at least two lines have one there (5.9, 2026-11-28).
+        if let firstMinX = columns.first?.minX, let lastMaxX = columns.last?.maxX {
+            let others = lines.filter { line in !defining.contains { $0.box == line.box } }
+            for edge in [true, false] {
+                let outside = others.compactMap { line -> (CGFloat, CGFloat)? in
+                    let hits = line.segments.filter(belongs).filter { edge ? $0.box.maxX < firstMinX : $0.box.minX > lastMaxX }
+                    guard let first = hits.first else { return nil }
+                    let box = hits.dropFirst().reduce(first.box) { $0.union($1.box) }
+                    return (box.minX, box.maxX)
+                }
+                guard outside.count >= 2, let lo = outside.map(\.0).min(), let hi = outside.map(\.1).max() else { continue }
+                if edge { columns.insert((lo, hi), at: 0) } else { columns.append((lo, hi)) }
+            }
+        }
         guard columns.count >= 3 else { return nil }
 
         func column(of segment: Segment) -> Int {
@@ -239,11 +285,31 @@ nonisolated enum TextLayerTableDetector {
         }
         var rows: [[String]] = []
         var rowBoxes: [CGRect] = []
+        var labelBoxes: [CGRect?] = []
         for line in lines {
             var cells = Array(repeating: "", count: columns.count)
             var lineBox: CGRect? = nil
-            for segment in line.segments where belongs(segment) {
+            var labelBox: CGRect? = nil
+            // A segment whose words sit in different columns is placed word by word: unit lines under adjacent column
+            // names ("(mg/kg) (mg/kg) (mg/kg)") run together within a word gap and went whole to one column (5.9).
+            let placed: [Segment] = line.segments.filter(belongs).flatMap { segment -> [Segment] in
+                guard segment.words.count > 1, segment.words.count <= 4, !segment.isProse else { return [segment] }
+                let parts = segment.words.map { Segment(text: $0.text, box: $0.box, wordCount: 1, words: [$0]) }
+                // Only when each word sits in a column of its own, centred over it: units side by side under their
+                // column names, never a phrase that runs over a column's edge.
+                let indices = parts.map(column(of:))
+                guard Set(indices).count == parts.count else { return [segment] }
+                let inside = zip(parts, indices).allSatisfy { part, index in
+                    columns[index].minX <= part.box.midX && part.box.midX <= columns[index].maxX
+                }
+                // Set apart by more than a word space ("(mg/kg)  (mg/kg)"), not a phrase ("Spiking level (ug/g)").
+                let apart = zip(parts, parts.dropFirst()).allSatisfy { $1.box.minX - $0.box.maxX > height * 0.5 }
+                guard apart else { return [segment] }
+                return inside ? parts : [segment]
+            }
+            for segment in placed {
                 let index = column(of: segment)
+                if index == 0 { labelBox = labelBox?.union(segment.box) ?? segment.box }
                 cells[index] = cells[index].isEmpty ? segment.text : cells[index] + " " + segment.text
                 lineBox = lineBox?.union(segment.box) ?? segment.box
             }
@@ -255,6 +321,13 @@ nonisolated enum TextLayerTableDetector {
                 else { return false }
                 if cells[0].isEmpty { return true }
                 guard filled == 1 else { return false }
+                // A label's second line printed inside the width of the label above and set in from its start, as a
+                // centred two-line label is ("Sample" over "A"); a section label starts at the column's edge (5.9).
+                if let above = labelBoxes.last ?? nil, let labelBox,
+                    labelBox.minX > above.minX + height * 0.3, labelBox.maxX <= above.maxX + height * 0.3
+                {
+                    return true
+                }
                 return cells[0].first?.isLowercase == true || unfinished(rows[rows.count - 1][0])
             }()
             if continues, let lastBox = rowBoxes.last {
@@ -266,6 +339,7 @@ nonisolated enum TextLayerTableDetector {
             } else {
                 rows.append(cells)
                 rowBoxes.append(lineBox)
+                labelBoxes.append(labelBox)
             }
         }
         guard !rows.isEmpty else { return nil }

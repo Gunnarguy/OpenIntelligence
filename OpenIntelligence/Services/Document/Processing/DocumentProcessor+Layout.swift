@@ -115,6 +115,17 @@ extension DocumentProcessor {
             guard let selection = page.selection(for: range) else { continue }
             var bounds = selection.bounds(for: page)
             guard bounds.width > 0, bounds.height > 0 else { continue }
+            // A word's last character can report a box reaching to the next word (5.9, 2026-11-28): in the PAH paper's
+            // Table 7 the "3" of "0.13" is 29 points wide against about 4 for the others, and its height is inflated
+            // too, so the clamp below never fires. The number then sat over two columns and the table read two columns
+            // as one. A word wider than 0.7 of its height per character is checked: when its last character is over 2.5
+            // times the others' average width, the word ends a character and a half after that character starts, at
+            // the others' height. 763 of 96,912 words on 179 pages were checked, at no measurable cost.
+            if word.count >= 2, bounds.width / CGFloat(word.count) > bounds.height * 0.7,
+                let trimmed = Self.trimmedLastCharacter(range: range, word: bounds, page: page)
+            {
+                bounds = trimmed
+            }
             // A selection can report a box far wider than its characters (ijms page 1: "2020" 168 points wide, its centre
             // past the paragraph's edge, so the date was stored as "21 May"; 2026-11-08). Clamped to a width no glyph run
             // reaches: its height for every character.
@@ -137,6 +148,23 @@ extension DocumentProcessor {
             sized.pageSize = size
             return sized
         }
+    }
+
+    /// The word's bounds ending a character and a half past its last character's start, at the height of its other
+    /// characters, when that last character reports a box over 2.5 times their average width; nil otherwise (5.9).
+    private static func trimmedLastCharacter(range: NSRange, word: CGRect, page: PDFPage) -> CGRect? {
+        guard range.length >= 2,
+            let lastSelection = page.selection(for: NSRange(location: range.location + range.length - 1, length: 1)),
+            let restSelection = page.selection(for: NSRange(location: range.location, length: range.length - 1))
+        else { return nil }
+        let last = lastSelection.bounds(for: page)
+        let rest = restSelection.bounds(for: page)
+        guard rest.width > 0, rest.height > 0 else { return nil }
+        let perCharacter = rest.width / CGFloat(range.length - 1)
+        guard last.width > perCharacter * 2.5 else { return nil }
+        let maxX = last.minX + perCharacter * 1.5
+        guard maxX > word.minX else { return nil }
+        return CGRect(x: word.minX, y: rest.minY, width: maxX - word.minX, height: rest.height)
     }
 
     /// A digit run cut where its characters leave a visible gap, with each piece's bounds; nil when a character has no

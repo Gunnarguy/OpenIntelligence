@@ -134,6 +134,106 @@ final class PageTextRepairTests: XCTestCase {
         XCTAssertEqual(table.rows.count, 4)
     }
 
+    private func pageWord(_ text: String, _ minX: CGFloat, _ midY: CGFloat, _ maxX: CGFloat) -> TextLayerWord {
+        TextLayerWord(text: text, box: CGRect(x: minX, y: midY - 0.0049, width: maxX - minX, height: 0.0098))
+    }
+
+    /// The PAH paper's Table 7 as its text layer places it (page 9, read 2026-11-28 with the last-character trim): an
+    /// empty corner over the row labels, names over units over a third line ("FL" / "(mg/" / "kg)"), and each label on
+    /// two lines ("Sample" over "A"), the second set in under the first.
+    private var emptyCornerTableWords: [TextLayerWord] {
+        [
+            pageWord("NaP", 0.162, 0.874, 0.188), pageWord("Phe", 0.219, 0.874, 0.243),
+            pageWord("Chr", 0.276, 0.874, 0.299), pageWord("FL", 0.333, 0.874, 0.348),
+            pageWord("AcPy", 0.380, 0.874, 0.412), pageWord("Pyr", 0.444, 0.874, 0.465),
+            pageWord("(mg/kg)", 0.150, 0.861, 0.199), pageWord("(mg/kg)", 0.207, 0.861, 0.256),
+            pageWord("(mg/kg)", 0.263, 0.861, 0.312), pageWord("(mg/", 0.326, 0.861, 0.356),
+            pageWord("(mg/kg)", 0.372, 0.861, 0.421), pageWord("(mg/kg)", 0.429, 0.861, 0.479),
+            pageWord("kg)", 0.331, 0.848, 0.350),
+            pageWord("Sample", 0.097, 0.830, 0.140), pageWord("0.13", 0.163, 0.827, 0.188),
+            pageWord("0.08", 0.276, 0.827, 0.300), pageWord("A", 0.109, 0.818, 0.118),
+            pageWord("Sample", 0.097, 0.805, 0.140), pageWord("0.23", 0.163, 0.802, 0.186),
+            pageWord("0.12", 0.220, 0.802, 0.244), pageWord("0.09", 0.329, 0.802, 0.353),
+            pageWord("B", 0.109, 0.793, 0.116),
+            pageWord("Sample", 0.097, 0.780, 0.140), pageWord("0.08", 0.385, 0.780, 0.408),
+            pageWord("0.46", 0.443, 0.780, 0.465), pageWord("C", 0.109, 0.774, 0.126),
+            pageWord("Sample", 0.097, 0.755, 0.140), pageWord("0.48", 0.163, 0.752, 0.186),
+            pageWord("0.09", 0.220, 0.752, 0.243), pageWord("0.13", 0.276, 0.752, 0.300),
+            pageWord("D", 0.109, 0.742, 0.118),
+            pageWord("Sample", 0.097, 0.730, 0.140), pageWord("0.09", 0.220, 0.727, 0.244),
+            pageWord("0.06", 0.329, 0.727, 0.353), pageWord("E", 0.109, 0.724, 0.126),
+        ]
+    }
+
+    private func assertEmptyCornerTable(_ table: TextLayerTableDetector.Table?, line: UInt = #line) {
+        guard let table else { return XCTFail("no table", line: line) }
+        XCTAssertEqual(
+            table.header,
+            ["", "NaP (mg/kg)", "Phe (mg/kg)", "Chr (mg/kg)", "FL (mg/ kg)", "AcPy (mg/kg)", "Pyr (mg/kg)"], line: line)
+        XCTAssertEqual(
+            table.rows,
+            [
+                ["Sample A", "0.13", "", "0.08", "", "", ""],
+                ["Sample B", "0.23", "0.12", "", "0.09", "", ""],
+                ["Sample C", "", "", "", "", "0.08", "0.46"],
+                ["Sample D", "0.48", "0.09", "0.13", "", "", ""],
+                ["Sample E", "", "0.09", "", "0.06", "", ""],
+            ], line: line)
+    }
+
+    /// Stored with six columns, values under their neighbours' names and "A Sample 0.23 B" as a label (5.9).
+    func testATableWithAnEmptyCornerAndTwoLineLabelsKeepsEveryValueUnderItsColumn() {
+        let tables = TextLayerTableDetector.tables(in: emptyCornerTableWords)
+        XCTAssertEqual(tables.count, 1)
+        assertEmptyCornerTable(tables.first)
+    }
+
+    /// Text of the page's other column beside a table, on the same lines as its rows and its labels' second lines (5.9,
+    /// 2026-11-29). Searched over the whole page, the first try stored "Sample A ... | 2017;280:70e8." and split Sample D
+    /// into "Sample" and "D | publication/wri034318", because a label line that shares its line with a reference no longer
+    /// had one cell. Only the words inside Vision's table box are read.
+    func testTextBesideATableStaysOutOfItAndItsTwoLineLabelsStayWhole() {
+        let beside = [
+            pageWord("2017;280:70e8.", 0.547, 0.827, 0.625),
+            pageWord("Investigations", 0.547, 0.752, 0.620), pageWord("Report", 0.624, 0.752, 0.660),
+            pageWord("2003-4318.", 0.664, 0.752, 0.720), pageWord("https://pubs.er.usgs.gov/", 0.724, 0.752, 0.860),
+            pageWord("publication/wri034318", 0.547, 0.742, 0.660), pageWord("[Accessed", 0.664, 0.742, 0.710),
+            pageWord("27", 0.714, 0.742, 0.726), pageWord("July", 0.730, 0.742, 0.750),
+            pageWord("2018].", 0.754, 0.742, 0.785),
+            pageWord("2016;15:39", 0.547, 0.793, 0.610),
+        ]
+        let visionBox = CGRect(x: 0.094, y: 0.721, width: 0.384, height: 0.158)
+        let table = TextLayerTableDetector.table(
+            inside: visionBox, words: emptyCornerTableWords + beside, moreColumnsThan: 6)
+        assertEmptyCornerTable(table)
+        XCTAssertLessThan(table?.box.maxX ?? 1, 0.5, "the table ends at its own last column")
+    }
+
+    /// Vision's own table stays when the text layer sees no more columns in its box, or holds only part of the box.
+    func testVisionsTableStaysUnlessTheTextLayersHasMoreColumnsAndHoldsTheBox() {
+        let box = CGRect(x: 0.094, y: 0.721, width: 0.384, height: 0.158)
+        XCTAssertNil(TextLayerTableDetector.table(inside: box, words: emptyCornerTableWords, moreColumnsThan: 7))
+        // As many words again under the table, in the box, that the table does not hold (one cell a line is no row).
+        let under = (0..<40).map { pageWord("note\($0)", 0.1, 0.60 - CGFloat($0) * 0.013, 0.16) }
+        let tall = CGRect(x: 0.094, y: 0.05, width: 0.384, height: 0.829)
+        XCTAssertNil(
+            TextLayerTableDetector.table(inside: tall, words: emptyCornerTableWords + under, moreColumnsThan: 6))
+    }
+
+    /// A header phrase over one column ("Spiking level (ug/g)", the PAH paper's Table 3) stays one cell: its words are a
+    /// word space apart, where unit lines under neighbouring names are a column gap apart (5.9).
+    func testAHeaderPhraseIsNotSplitAcrossColumns() {
+        let words = layout([
+            (0.90, [(0.10, "PAH"), (0.30, "Spiking level"), (0.50, "Recovery (%)"), (0.70, "CV (%)")]),
+            (0.87, [(0.10, "NaP"), (0.30, "0.10"), (0.50, "101.36"), (0.70, "9.62")]),
+            (0.85, [(0.10, "AcPy"), (0.30, "0.05"), (0.50, "96.73"), (0.70, "9.54")]),
+            (0.83, [(0.10, "AcP"), (0.30, "0.05"), (0.50, "98.9"), (0.70, "4.22")]),
+            (0.81, [(0.10, "Flu"), (0.30, "0.05"), (0.50, "97.1"), (0.70, "3.10")]),
+        ])
+        let table = TextLayerTableDetector.tables(in: words).first
+        XCTAssertEqual(table?.header, ["PAH", "Spiking level", "Recovery (%)", "CV (%)"])
+    }
+
     /// A value wrapped under its cell, then a label-only line, must not end the table (5.8, 2026-11-12): the region was
     /// joined only while each line overlapped the line above, and "(57.2)" under the third column shares no width with a
     /// label at the left, so JAMA's Table 1 split in two and its second half lost its header.

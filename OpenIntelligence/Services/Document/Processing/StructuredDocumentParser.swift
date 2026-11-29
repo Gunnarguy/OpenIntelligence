@@ -888,11 +888,27 @@ actor StructuredDocumentParser {
         if let words = textLayerWords, !words.isEmpty {
             var keptBoxes: [CGRect] = []
             var weakTables: [(index: Int, box: CGRect)] = []
+            var boundedTables: [TextLayerTableDetector.Table] = []
             for (index, table) in document.tables.enumerated() {
                 let box = table.boundingRegion.normalizedPath.boundingBox
                 let runs = TextLayerTableDetector.segmentCount(in: box, words: words)
                 let cells = Set(table.rows.flatMap { $0 }.map { "\($0.rowRange):\($0.columnRange)" }).count
-                if Double(cells) >= Double(runs) * 0.7 { keptBoxes.append(box) } else { weakTables.append((index, box)) }
+                guard Double(cells) >= Double(runs) * 0.7 else {
+                    weakTables.append((index, box))
+                    continue
+                }
+                // Vision's grid can hold enough cells and still have too few columns (5.9, 2026-11-29): it read the PAH
+                // paper's Table 7, seven columns, as six, so values sat under their neighbours' names. When the text
+                // layer's words inside its box make a table of more columns, that table is used instead. It is read from
+                // those words alone and they are left out of the page's search, so text beside the table stays out of it.
+                let visionColumns = (table.rows.flatMap { $0 }.map(\.columnRange.upperBound).max() ?? -1) + 1
+                if let bounded = TextLayerTableDetector.table(inside: box, words: words, moreColumnsThan: visionColumns) {
+                    boundedTables.append(bounded)
+                    replacedVisionTables.insert(index)
+                    keptBoxes.append(TextLayerTableDetector.wordRegion(of: box))
+                } else {
+                    keptBoxes.append(box)
+                }
             }
             // Prose paragraphs are not searched either (12 or more words, under a quarter of them numbers): justified
             // text has wide word gaps, and the PAH paper's right column became four columns of a 9-column table beside
@@ -911,6 +927,7 @@ actor StructuredDocumentParser {
             for weak in weakTables where layerTables.contains(where: { $0.box.intersects(weak.box) }) {
                 replacedVisionTables.insert(weak.index)
             }
+            layerTables += boundedTables
         }
         // A paragraph or list inside a found table is dropped only when the table's text has 80% of its words: then it
         // is the table's cells read as prose. Otherwise it is text beside the table and stays.

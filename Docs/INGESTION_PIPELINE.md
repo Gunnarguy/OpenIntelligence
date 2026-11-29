@@ -1609,3 +1609,35 @@ What a deleted library leaves behind is removed from this device where it is fou
 - **Deleting a library already gone from the list.** `LibraryDeletion.delete` used to return before any local cleanup when the library was no longer listed. It now cleans up either way (journal `library.deleteLocal` with `listed`), takes the documents the library shows (`documentsForContainer`, so the first library's records with no library go with it), and asks the same rule as `ContainerService.deleteContainer` (`mayDelete`) before removing anything, so a library is never emptied and then kept. With one own library listed, `deleteContainer` used to skip an unlisted id; it now remembers it as deleted.
 
 Also wired: "Add to Library" (`AddToLibraryIntent`) refuses a library deleted here with the not-found error Open Library uses and one not on this device yet with "That library isn't on this device yet", before storing anything; the sample import (`SampleDocumentManager.importSamples`) counts a guide copy unless its library was deleted here, and targets only a guide in a live library (`existingGuideLibrary`); the camera capture bridge (`CaptureToRAGBridge`, Debug builds only) passes the library it is given to the queue.
+
+## A table Vision reads with too few columns is read from the words inside its box (added 2026-11-29, for 5.9)
+
+The PAH paper's Table 7 (page 9: an empty corner over "Sample A" to "Sample E", six named columns NaP to Pyr, each name
+over "(mg/kg)", a reference list printed beside it in the page's other column) was stored as six columns: "HEADERS: NaP |
+Phe (mg/kg) (mg/kg) (mg/kg) | Chr (mg/kg) | Chr | ...", "ROW 2: A Sample 0.23 B | ...". A first change (27f967f0) was
+taken out on 2026-11-29 (e94a8442) because reference-list words entered the table's rows and Sample D stayed split. Four
+causes, each general:
+
+- **A word's last character reported far too wide.** PDFKit gave the "3" of "0.13" a box 29 points wide (the others
+  about 4) and an inflated height, so the width clamp never fired; the number sat over two columns. `textLayerWords`
+  (`DocumentProcessor+Layout.swift`) checks a word wider than 0.7 of its height per character and, when its last
+  character is over 2.5 times the others' average width, ends it a character and a half after that character starts
+  (`trimmedLastCharacter`). 763 of 96,912 words on 179 pages were checked, 1.16 s against 1.15 s.
+- **The text layer's table missed the label column and broke two-line labels** (`TextLayerTableDetector`): a column at
+  the table's edge that the header lines leave out (an empty corner) is added when at least two other lines have words
+  there; a label line set in under the label above and within its width is that label's second line ("Sample" over
+  "A"), where a section label starts at the column's edge; a last row's label line just under it is kept; and a run of
+  at most four words, each centred over a column of its own and a column gap apart, is placed word by word ("(mg/kg)
+  (mg/kg) (mg/kg)" under three names), never a phrase a word space apart ("Spiking level (ug/g)").
+- **Vision's grid kept with too few columns.** A Vision table counted as holding its region when it had at least 70% as
+  many cells as the word runs inside it. It is now also replaced when the text layer's words inside its box make a table
+  of more columns and that table holds at least 80% of those words (`TextLayerTableDetector.table(inside:words:moreColumnsThan:)`).
+- **The replacement searched the whole page.** Text of the other column on the same lines became a column of its own
+  ("2017;280:70e8."), and a label's second line that shared its line with such text no longer had one cell, so it became
+  a row ("D | publication/wri034318"): the one cause of both wrong rows. The replacement is now read from the words whose
+  centre is inside Vision's box (with a 0.004 margin, `wordRegion`), and those words are left out of the page's search.
+
+Not changed: a table Vision holds only a fragment of (under 70% as many cells) is still searched for over the whole page,
+because there Vision's box is not the table's, and text beside such a table can still enter it.
+`[evidence_level: test_verified (PageTextRepairTests) and, for the boxes, measured with RecognizeDocumentsRequest in an iOS
+27 Simulator; the import itself measured in BenchmarkRuns/2026-11-29-table-box; confidence: medium until that run]`
