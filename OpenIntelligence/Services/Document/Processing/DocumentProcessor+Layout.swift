@@ -5,23 +5,22 @@
 //  Part of DocumentProcessor, moved from DocumentProcessor.swift on 2026-11-05 (5.8 split); only access keywords changed.
 //
 
-import Compression
-import CoreImage
-import CryptoKit
 import Foundation
-import Metal
+import os
+import CryptoKit
 import NaturalLanguage
 import PDFKit
-import Tokenizers
 import UniformTypeIdentifiers
 import Vision
-import os
-
+import CoreImage
+import Metal
+import Tokenizers
+import Compression
 #if canImport(UIKit)
-    import UIKit
+import UIKit
 #endif
 #if canImport(AppKit)
-    import AppKit
+import AppKit
 #endif
 
 extension DocumentProcessor {
@@ -116,17 +115,6 @@ extension DocumentProcessor {
             guard let selection = page.selection(for: range) else { continue }
             var bounds = selection.bounds(for: page)
             guard bounds.width > 0, bounds.height > 0 else { continue }
-            // A word's last character can report a box reaching to the next word (5.9, 2026-11-28): in the PAH paper's
-            // Table 7 the "3" of "0.13" is 29 points wide against about 4 for the others, and its height is inflated
-            // too, so the clamp below never fires. The number then sat over two columns and the table read two columns
-            // as one. A word wider than 0.7 of its height per character is checked: when its last character is over 2.5
-            // times the others' average width, the word ends a character and a half after that character starts, at
-            // the others' height. 763 of 96,912 words on 179 pages were checked, at no measurable cost.
-            if word.count >= 2, bounds.width / CGFloat(word.count) > bounds.height * 0.7,
-                let trimmed = Self.trimmedLastCharacter(range: range, word: bounds, page: page)
-            {
-                bounds = trimmed
-            }
             // A selection can report a box far wider than its characters (ijms page 1: "2020" 168 points wide, its centre
             // past the paragraph's edge, so the date was stored as "21 May"; 2026-11-08). Clamped to a width no glyph run
             // reaches: its height for every character.
@@ -136,8 +124,7 @@ extension DocumentProcessor {
             // (a contents page's "11 13 13 14" came out as "11131314" on 2026-11-08). Split it where its characters
             // leave a gap of more than a quarter of their height.
             if word.count >= 4, word.allSatisfy(\.isNumber),
-                let pieces = Self.digitRunPieces(word, range: range, page: page, height: bounds.height),
-                pieces.count > 1
+                let pieces = Self.digitRunPieces(word, range: range, page: page, height: bounds.height), pieces.count > 1
             {
                 words.append(contentsOf: pieces.map { TextLayerWord(text: $0.text, box: normalized($0.bounds)) })
                 continue
@@ -152,37 +139,16 @@ extension DocumentProcessor {
         }
     }
 
-    /// The word's bounds ending a character and a half past its last character's start, at the height of its other
-    /// characters, when that last character reports a box over 2.5 times their average width; nil otherwise (5.9).
-    private static func trimmedLastCharacter(range: NSRange, word: CGRect, page: PDFPage) -> CGRect? {
-        guard range.length >= 2,
-            let lastSelection = page.selection(for: NSRange(location: range.location + range.length - 1, length: 1)),
-            let restSelection = page.selection(for: NSRange(location: range.location, length: range.length - 1))
-        else { return nil }
-        let last = lastSelection.bounds(for: page)
-        let rest = restSelection.bounds(for: page)
-        guard rest.width > 0, rest.height > 0 else { return nil }
-        let perCharacter = rest.width / CGFloat(range.length - 1)
-        guard last.width > perCharacter * 2.5 else { return nil }
-        let maxX = last.minX + perCharacter * 1.5
-        guard maxX > word.minX else { return nil }
-        return CGRect(x: word.minX, y: rest.minY, width: maxX - word.minX, height: rest.height)
-    }
-
     /// A digit run cut where its characters leave a visible gap, with each piece's bounds; nil when a character has no
     /// selection.
-    private static func digitRunPieces(
-        _ word: Substring, range: NSRange, page: PDFPage, height: CGFloat
-    )
+    private static func digitRunPieces(_ word: Substring, range: NSRange, page: PDFPage, height: CGFloat)
         -> [(text: String, bounds: CGRect)]?
     {
         let characters = Array(word)
         guard characters.count == range.length else { return nil }
         var boxes: [CGRect] = []
         for offset in 0..<range.length {
-            guard let selection = page.selection(for: NSRange(location: range.location + offset, length: 1)) else {
-                return nil
-            }
+            guard let selection = page.selection(for: NSRange(location: range.location + offset, length: 1)) else { return nil }
             boxes.append(selection.bounds(for: page))
         }
         var pieces: [(text: String, bounds: CGRect)] = []
@@ -239,8 +205,7 @@ extension DocumentProcessor {
 
             // Try to find this word in the page and get its bounds
             if let selection = page.selection(for: NSRange(word.startIndex..<word.endIndex, in: pageString)),
-                let firstChar = selection.selectionsByLine().first
-            {
+               let firstChar = selection.selectionsByLine().first {
 
                 let bounds = firstChar.bounds(for: page)
 
@@ -255,13 +220,12 @@ extension DocumentProcessor {
                 if isNewLine && !currentLineText.isEmpty {
                     // Save the previous line
                     let avgX = lineXPositions.isEmpty ? 0 : lineXPositions.reduce(0, +) / CGFloat(lineXPositions.count)
-                    spatialLines.append(
-                        SpatialLine(
-                            text: currentLineText.trimmingCharacters(in: .whitespaces),
-                            xPosition: avgX,
-                            yPosition: currentLineY,
-                            bounds: currentLineBounds
-                        ))
+                    spatialLines.append(SpatialLine(
+                        text: currentLineText.trimmingCharacters(in: .whitespaces),
+                        xPosition: avgX,
+                        yPosition: currentLineY,
+                        bounds: currentLineBounds
+                    ))
                     currentLineText = ""
                     lineXPositions = []
                     currentLineBounds = .zero
@@ -283,13 +247,12 @@ extension DocumentProcessor {
         // Don't forget the last line
         if !currentLineText.isEmpty {
             let avgX = lineXPositions.isEmpty ? 0 : lineXPositions.reduce(0, +) / CGFloat(lineXPositions.count)
-            spatialLines.append(
-                SpatialLine(
-                    text: currentLineText.trimmingCharacters(in: .whitespaces),
-                    xPosition: avgX,
-                    yPosition: currentLineY,
-                    bounds: currentLineBounds
-                ))
+            spatialLines.append(SpatialLine(
+                text: currentLineText.trimmingCharacters(in: .whitespaces),
+                xPosition: avgX,
+                yPosition: currentLineY,
+                bounds: currentLineBounds
+            ))
         }
 
         // If we couldn't get spatial info, fall back to simple extraction.
@@ -355,9 +318,7 @@ extension DocumentProcessor {
         }
 
         // Multi-column: group lines by column, then sort each column top-to-bottom
-        Log.debug(
-            "[DocumentProcessor] Spatial extraction detected \(columnBoundaries.count + 1) columns",
-            category: .ingestion)
+        Log.debug("[DocumentProcessor] Spatial extraction detected \(columnBoundaries.count + 1) columns", category: .ingestion)
 
         var columnGroups: [[SpatialLine]] = Array(repeating: [], count: columnBoundaries.count + 1)
 
@@ -403,11 +364,11 @@ extension DocumentProcessor {
         var gaps: [(position: CGFloat, gapSize: CGFloat)] = []
 
         for i in 1..<sorted.count {
-            let gap = sorted[i] - sorted[i - 1]
+            let gap = sorted[i] - sorted[i-1]
             // Normalize gap size relative to page width
             let normalizedGap = gap / pageWidth
-            if normalizedGap > 0.1 {  // Gap > 10% of page width
-                gaps.append((position: (sorted[i] + sorted[i - 1]) / 2, gapSize: gap))
+            if normalizedGap > 0.1 { // Gap > 10% of page width
+                gaps.append((position: (sorted[i] + sorted[i-1]) / 2, gapSize: gap))
             }
         }
 
@@ -444,9 +405,7 @@ extension DocumentProcessor {
             Log.debug("[DocumentProcessor] Single column layout detected", category: .ingestion)
             let result = ConfidenceVerifier.assembleVerifiedText(from: observations)
             if result.uncertainCount > 0 {
-                Log.debug(
-                    "[DocumentProcessor] ⚠️ \(result.uncertainCount) uncertain observations (avg confidence: \(String(format: "%.1f%%", result.avgConfidence * 100)))",
-                    category: .ingestion)
+                Log.debug("[DocumentProcessor] ⚠️ \(result.uncertainCount) uncertain observations (avg confidence: \(String(format: "%.1f%%", result.avgConfidence * 100)))", category: .ingestion)
             }
             return result.text
         }
@@ -483,7 +442,7 @@ extension DocumentProcessor {
                 let lines = result.text.components(separatedBy: "\n")
                 Log.debug("[DocumentProcessor] Column \(index + 1): \(lines.count) text blocks", category: .ingestion)
                 allText.append(contentsOf: lines)
-                allText.append("")  // Paragraph break between columns
+                allText.append("") // Paragraph break between columns
             }
         }
 
@@ -493,13 +452,11 @@ extension DocumentProcessor {
     /// Rebuild table-heavy OCR pages in row order instead of dumping full columns sequentially.
     private func extractTableDominantText(from observations: [VNRecognizedTextObservation]) -> String? {
         let (tables, remaining) = detectTables(from: observations)
-        guard
-            shouldPreferDetectedTables(
-                tables,
-                remaining: remaining,
-                totalObservationCount: observations.count
-            )
-        else {
+        guard shouldPreferDetectedTables(
+            tables,
+            remaining: remaining,
+            totalObservationCount: observations.count
+        ) else {
             return nil
         }
 
@@ -537,52 +494,42 @@ extension DocumentProcessor {
     ) -> Bool {
         guard !tables.isEmpty else { return false }
 
-        let cellTexts =
-            tables
+        let cellTexts = tables
             .flatMap(\.rows)
             .flatMap { $0 }
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         guard !cellTexts.isEmpty else { return false }
 
-        let maxColumns =
-            tables
+        let maxColumns = tables
             .compactMap { table in
                 table.rows.map(\.count).max()
             }
             .max() ?? 0
-        let headerCells =
-            tables.first?.rows.first?
+        let headerCells = tables.first?.rows.first?
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty } ?? []
-        let headerLikeFirstRow =
-            !headerCells.isEmpty
-            && headerCells.allSatisfy {
-                isShortOCRCell($0) && $0.rangeOfCharacter(from: .decimalDigits) == nil
-            }
+        let headerLikeFirstRow = !headerCells.isEmpty && headerCells.allSatisfy {
+            isShortOCRCell($0) && $0.rangeOfCharacter(from: .decimalDigits) == nil
+        }
 
-        let numericCellRatio =
-            Double(
-                cellTexts.filter {
-                    $0.rangeOfCharacter(from: .decimalDigits) != nil
-                }.count) / Double(cellTexts.count)
+        let numericCellRatio = Double(cellTexts.filter {
+            $0.rangeOfCharacter(from: .decimalDigits) != nil
+        }.count) / Double(cellTexts.count)
         let shortCellRatio = Double(cellTexts.filter(isShortOCRCell).count) / Double(cellTexts.count)
         let narrativeCellRatio = Double(cellTexts.filter(isNarrativeOCRCell).count) / Double(cellTexts.count)
         let tableCoverage = Double(totalObservationCount - remaining.count) / Double(max(1, totalObservationCount))
 
-        let looksNarrativeColumns =
-            maxColumns == 2
+        let looksNarrativeColumns = maxColumns == 2
             && numericCellRatio < 0.15
             && narrativeCellRatio >= 0.5
             && !headerLikeFirstRow
-        let looksTabular =
-            maxColumns >= 3
+        let looksTabular = maxColumns >= 3
             || numericCellRatio >= 0.2
             || headerLikeFirstRow
             || (shortCellRatio >= 0.7 && narrativeCellRatio <= 0.35)
 
-        let shouldUseTablePath =
-            looksTabular
+        let shouldUseTablePath = looksTabular
             && !looksNarrativeColumns
             && (tableCoverage >= 0.55 || remaining.count <= 6)
 
@@ -622,12 +569,11 @@ extension DocumentProcessor {
             let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
 
             if !text.isEmpty {
-                blocks.append(
-                    OCRReadingBlock(
-                        text: text,
-                        topY: orderedLine.map { $0.boundingBox.maxY }.max() ?? 0,
-                        minX: orderedLine.map { $0.boundingBox.minX }.min() ?? 0
-                    ))
+                blocks.append(OCRReadingBlock(
+                    text: text,
+                    topY: orderedLine.map { $0.boundingBox.maxY }.max() ?? 0,
+                    minX: orderedLine.map { $0.boundingBox.minX }.min() ?? 0
+                ))
             }
 
             currentLine.removeAll(keepingCapacity: true)
@@ -670,7 +616,7 @@ extension DocumentProcessor {
         let sorted = xMidpoints.sorted()
         var gaps: [(position: CGFloat, gap: CGFloat)] = []
 
-        for i in 1..<sorted.count {
+        for i in 1 ..< sorted.count {
             let gap = sorted[i] - sorted[i - 1]
             gaps.append((position: (sorted[i] + sorted[i - 1]) / 2, gap: gap))
         }
@@ -692,7 +638,7 @@ extension DocumentProcessor {
             centers.append((prevBoundary + boundary) / 2)
             prevBoundary = boundary
         }
-        centers.append((prevBoundary + 1.0) / 2)  // Last column extends to right edge
+        centers.append((prevBoundary + 1.0) / 2) // Last column extends to right edge
 
         return centers
     }
