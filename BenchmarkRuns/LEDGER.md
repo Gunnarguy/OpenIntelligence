@@ -2177,3 +2177,38 @@ and may be partly run-to-run variation [inferred: no build has been run twice on
 Run notes: the hold waited 23:00 to 02:03 for a game to close; free disk fell to 4 GiB during the imports, and the
 shut-down "OI ask twice" Simulator and 81 old phone-evidence pulls (moved to the SD card, owner's word, checksum
 checked) made room; no step failed. The question file is kept in the folder (`queries.jsonl`) for rescoring.
+
+### 2026-11-28 to 11-29 Two table fixes for the Deep Think regression, both failed and both taken out (`2026-11-28-table-cell`, `2026-11-28-table-import`, `2026-11-29-0656-answer-modes-twice-deepThink-shipped-59tc`, `2026-11-29-final-59`)
+
+iOS 27.0 Simulators, Apple's on-device model, window 8,192, patched demo copies; one run per build. Rules written before
+the runs, in each folder's README. `[evidence_level: measured]`
+
+| | 5.8 | 5.9 (b2d121fc) | Table cell (29b3dc70) |
+|---|---|---|---|
+| Deep Think, 158 table questions | 139 | 131 | 134 (against 5.8 +2 / -7, p = 0.18; against 5.9 +9 / -6, p = 0.61) |
+| Deep Think asked twice (20, two asks) | | 20, 20 | 20, 20 |
+
+**Fix 1, the table cell the question names (`TableCellLookup`).** Failed clause 1 (at least 139, gains >= losses against
+5.8). Passed clause 2 (where a cell was found, +7 / -3 against 5.9: 111 cells, 110 right, 107 answers right) and clause 3
+(40 of 40). Read by hand, one of the nine wins is lenient scoring (133 is fairer). In 3 of its losses the lookup had the
+right cell and the log shows no "does not state the cell" line, then `SourceOnlyAnswerService` replaced Deep Think's
+answer with one sentence from a neighbouring row. SourceOnly's answers were right 29 of 33 (5.8), 15 of 23 (5.9) and 21 of
+28 (table cell); where it stepped aside, 110 of 125, 116 of 135 and 113 of 130. Its service file did not change between 5.8
+and 5.9, and which answers it replaces differs on 28 to 31 questions between runs, so it is not shown to be the cause of
+the regression; the replaced answers are not recorded for 5.8 and 5.9. `[confidence: medium]`
+
+**Fix 2, a table Vision reads with too few columns.** 515 page-image checks on 8 PDFs: 444 against 439 (table checks 136
+against 131), no file lost any in any column, invented numbers down, 6 of 8 files identical passages. Failed clause 1: Table
+7's Sample D cell (0.48) still fails. Passage reading found a second defect the rule did not name: words of the reference
+list printed beside Table 7 went into its rows. The harness's worry (changed JAMA forest-plot rows) did not occur in
+the app's own import.
+
+**Final checks on e94a8442** (app and test code equal to d1fb66ea's): unit suite 1,954 run, 23 skipped, 1 failure,
+`VersionHistoryTests.testBundledHistoryMatchesTheWrittenChangelog`, a line of `Docs/USER_CHANGELOG.md` changed by decd16f4 and
+not copied to `OpenIntelligence/Resources/VersionHistory.md`; older than this work. Smoke build and macOS
+build (build only): both succeeded (11:53 and 11:55); the smoke script's first try failed because it ran from the folder, not
+the repository root. Steps 4 and 5 skipped because both fixes are out.
+
+Run notes: the 07:53 to 09:01 import run is void (`contaminated-0753/`): quitting a screen did not stop its script, so two
+scripts shared one Simulator, build folder and output folder. The clean run was 10:21 to 10:57. The session waited at a
+permission prompt (a deleting command) from 02:08:48 to 10:20:40, so nobody saw it.

@@ -1,8 +1,8 @@
 # Current State
 
-Updated: 2026-11-27 (after d5bdb7a0; the 5.9 suite)
+Updated: 2026-11-29 (both table fixes measured, failed and taken out)
 Branch/worktree: `main`, primary checkout
-Last verified commit: d5bdb7a0
+Last verified commit: e94a8442
 
 ## Objective
 
@@ -145,9 +145,26 @@ back").** Deep Think on the 158 table questions 135 (5.8 139, 5.9 131; against 5
 before the runs; Maximum asked twice 20, 20; Deep Think asked twice 20, 20 [measured]. 5.8's wording also brings back
 the heading defect (15 of 158 answers open with its phrase; 5.9 0). No app code changed. Two wordings (label fix 137,
 A 135) both land between 5.9 and 5.8, and A and 5.8 (same prompts) still disagree on 8 of 158, so the 5.9 drop may be
-partly run-to-run variation [inferred]. Next action: the owner's call between (a) running 5.9 twice on the 158 (about 4 h,
-about 10 GiB free) to size that spread before any further wording, and (b) accepting 5.9's wording as it stands. Then
-the 5.9 phone pass (not done: on 11-27 only one launch at 14:22 reached the journal), then he submits.
+partly run-to-run variation [inferred].
+
+**Two fixes built at his word (2026-11-28, "Proceed: Implement"), measured 2026-11-29, both failed their rules and both
+taken out ("take it out i guess?").** Ledger entry "Two table fixes for the Deep Think regression"; `findings.md` in
+`BenchmarkRuns/2026-11-28-table-cell` and `2026-11-28-table-import`. Table cell (29b3dc70) 134 of 158 against 5.8's 139 and
+5.9's 131; table import (27f967f0) 444 of 515 page checks against 439 but Table 7's Sample D still fails and reference-list
+words entered the table. Removed in f947b741 and e94a8442; app and test code now equals d1fb66ea's. **The regression
+(131 against 139) is not fixed.** Found while reading: `SourceOnlyAnswerService` replaced Deep Think answers with one wrong
+sentence (3 of the table-cell run's 7 losses had stated the right cell); not shown to cause the regression.
+
+**Final checks on e94a8442 (2026-11-29, `BenchmarkRuns/2026-11-29-final-59`):** unit suite 1,954 run, 23 skipped, 1 failure (the
+version-history line below, older than this work); simulator smoke build and macOS build succeeded [test_verified,
+build_verified]. QASPER and the goldens were not rerun: app code equals d1fb66ea's, and b2d121fc's (the suite's) apart from
+`PrivacyPolicyView`. Not covered: Private Cloud Compute, the iPhone, questions not worded like the benchmark's, an
+independent review (not picked).
+
+Asked 2026-11-29 11:42, unanswered: (1) try fix 2 again bounded to Vision's table box; (2) copy the one changed line of
+`Docs/USER_CHANGELOG.md` to `OpenIntelligence/Resources/VersionHistory.md` (decd16f4 missed it; the one failing unit test).
+Next: his answers; then the 5.9 phone pass (not done), on a build without the two fixes; the phone held 27f967f0's build
+(5.9 1934.281352) until a new one is installed. Then he submits.
 
 **5.9 is open and items 1 to 7 and 9 of the 5.9 proposal are built (b2d121fc, pushed), at the owner's word
 ("Proceed: implement until this is all said and done").** `## 5.9` is open in `CHANGELOG.md` (5.8's heading dated
