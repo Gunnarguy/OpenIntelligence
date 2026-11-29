@@ -176,6 +176,12 @@ script `run2.sh`, `progress.log`; done markers, so restarting the script resumes
 The first script stopped itself at 14:00: its game test matched a shell command that named the game's path (`run2.sh` reads
 running apps only). Nothing else on 5.9 moves until it ends in closed, real or not settled.
 
+**Open 5.8 rows read one by one at his word (2026-11-29):** 104 open, 16 closed on device evidence (each refuted by an independent
+reviewer first; 4 of 20 proposed closes were not kept), 88 left: 46 need his iPhone, 10 his Mac, 18 an agent can prove, 8 show the
+condition unmet or needing his re-scope, 4 have unbuilt parts, 2 wait on an event. Verdict, quoted condition, proof and what is left
+per row: `BenchmarkRuns/2026-11-29-row-triage/part1.json` to `part4.json`, `review.json` (not in git). Five Future Backlog rows
+filed that day (42749a74...). `phone_evidence.py` gave false PASSes on two rows (Focus filter lifted only; a cancelled image share).
+
 **Exact next action:** when `progress.log` says RUN DONE, score (`merge.py`, `scripts/evidence_reach.py answers`), apply the
 rule, write findings, ledger, the Notion row (42549a74d54f810b93bfef1fdb0b6952) and this file. Then his calls: push main (3
 commits), install on his phone (never during his phone pass). SourceOnly replacing Deep Think answers is a separate finding with no approval. Then the 5.9 phone pass and
