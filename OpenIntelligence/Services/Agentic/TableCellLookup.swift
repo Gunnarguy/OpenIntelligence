@@ -9,11 +9,11 @@ import Foundation
 
 /// The one table cell whose row and column labels a question names, read from the table lines the import writes.
 ///
-/// Deep Think read a neighbouring row or column on 8 of the 10 table questions 5.9 lost against 5.8 while the passage it
-/// was shown held the exact line: asked for "Chronic pulmonary disease, No. (%) under ADHD (n = 3026)", it answered
-/// "1702 (4.5)" with "Chronic pulmonary disease, No. (%) ADHD (n = 3026): 489 (16.2)" in its passages. The same shape is
-/// 9 of 5.8's own 19 misses (`BenchmarkRuns/2026-11-27-deepthink-58-wording/findings.md`). Two rewordings of the final
-/// prompt moved the score a few questions either way and fixed neither.
+/// Of the 10 table questions 5.9 lost against 5.8, about 5 had a clean labelled line in the passages the answer lists
+/// (read by hand): asked for "Chronic pulmonary disease, No. (%) under ADHD (n = 3026)", Deep Think answered
+/// "1702 (4.5)" with "Chronic pulmonary disease, No. (%) ADHD (n = 3026): 489 (16.2)" listed. A listed passage is not
+/// always in the final prompt. Two rewordings of that prompt moved the score a few questions either way
+/// (`BenchmarkRuns/2026-11-27-deepthink-58-wording/findings.md`).
 ///
 /// The import writes a table two ways, and both name each value: a row line, "ROW 3: AcPy | Samples detected: 6 |
 /// Average (mg/kg): 0.27" (`DocumentProcessor.namedRowCells`: the first cell is the row's label, the others carry their
@@ -21,7 +21,8 @@ import Foundation
 /// word of its labels is in the question and it is the most specific such cell; when the best cells disagree on the
 /// value, or the labels cover too little of the question, there is no cell. Measured on the recorded answers of
 /// 2026-11-24 to 11-28 (158 table questions, three runs), a cell was found for 110 or 111 questions and was the right
-/// one for all but 1 or 2.
+/// one for all but 1 or 2. The rule was shaped on those same questions and their wording ("What value is given for ... under
+/// ..."), so that count says nothing about how often it fires on a question people type.
 ///
 /// Function words are English only; in another language the question keeps its function words, the labels cover less
 /// of it and the lookup finds nothing, which leaves the answer as it was.

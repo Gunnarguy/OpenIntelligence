@@ -1636,6 +1636,9 @@ answered from values under their neighbours' names. Three defects, each general:
 Checked on this Mac with the detector run over every page of the 9 benchmark PDFs, old against new: Table 7 comes out
 whole (`["", "NaP (mg/kg)", ..., "Pyr (mg/kg)"]`, "Sample A | 0.13 | | 0.08 | | |"), second label lines that were lost
 now stay ("Substance use disorder, No. (%)", "Health care visits (1 y prior cohort entry), mean (SD)", "Bacillus
-pseudofirmus OF4 (alkaliphile)"), and the other changes were on a reference page the app keeps out of table detection.
+pseudofirmus OF4 (alkaliphile)"), and a reference page changed too. (Corrected the same
+day: that list came from comparing header rows. The fuller comparison just before it also showed changed body rows on a
+JAMA forest plot and on page 9 of the PAH paper, not checked against the page; and the harness ran the detector over
+whole pages, which is not how the app calls it.)
 `[evidence_level: measured on this Mac's PDFKit and test_verified (PageTextRepairTests); the import itself measured in
 BenchmarkRuns/2026-11-28-table-import against the 515 page-image checks; confidence: medium until that run]`
