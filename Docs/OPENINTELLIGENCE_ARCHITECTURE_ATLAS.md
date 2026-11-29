@@ -859,16 +859,6 @@ supposed to be agentic.
   notes-only prompt stays the fallback, and every fallback is journaled (`deepthink.synthesisEvidence`).
   Maximum is unchanged.
   `[evidence: test_verified for the helpers, code_verified for the call, not run on a device]`
-  **The table cell the question names (5.9, 2026-11-28).** Before the passages, the final step gets
-  the one table cell whose row and column labels use only words of the question, read from
-  every routed passage's own table lines (`TableCellLookup.swift`: "ROW n:" lines and table summary
-  lines), word for word with its `[S#]` label, and is told to answer with all of it. None when the
-  best matches disagree or cover under 60% of the question's words; none when sessions may go to
-  Private Cloud Compute. An answer that does not state it is journaled (`deepthink.tableCell`), never
-  rewritten. `RetrievalAblation.tableCell` switches it off.
-  The rule was shaped on the benchmark's 158 table questions and their template wording, so how
-  often it fires on a question people type is not known (2026-11-28).
-  `[evidence: test_verified (TableCellLookupTests), code_verified for the call, not run on a device]`
   **The window decides the final step's evidence (5.8, 2026-11-18).** At an 8,192 window, lifting the
   3,200 ceiling gave Deep Think 49 of 53 table questions right against 47 (2 better, 0 worse, median 96 s
   against 104 s; final prompts 3,384 to 3,577 tokens with the ceiling, above 4,000 for all 53 without).

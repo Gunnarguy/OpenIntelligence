@@ -85,9 +85,6 @@ nonisolated enum RetrievalAblation {
         /// or section than the one it names (5.8, 2026-11-18, `EntityBinding.misplacedValues` in
         /// `VerificationGateService.markingValuesFromOtherRows`); off, that check is skipped, the path before it.
         case entityBindingGate
-        /// Deep Think's final step is given the table cell the question names, read from the passages' own table lines
-        /// (5.9, 2026-11-28, `TableCellLookup`); off, the final step reads the passages and notes alone, the path before it.
-        case tableCell
     }
 
     /// The rules switched off for this process, read once.

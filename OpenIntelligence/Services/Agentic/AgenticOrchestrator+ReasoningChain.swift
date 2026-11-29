@@ -1260,26 +1260,6 @@ extension AgenticOrchestrator {
                     .map { "[\($0.offset + 1)] \($0.element)" }
                     .joined(separator: "\n")
 
-                // The table cell the question names, from every routed passage's own table lines (5.9,
-                // `TableCellLookup`): on 8 of the 10 table questions 5.9 lost, the passage held the line and the answer
-                // took a neighbouring row. Not when sessions may go to Private Cloud Compute, whose evidence is built
-                // apart from this on-device plan.
-                let tableCell: TableCellLookup.Cell? =
-                    sessionsMayLeaveDevice || RetrievalAblation.isOff(.tableCell)
-                    ? nil
-                    : TableCellLookup.cell(
-                        for: query,
-                        in: routedChunks.enumerated().map {
-                            (label: $0.offset + 1, text: SessionEvidencePlan.text(of: $0.element))
-                        })
-                let tableCellBlock = tableCell.map { TableCellLookup.promptLine($0) + "\n\n" } ?? ""
-                let tableCellInstruction = tableCell == nil ? "" : "\n" + TableCellLookup.promptInstruction
-                if let tableCell {
-                    Log.info(
-                        "[ReasoningChain] Table cell the question names: [S\(tableCell.label)] \(tableCell.row.isEmpty ? "" : tableCell.row + " / ")\(tableCell.column): \(tableCell.value)",
-                        category: .llm)
-                }
-
                 let synthesisSystemPrompt =
                     (RetrievalAblation.isOff(.answerFirst) ? "" : Self.answerFirstInstruction)
                     + "Combine all research findings into one comprehensive, well-written answer. Write in detailed prose with complete sentences and natural paragraphs. Use ### headers to organize sections. Use **bold** sparingly for key terms only. Only use bullet points for actual lists of items."
@@ -1297,7 +1277,7 @@ extension AgenticOrchestrator {
                     : await sourcePassagesSynthesisPrompt(
                         query: query, notes: chainInsights, routedChunks: routedChunks,
                         readPositions: readPositions, contextSize: evidenceWindowTokens,
-                        systemPrompt: synthesisSystemPrompt, tableCell: tableCell)
+                        systemPrompt: synthesisSystemPrompt)
 
                 // The findings carry the sessions' own labels ([S5], [S13]); the synthesis sees no passages. The prompt
                 // ended "Cite as [S1], [S2].", and the model copied the example: on the owner's iPhone (2026-10-21) a
@@ -1306,7 +1286,7 @@ extension AgenticOrchestrator {
                 let notesOnlyPrompt = """
                     QUESTION: \(query)
 
-                    \(tableCellBlock)ALL FINDINGS:
+                    ALL FINDINGS:
                     \(insightsSummary)
 
                     Write a comprehensive, detailed answer to: "\(query)"
@@ -1314,7 +1294,7 @@ extension AgenticOrchestrator {
                     Use ### section headers to organize topics. Use **bold** sparingly for key terms only.
                     Write naturally — use paragraphs for explanations, and bullets only for actual sequential steps or specification lists.
                     Include every relevant detail found across all sessions.
-                    The findings already carry source labels such as [S5] or [S13]. Keep each label with the sentence it supports, written exactly as it appears in the findings. Never invent a label, renumber one, or move a label to a sentence it did not support.\(tableCellInstruction)
+                    The findings already carry source labels such as [S5] or [S13]. Keep each label with the sentence it supports, written exactly as it appears in the findings. Never invent a label, renumber one, or move a label to a sentence it did not support.
                     """
 
                 // One synthesis with the response's cut-off check: a synthesis the model stopped partway is not an
@@ -1387,19 +1367,6 @@ extension AgenticOrchestrator {
                     }
                     finalAnswer = cleanupFinalAnswer(synthesisResponse.text)
                     totalTokens += synthesisResponse.tokensGenerated
-                    if let tableCell {
-                        let stated = TableCellLookup.answer(finalAnswer, states: tableCell)
-                        if !stated {
-                            Log.warning(
-                                "[ReasoningChain] The answer does not state the table cell the question names (\(tableCell.value))",
-                                category: .llm)
-                        }
-                        await MainActor.run {
-                            VerificationJournal.record(
-                                "deepthink.tableCell", stated ? .ok : .failed,
-                                ["label": "\(tableCell.label)", "stated": stated ? "yes" : "no"])
-                        }
-                    }
                     Log.info(
                         "[ReasoningChain] Deep Think synthesis: \(synthesisResponse.tokensGenerated) tokens (\(finalAnswer.count) chars)",
                         category: .llm)
@@ -1451,8 +1418,7 @@ extension AgenticOrchestrator {
         routedChunks: [RetrievedChunk],
         readPositions: [Int],
         contextSize: Int,
-        systemPrompt: String,
-        tableCell: TableCellLookup.Cell? = nil
+        systemPrompt: String
     ) async -> String? {
         // Every way of declining is journaled: a path that silently never runs reads healthy everywhere else.
         func decline(_ reason: String) async -> String? {
@@ -1511,7 +1477,7 @@ extension AgenticOrchestrator {
         let prompt = """
             QUESTION: \(query)
 
-            \(tableCell.map { TableCellLookup.promptLine($0) + "\n\n" } ?? "")SOURCE PASSAGES (the documents' own words):
+            SOURCE PASSAGES (the documents' own words):
             \(passages)
             NOTES FROM EACH READING PASS (written by the model while reading; they can be wrong):
             \(notesBlock)
@@ -1520,7 +1486,7 @@ extension AgenticOrchestrator {
             Take every number, name, date and value from the SOURCE PASSAGES, written exactly as it appears there. Use the notes to see what each pass found and where; when a note and a passage differ, the passage is right.
             If the passages do not answer part of the question, say so for that part instead of guessing.\(RetrievalAblation.isOff(.answerFirst) ? "" : " " + Self.noFalseAbsenceInstruction)
             Write in flowing prose with complete sentences and full paragraphs. Use ### section headers to organize topics. Use **bold** sparingly for key terms only. Use bullets only for actual sequential steps or specification lists.
-            Cite each fact with the [S#] label of the passage it came from, written exactly as it is labeled above. Never invent a label or move one to a sentence it does not support.\(tableCell == nil ? "" : "\n" + TableCellLookup.promptInstruction)
+            Cite each fact with the [S#] label of the passage it came from, written exactly as it is labeled above. Never invent a label or move one to a sentence it does not support.
             """
 
         // The finished prompt, counted exactly; the reserves above were estimates.
