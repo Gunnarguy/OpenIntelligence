@@ -2212,3 +2212,24 @@ the repository root. Steps 4 and 5 skipped because both fixes are out.
 Run notes: the 07:53 to 09:01 import run is void (`contaminated-0753/`): quitting a screen did not stop its script, so two
 scripts shared one Simulator, build folder and output folder. The clean run was 10:21 to 10:57. The session waited at a
 permission prompt (a deleting command) from 02:08:48 to 10:20:40, so nobody saw it.
+
+### 2026-11-29 The table import fix bounded to Vision's box, kept (`2026-11-29-table-box`)
+
+iOS 27.0 Simulator, 8 PDFs, 515 page-image checks, one import per build: before 8a304aa1, after 09d8b464. Rule written 12:09
+before any build, in the folder's README; detail in its `findings.md`. `[evidence_level: measured]`
+
+| | Before | After | First try (27f967f0, removed) |
+|---|---|---|---|
+| Page-image checks, 515 | 439 | 445 | 444 |
+| Table checks, 174 | 131 | 137 | 136 |
+| Table 7 of the PAH paper, 8 | 2 | 8 | 7 |
+| Invented numbers per 1,000, PAH | 34.2 | 33.6 | 33.8 |
+
+All five clauses hold: no file passes fewer in any column, no recall fell, no reference-list text is in Table 7, and the 16
+passages that differ (14 PAH, 2 JAMA; the other 6 files identical) were read against the page. The first try's two wrong rows
+had one cause, the search over the whole page; a test with that text beside the table fails without the bound with the same
+stored rows. It replaced two tables (PAH 2 and 7), so it is proven on two. Cost: Table 2's "CV (%)" over two columns is an
+empty column of its own. PAH's Table 2 also gained 0.44e1.97 where "0 44- /" stood. Not measured: answers (Deep Think's 158
+table questions, 131 against 5.8's 139), which need a fresh library and about 5 hours, at the owner's word. The table's other
+weak path (a fragment under 70% of the cells) still searches the whole page. On 09d8b464: smoke build succeeded; unit suite
+1,958 run, 23 skipped, 0 failures (the version-history failure is gone with 8a304aa1).

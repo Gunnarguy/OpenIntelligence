@@ -1,8 +1,8 @@
 # Current State
 
-Updated: 2026-11-29 (both table fixes measured, failed and taken out)
+Updated: 2026-11-29 (the bounded table import fix passed its rule and is kept)
 Branch/worktree: `main`, primary checkout
-Last verified commit: e94a8442
+Last verified commit: 09d8b464
 
 ## Objective
 
@@ -151,7 +151,7 @@ partly run-to-run variation [inferred].
 taken out ("take it out i guess?").** Ledger entry "Two table fixes for the Deep Think regression"; `findings.md` in
 `BenchmarkRuns/2026-11-28-table-cell` and `2026-11-28-table-import`. Table cell (29b3dc70) 134 of 158 against 5.8's 139 and
 5.9's 131; table import (27f967f0) 444 of 515 page checks against 439 but Table 7's Sample D still fails and reference-list
-words entered the table. Removed in f947b741 and e94a8442; app and test code now equals d1fb66ea's. **The regression
+words entered the table. Removed in f947b741 and e94a8442. **The regression
 (131 against 139) is not fixed.** Found while reading: `SourceOnlyAnswerService` replaced Deep Think answers with one wrong
 sentence (3 of the table-cell run's 7 losses had stated the right cell); not shown to cause the regression.
 
@@ -161,10 +161,19 @@ build_verified]. QASPER and the goldens were not rerun: app code equals d1fb66ea
 `PrivacyPolicyView`. Not covered: Private Cloud Compute, the iPhone, questions not worded like the benchmark's, an
 independent review (not picked).
 
-Asked 2026-11-29 11:42, unanswered: (1) try fix 2 again bounded to Vision's table box; (2) copy the one changed line of
-`Docs/USER_CHANGELOG.md` to `OpenIntelligence/Resources/VersionHistory.md` (decd16f4 missed it; the one failing unit test).
-Next: his answers; then the 5.9 phone pass (not done), on a build without the two fixes; the phone held 27f967f0's build
-(5.9 1934.281352) until a new one is installed. Then he submits.
+**He answered yes to both on 2026-11-29, and both are done and committed, not pushed** (his one push, 2bb17bac, is used;
+ask). (1) The import fix bounded to Vision's table box: 09d8b464, **passed its rule and kept** (rule written before any
+build; `BenchmarkRuns/2026-11-29-table-box/findings.md`, ledger entry "The table import fix bounded to Vision's box, kept").
+445 of 515 page-image checks against 439, Table 7 8 of 8 against 2, no file fewer in any column, the 16 passages that differ
+read against the page [measured]. Proven on two tables; Table 2's "CV (%)" over two columns became an empty column. (2) The
+history line: 8a304aa1, `VersionHistoryTests` 3 of 3. On 09d8b464: unit suite 1,958 run, 23 skipped, 0 failures
+[test_verified]; smoke build succeeded [build_verified]. His phone has 5.9 (1938.291156) = 2bb17bac, without these.
+
+**Exact next action:** ask him, in this order: push main; then whether to spend about 5 hours on Deep Think's 158 table
+questions on a library imported by this build (`BenchmarkRuns/2026-11-28-table-cell/run.sh` is the template, 131 against
+5.8's 139, the only known 5.9 regression, not re-measured); then whether to install this build on his phone (never during
+his phone pass). SourceOnly replacing Deep Think answers is a separate finding with no approval. Then the 5.9 phone pass and
+he submits.
 
 **5.9 is open and items 1 to 7 and 9 of the 5.9 proposal are built (b2d121fc, pushed), at the owner's word
 ("Proceed: implement until this is all said and done").** `## 5.9` is open in `CHANGELOG.md` (5.8's heading dated

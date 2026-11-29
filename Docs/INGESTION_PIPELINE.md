@@ -1639,5 +1639,9 @@ causes, each general:
 
 Not changed: a table Vision holds only a fragment of (under 70% as many cells) is still searched for over the whole page,
 because there Vision's box is not the table's, and text beside such a table can still enter it.
-`[evidence_level: test_verified (PageTextRepairTests) and, for the boxes, measured with RecognizeDocumentsRequest in an iOS
-27 Simulator; the import itself measured in BenchmarkRuns/2026-11-29-table-box; confidence: medium until that run]`
+Measured on the 8 PDFs of 2026-11-08 against their 515 page-image checks: 445 against 439, table checks 137 against 131
+of 174, Table 7 all 8 against 2, no file fewer in any column; 6 files store identical passages and the 16 passages that
+differ were read against the page. It replaced two tables, so it is proven on two. Known cost: a header that spans two
+columns ("CV (%)" over Intraday and Interday in the PAH paper's Table 2) becomes an empty column of its own.
+`[evidence_level: measured (BenchmarkRuns/2026-11-29-table-box) and test_verified (PageTextRepairTests), confidence: high for
+those files]`
