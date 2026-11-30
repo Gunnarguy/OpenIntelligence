@@ -2213,6 +2213,25 @@ Run notes: the 07:53 to 09:01 import run is void (`contaminated-0753/`): quittin
 scripts shared one Simulator, build folder and output folder. The clean run was 10:21 to 10:57. The session waited at a
 permission prompt (a deleting command) from 02:08:48 to 10:20:40, so nobody saw it.
 
+### 2026-11-30 QASPER's 24 flips read, no new run (`2026-11-24-59-qasper3-before-pty`, `-qasper3-after-pty6`, `-qasper10-before-pty`, `-qasper10-after-pty`)
+
+Read from the saved answers, 5.8 (ff449e9d) against 5.9 (b2d121fc), Standard, 83 questions at 3 and at 10 papers.
+`[evidence_level: measured for the counts; inferred for the cause; confidence: medium, found after the fact on single runs]`
+
+| Both sizes together | 5.8 | 5.9 |
+|---|---|---|
+| Right, 22 yes/no questions (44 asks) | 31 | 26 |
+| Right, the other 61 (122 asks) | 54 | 53 |
+| Yes/no questions whose answer opens with yes or no (44) | 24 | 17 |
+| Answers that open with "do not", "does not" or "not explicitly" in the first 120 characters (166) | 22 | 32 |
+
+So 5 of the 6 net losses are yes/no questions, 3 of them the same question at both sizes ("Do they build a dataset of rumors?", answered
+"Yes, they created their own dataset [S5]" in 5.8 and "The excerpts do not explicitly state ... However, [S5] mentions that they created
+their own dataset" in 5.9). The one Standard prompt sentence 5.9 added is `RAGService.valueMustBeNamedRule` ("... say the excerpts do not
+state what was asked"), which is the likely cause and is NOT proven: no run has been made without it. Of the 15 losses, 7 hold the same
+content and fail on the grader (no literal "Yes", bold inside the expected phrase, a late "does not specify" read as a refusal); about
+half of the 9 gains are the grader too.
+
 ### 2026-11-29 The table import fix bounded to Vision's box, kept (`2026-11-29-table-box`)
 
 iOS 27.0 Simulator, 8 PDFs, 515 page-image checks, one import per build: before 8a304aa1, after 09d8b464. Rule written 12:09

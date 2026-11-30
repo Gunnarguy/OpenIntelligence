@@ -135,8 +135,8 @@ correction (409, already IN_REVIEW); the three sentences concerned are in the 5.
    `2026-11-29-dt-square/sourceonly-keeps-the-value.diff`, not applied; Notion row 42749a74d54f81d58078e8a700d28819, Future Backlog.
    The 158 run (138) was on 09d8b464, before the correction.
 2. His phone pass (checklist https://claude.ai/artifact/G5EBhnCH3MfXeGmAdp9XDW, with one large import added), after the final
-   build is on the phone. The phone has 2bb17bac, which lacks 8a304aa1, 09d8b464 and e5c0a69a.
-3. Push main, at his word.
+   build is on the phone. DONE 2026-11-30 15:18: the phone has 5.9 (1950.301515) = 7d2b262f, not launched.
+3. DONE 2026-11-30, at his word: main pushed, 2bb17bac..7d2b262f.
 4. What's New and `Docs/USER_CHANGELOG.md` for 5.9, in his voice, then the store description's `MEASURED IN 5.8` section.
 5. Listing languages (Notion row 42349a74): seven drafts in `fastlane/metadata-locales-draft/`; open: 5.9 numbers, CLAIMS check, a
    reviewer per language, his yes.
@@ -144,6 +144,9 @@ correction (409, already IN_REVIEW); the three sentences concerned are in the 5.
 The review's faults in 09d8b464 are corrected by e5c0a69a except its points 6 to 9, 11, 13 and 15 (listed in
 `BenchmarkRuns/2026-11-30-table-box-2/README.md`). Import of a PDF over 10 MB is not run on it (phone pass).
 Not 5.9: the 88 open 5.8 rows, SourceOnly replacing Deep Think answers (left for later by the owner, 2026-11-30).
+**Found 2026-11-30, not decided:** 5.9's Standard answers yes/no questions less directly (QASPER: opens with yes/no 24 to 17 of 44 asks,
+right 31 to 26; the other questions 54 to 53 of 122). Likely cause, not proven: `RAGService.valueMustBeNamedRule` is worded for values but
+applies to every question. Next, at his word: measure 5.9 with the rule kept to values, on the 22 yes/no questions and the 20-question sets.
 Not measured on 5.9's final code: QASPER (the suite's 48 to 45 and 37 to 34, p 0.45 and 0.63), the iPhone, Private Cloud Compute.
 The 8 built v5.9 Notion rows are In Progress until his iPhone check; the table row is 42549a74.
 
