@@ -137,6 +137,11 @@ correction (409, already IN_REVIEW); the three sentences concerned are in the 5.
 5. Listing languages (Notion row 42349a74): seven drafts in `fastlane/metadata-locales-draft/`; open: 5.9 numbers, CLAIMS check, a
    reviewer per language, his yes.
 6. The 5.9 record in App Store Connect: he creates it. Then he submits.
+**Found 2026-11-30 by an independent review of 09d8b464, checked by running the detector: the import fix on main has faults of its
+own** (a footnote joins the last row's label, an indented subheading joins the heading above, a header over two columns or a "$"
+counts as a column Vision missed). Not shipped, not pushed. The correction is `BenchmarkRuns/2026-11-30-table-box-2/table-box-2.diff`,
+NOT applied (his word first); its measurement runs after the night chain (`run.sh` there, rule in its README). Do not push main or
+install before this is decided: apply the patch if its rule holds, or take 09d8b464 out.
 Not 5.9: the 88 open 5.8 rows, SourceOnly replacing Deep Think answers (found, not approved).
 Not measured on 5.9's final code: QASPER (the suite's 48 to 45 and 37 to 34, p 0.45 and 0.63), the iPhone, Private Cloud Compute.
 The 8 built v5.9 Notion rows are In Progress until his iPhone check; the table row is 42549a74.
