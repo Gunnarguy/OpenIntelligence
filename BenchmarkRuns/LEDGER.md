@@ -2251,5 +2251,6 @@ before 5.8's 18 were seen blocks 3 of 3 wrong rewrites there and none of the 10 
 
 **The bounded import fix (09d8b464) has faults of its own** (independent review, confirmed by running the detector): a footnote joins the
 last row's label, an indented subheading joins the heading above, a header over two columns or a "$" counts as a missed column. The
-correction is `2026-11-30-table-box-2/table-box-2.diff`, not applied. Measured the same way it passes its rule: 445 of 515, table
+correction is `2026-11-30-table-box-2/table-box-2.diff`, applied 2026-11-30 as e5c0a69a (unit suite 1,962 run, 23 skipped, 0
+failures; smoke build succeeded). Measured the same way it passes its rule: 445 of 515, table
 checks 137, Table 7 8 of 8, 111 tests, and only 5 passages differ from before (Table 7's 3 and JAMA's 2); PAH Table 2 is Vision's again.

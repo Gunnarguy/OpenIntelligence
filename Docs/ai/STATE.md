@@ -1,8 +1,8 @@
 # Current State
 
-Updated: 2026-11-30 (one 5.9 finish line; the Deep Think run is going)
+Updated: 2026-11-30 (the import correction applied, e5c0a69a; one 5.9 finish line)
 Branch/worktree: `main`, primary checkout
-Last verified commit: 09d8b464
+Last verified commit: e5c0a69a
 
 ## Objective
 
@@ -129,21 +129,19 @@ correction (409, already IN_REVIEW); the three sentences concerned are in the 5.
 
 **The 5.9 finish line, one list (2026-11-30; replaces the lists below and the one given in chat that left out 4 to 6).**
 1. DONE 2026-11-30: `BenchmarkRuns/2026-11-29-dt-square`, **not a regression** (138 of 158 against 5.8's 139; 86 of 104 against 78 on
-   the repeats, p 0.75). His decisions, in order: (a) the import fix: apply `BenchmarkRuns/2026-11-30-table-box-2/table-box-2.diff`
-   (PASSED its rule: 445 of 515, Table 7 8 of 8, 111 tests, findings there; then run the whole suite and smoke build), or take 09d8b464 out; (b) SourceOnly: apply `2026-11-29-dt-square/sourceonly-keeps-the-value.diff`
-   in 5.9 (then build, test and one 158 run), or leave it as 5.8 has it. Neither is applied.
+   the repeats, p 0.75). (a) DONE 2026-11-30: the import
+   correction is applied (owner's word), e5c0a69a; unit suite 1,962 run, 23 skipped, 0 failures, smoke build succeeded. (b) HIS
+   DECISION, open: SourceOnly, apply `2026-11-29-dt-square/sourceonly-keeps-the-value.diff` in 5.9 (then build, test and one 158
+   run), or leave it as 5.8 has it. Not applied. The 158 run (138) was on 09d8b464, before the correction.
 2. His phone pass (checklist https://claude.ai/artifact/G5EBhnCH3MfXeGmAdp9XDW, with one large import added), after the final
-   build is on the phone. The phone has 2bb17bac, which lacks 09d8b464 and 8a304aa1.
+   build is on the phone. The phone has 2bb17bac, which lacks 8a304aa1, 09d8b464 and e5c0a69a.
 3. Push main, at his word.
 4. What's New and `Docs/USER_CHANGELOG.md` for 5.9, in his voice, then the store description's `MEASURED IN 5.8` section.
 5. Listing languages (Notion row 42349a74): seven drafts in `fastlane/metadata-locales-draft/`; open: 5.9 numbers, CLAIMS check, a
    reviewer per language, his yes.
 6. The 5.9 record in App Store Connect: he creates it. Then he submits.
-**Found 2026-11-30 by an independent review of 09d8b464, checked by running the detector: the import fix on main has faults of its
-own** (a footnote joins the last row's label, an indented subheading joins the heading above, a header over two columns or a "$"
-counts as a column Vision missed). Not shipped, not pushed. The correction is `BenchmarkRuns/2026-11-30-table-box-2/table-box-2.diff`,
-NOT applied (his word first); its measurement runs after the night chain (`run.sh` there, rule in its README). Do not push main or
-install before this is decided: apply the patch if its rule holds, or take 09d8b464 out.
+The review's faults in 09d8b464 are corrected by e5c0a69a except its points 6 to 9, 11, 13 and 15 (listed in
+`BenchmarkRuns/2026-11-30-table-box-2/README.md`). Import of a PDF over 10 MB is not run on it (phone pass).
 Not 5.9: the 88 open 5.8 rows, SourceOnly replacing Deep Think answers (found, not approved).
 Not measured on 5.9's final code: QASPER (the suite's 48 to 45 and 37 to 34, p 0.45 and 0.63), the iPhone, Private Cloud Compute.
 The 8 built v5.9 Notion rows are In Progress until his iPhone check; the table row is 42549a74.
