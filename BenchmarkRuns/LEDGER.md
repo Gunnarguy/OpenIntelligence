@@ -2233,3 +2233,22 @@ empty column of its own. PAH's Table 2 also gained 0.44e1.97 where "0 44- /" sto
 table questions, 131 against 5.8's 139), which need a fresh library and about 5 hours, at the owner's word. The table's other
 weak path (a fragment under 70% of the cells) still searches the whole page. On 09d8b464: smoke build succeeded; unit suite
 1,958 run, 23 skipped, 0 failures (the version-history failure is gone with 8a304aa1).
+
+### 2026-11-29 to 11-30 Deep Think on table values squared off: not a regression (`2026-11-29-dt-square`)
+
+5.9 with the bounded import fix (09d8b464) against 5.8 (ff449e9d), iOS 27.0 Simulators, Apple's model; rule in the folder's README,
+written before any build; detail in `findings.md`. `[evidence_level: measured]`
+
+| | 5.8 | 5.9 (b2d121fc) | 5.9 (09d8b464) |
+|---|---|---|---|
+| 158 table questions, one run each | 139 | 131 | 138 (+3 / -4, p 1.00) |
+| 26 flipping questions, four asks each | 78 of 104 | | 86 of 104 (6 better, 4 worse, p 0.75) |
+
+By the rule: not closed (138, needed 139), then not a regression on the repeats. One build's four asks gave 24, 23, 19 and 20 of 26.
+`SourceOnlyAnswerService`'s replacements were recorded for the first time: 59, of which 7 replaced a right opening with a wrong value, 1
+a refusal with a wrong value, and 5 completed or found the value; the same in 5.8, so not the cause. A rule shaped on 5.9's 41 and frozen
+before 5.8's 18 were seen blocks 3 of 3 wrong rewrites there and none of the 10 right ones; a diff, not applied.
+
+**The bounded import fix (09d8b464) has faults of its own** (independent review, confirmed by running the detector): a footnote joins the
+last row's label, an indented subheading joins the heading above, a header over two columns or a "$" counts as a missed column. The
+correction is `2026-11-30-table-box-2/table-box-2.diff`, not applied; its import measurement is in that folder.

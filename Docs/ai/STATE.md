@@ -128,8 +128,10 @@ correction (409, already IN_REVIEW); the three sentences concerned are in the 5.
 ## Exact Next Action
 
 **The 5.9 finish line, one list (2026-11-30; replaces the lists below and the one given in chat that left out 4 to 6).**
-1. Running: `BenchmarkRuns/2026-11-29-dt-square`. It ends closed, real or not settled; the rule is in its README. Last 5.9 benchmark
-   (his words, Nov 27, as that session reports them: the tests never end). If it is real: he picks one fix or a known issue.
+1. DONE 2026-11-30: `BenchmarkRuns/2026-11-29-dt-square`, **not a regression** (138 of 158 against 5.8's 139; 86 of 104 against 78 on
+   the repeats, p 0.75). His decisions, in order: (a) the import fix: apply `BenchmarkRuns/2026-11-30-table-box-2/table-box-2.diff` if its
+   measurement passed (its README), or take 09d8b464 out; (b) SourceOnly: apply `2026-11-29-dt-square/sourceonly-keeps-the-value.diff`
+   in 5.9 (then build, test and one 158 run), or leave it as 5.8 has it. Neither is applied.
 2. His phone pass (checklist https://claude.ai/artifact/G5EBhnCH3MfXeGmAdp9XDW, with one large import added), after the final
    build is on the phone. The phone has 2bb17bac, which lacks 09d8b464 and 8a304aa1.
 3. Push main, at his word.
@@ -188,14 +190,7 @@ read against the page [measured]. Proven on two tables; Table 2's "CV (%)" over 
 history line: 8a304aa1, `VersionHistoryTests` 3 of 3. On 09d8b464: unit suite 1,958 run, 23 skipped, 0 failures
 [test_verified]; smoke build succeeded [build_verified]. His phone has 5.9 (1938.291156) = 2bb17bac, without these.
 
-**Running since 2026-11-29 14:04 at his word ("This needs to be fully squared off before I even consider doing anything with
-5.9"): is Deep Think's table drop (131 against 139 of 158) real?** `BenchmarkRuns/2026-11-29-dt-square` (rule in README.md,
-script `run3.sh`, `progress.log`; done markers, so restarting resumes; `pgrep -fl dt-square` must be empty first).
-**run2.sh never paused for a game** (pipefail with `grep -q` made its game test always false; stopped by hand 2026-11-29 17:45
-with WoW open since 17:33; no finished slice is void, 6 and 7 rerun). `run3.sh` restarted 2026-11-30 01:16.
-5.9 on all 158, then 26 flipping questions four times each on 5.9 and 5.8. It stops for a running game and resumes after.
-The first script stopped itself at 14:00: its game test matched a shell command that named the game's path (`run2.sh` reads
-running apps only). Nothing else on 5.9 moves until it ends in closed, real or not settled.
+**Deep Think's table drop, settled 2026-11-30: not a regression** (findings and ledger entry of that name). [measured]
 
 **Open 5.8 rows read one by one at his word (2026-11-29):** 104 open, 16 closed on device evidence (each refuted by an independent
 reviewer first; 4 of 20 proposed closes were not kept), 88 left: 46 need his iPhone, 10 his Mac, 18 an agent can prove, 8 show the
@@ -203,9 +198,7 @@ condition unmet or needing his re-scope, 4 have unbuilt parts, 2 wait on an even
 per row: `BenchmarkRuns/2026-11-29-row-triage/part1.json` to `part4.json`, `review.json` (not in git). Five Future Backlog rows
 filed that day (42749a74...). `phone_evidence.py` gave false PASSes on two rows (Focus filter lifted only; a cancelled image share).
 
-**Exact next action:** when `progress.log` says RUN DONE, score (`merge.py`, `scripts/evidence_reach.py answers`), apply the
-rule, write findings, ledger, the Notion row (42549a74d54f810b93bfef1fdb0b6952) and this file. Then his calls: push main (5
-commits and this one), install on his phone (never during his phone pass). SourceOnly replacing Deep Think answers is a separate finding with no approval. Then the 5.9 phone pass and
+**Exact next action:** his two decisions in item 1 above; nothing is pushed (the commits since 2bb17bac are local) or installed. SourceOnly replacing Deep Think answers is a separate finding with no approval. Then the 5.9 phone pass and
 he submits.
 
 **5.9 is open and items 1 to 7 and 9 of the 5.9 proposal are built (b2d121fc, pushed), at the owner's word
