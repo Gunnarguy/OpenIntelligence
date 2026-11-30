@@ -129,8 +129,8 @@ correction (409, already IN_REVIEW); the three sentences concerned are in the 5.
 
 **The 5.9 finish line, one list (2026-11-30; replaces the lists below and the one given in chat that left out 4 to 6).**
 1. DONE 2026-11-30: `BenchmarkRuns/2026-11-29-dt-square`, **not a regression** (138 of 158 against 5.8's 139; 86 of 104 against 78 on
-   the repeats, p 0.75). His decisions, in order: (a) the import fix: apply `BenchmarkRuns/2026-11-30-table-box-2/table-box-2.diff` if its
-   measurement passed (its README), or take 09d8b464 out; (b) SourceOnly: apply `2026-11-29-dt-square/sourceonly-keeps-the-value.diff`
+   the repeats, p 0.75). His decisions, in order: (a) the import fix: apply `BenchmarkRuns/2026-11-30-table-box-2/table-box-2.diff`
+   (PASSED its rule: 445 of 515, Table 7 8 of 8, 111 tests, findings there; then run the whole suite and smoke build), or take 09d8b464 out; (b) SourceOnly: apply `2026-11-29-dt-square/sourceonly-keeps-the-value.diff`
    in 5.9 (then build, test and one 158 run), or leave it as 5.8 has it. Neither is applied.
 2. His phone pass (checklist https://claude.ai/artifact/G5EBhnCH3MfXeGmAdp9XDW, with one large import added), after the final
    build is on the phone. The phone has 2bb17bac, which lacks 09d8b464 and 8a304aa1.
