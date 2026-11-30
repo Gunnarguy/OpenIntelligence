@@ -2225,9 +2225,9 @@ Read from the saved answers, 5.8 (ff449e9d) against 5.9 (b2d121fc), Standard, 83
 | Yes/no questions whose answer opens with yes or no (44) | 24 | 17 |
 | Answers that open with "do not", "does not" or "not explicitly" in the first 120 characters (166) | 22 | 32 |
 
-So 5 of the 6 net losses are yes/no questions, 3 of them the same question at both sizes ("Do they build a dataset of rumors?", answered
+So 5 of the 6 net losses are yes/no questions (6 lost, 1 gained; two questions are lost at both sizes). "Do they build a dataset of rumors?" was answered
 "Yes, they created their own dataset [S5]" in 5.8 and "The excerpts do not explicitly state ... However, [S5] mentions that they created
-their own dataset" in 5.9). The one Standard prompt sentence 5.9 added is `RAGService.valueMustBeNamedRule` ("... say the excerpts do not
+their own dataset" in 5.9. The one Standard prompt sentence 5.9 added is `RAGService.valueMustBeNamedRule` ("... say the excerpts do not
 state what was asked"), which is the likely cause and is NOT proven: no run has been made without it. Of the 15 losses, 7 hold the same
 content and fail on the grader (no literal "Yes", bold inside the expected phrase, a late "does not specify" read as a refusal); about
 half of the 9 gains are the grader too.
