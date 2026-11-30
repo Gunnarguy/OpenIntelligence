@@ -1,6 +1,6 @@
 # Current State
 
-Updated: 2026-11-29 (the bounded table import fix passed its rule and is kept)
+Updated: 2026-11-30 (one 5.9 finish line; the Deep Think run is going)
 Branch/worktree: `main`, primary checkout
 Last verified commit: 09d8b464
 
@@ -127,6 +127,20 @@ correction (409, already IN_REVIEW); the three sentences concerned are in the 5.
 
 ## Exact Next Action
 
+**The 5.9 finish line, one list (2026-11-30; replaces the lists below and the one given in chat that left out 4 to 6).**
+1. Running: `BenchmarkRuns/2026-11-29-dt-square`. It ends closed, real or not settled; the rule is in its README. Last 5.9 benchmark
+   (his words, Nov 27, as that session reports them: the tests never end). If it is real: he picks one fix or a known issue.
+2. His phone pass (checklist https://claude.ai/artifact/G5EBhnCH3MfXeGmAdp9XDW, with one large import added), after the final
+   build is on the phone. The phone has 2bb17bac, which lacks 09d8b464 and 8a304aa1.
+3. Push main, at his word.
+4. What's New and `Docs/USER_CHANGELOG.md` for 5.9, in his voice, then the store description's `MEASURED IN 5.8` section.
+5. Listing languages (Notion row 42349a74): seven drafts in `fastlane/metadata-locales-draft/`; open: 5.9 numbers, CLAIMS check, a
+   reviewer per language, his yes.
+6. The 5.9 record in App Store Connect: he creates it. Then he submits.
+Not 5.9: the 88 open 5.8 rows, SourceOnly replacing Deep Think answers (found, not approved).
+Not measured on 5.9's final code: QASPER (the suite's 48 to 45 and 37 to 34, p 0.45 and 0.63), the iPhone, Private Cloud Compute.
+The 8 built v5.9 Notion rows are In Progress until his iPhone check; the table row is 42549a74.
+
 **The 5.9 suite is done (2026-11-24 to 11-27; ledger entry "2026-11-24 to 11-27 The 5.9 suite"; detail in
 `BenchmarkRuns/2026-11-24-59-suite/findings.md`).** 5.8 (ff449e9d) against 5.9 (b2d121fc), iOS 27 Simulator, Apple's
 model: retrieval golden 330 of 330 identical, parsing 13 of 13, import identical apart from two picture passages;
@@ -171,7 +185,9 @@ history line: 8a304aa1, `VersionHistoryTests` 3 of 3. On 09d8b464: unit suite 1,
 
 **Running since 2026-11-29 14:04 at his word ("This needs to be fully squared off before I even consider doing anything with
 5.9"): is Deep Think's table drop (131 against 139 of 158) real?** `BenchmarkRuns/2026-11-29-dt-square` (rule in README.md,
-script `run2.sh`, `progress.log`; done markers, so restarting the script resumes; `pgrep -fl dt-square` must be empty first).
+script `run3.sh`, `progress.log`; done markers, so restarting resumes; `pgrep -fl dt-square` must be empty first).
+**run2.sh never paused for a game** (pipefail with `grep -q` made its game test always false; stopped by hand 2026-11-29 17:45
+with WoW open since 17:33; no finished slice is void, 6 and 7 rerun). `run3.sh` restarted 2026-11-30 01:16.
 5.9 on all 158, then 26 flipping questions four times each on 5.9 and 5.8. It stops for a running game and resumes after.
 The first script stopped itself at 14:00: its game test matched a shell command that named the game's path (`run2.sh` reads
 running apps only). Nothing else on 5.9 moves until it ends in closed, real or not settled.
@@ -183,8 +199,8 @@ per row: `BenchmarkRuns/2026-11-29-row-triage/part1.json` to `part4.json`, `revi
 filed that day (42749a74...). `phone_evidence.py` gave false PASSes on two rows (Focus filter lifted only; a cancelled image share).
 
 **Exact next action:** when `progress.log` says RUN DONE, score (`merge.py`, `scripts/evidence_reach.py answers`), apply the
-rule, write findings, ledger, the Notion row (42549a74d54f810b93bfef1fdb0b6952) and this file. Then his calls: push main (3
-commits), install on his phone (never during his phone pass). SourceOnly replacing Deep Think answers is a separate finding with no approval. Then the 5.9 phone pass and
+rule, write findings, ledger, the Notion row (42549a74d54f810b93bfef1fdb0b6952) and this file. Then his calls: push main (5
+commits and this one), install on his phone (never during his phone pass). SourceOnly replacing Deep Think answers is a separate finding with no approval. Then the 5.9 phone pass and
 he submits.
 
 **5.9 is open and items 1 to 7 and 9 of the 5.9 proposal are built (b2d121fc, pushed), at the owner's word
