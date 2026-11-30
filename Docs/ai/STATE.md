@@ -130,9 +130,10 @@ correction (409, already IN_REVIEW); the three sentences concerned are in the 5.
 **The 5.9 finish line, one list (2026-11-30; replaces the lists below and the one given in chat that left out 4 to 6).**
 1. DONE 2026-11-30: `BenchmarkRuns/2026-11-29-dt-square`, **not a regression** (138 of 158 against 5.8's 139; 86 of 104 against 78 on
    the repeats, p 0.75). (a) DONE 2026-11-30: the import
-   correction is applied (owner's word), e5c0a69a; unit suite 1,962 run, 23 skipped, 0 failures, smoke build succeeded. (b) HIS
-   DECISION, open: SourceOnly, apply `2026-11-29-dt-square/sourceonly-keeps-the-value.diff` in 5.9 (then build, test and one 158
-   run), or leave it as 5.8 has it. Not applied. The 158 run (138) was on 09d8b464, before the correction.
+   correction is applied (owner's word), e5c0a69a; unit suite 1,962 run, 23 skipped, 0 failures, smoke build succeeded, macOS build succeeded 15:13 (build only). (b) DECIDED
+   2026-11-30 (owner): the SourceOnly patch is left for later, not in 5.9. It is
+   `2026-11-29-dt-square/sourceonly-keeps-the-value.diff`, not applied; Notion row 42749a74d54f81d58078e8a700d28819, Future Backlog.
+   The 158 run (138) was on 09d8b464, before the correction.
 2. His phone pass (checklist https://claude.ai/artifact/G5EBhnCH3MfXeGmAdp9XDW, with one large import added), after the final
    build is on the phone. The phone has 2bb17bac, which lacks 8a304aa1, 09d8b464 and e5c0a69a.
 3. Push main, at his word.
@@ -142,7 +143,7 @@ correction (409, already IN_REVIEW); the three sentences concerned are in the 5.
 6. The 5.9 record in App Store Connect: he creates it. Then he submits.
 The review's faults in 09d8b464 are corrected by e5c0a69a except its points 6 to 9, 11, 13 and 15 (listed in
 `BenchmarkRuns/2026-11-30-table-box-2/README.md`). Import of a PDF over 10 MB is not run on it (phone pass).
-Not 5.9: the 88 open 5.8 rows, SourceOnly replacing Deep Think answers (found, not approved).
+Not 5.9: the 88 open 5.8 rows, SourceOnly replacing Deep Think answers (left for later by the owner, 2026-11-30).
 Not measured on 5.9's final code: QASPER (the suite's 48 to 45 and 37 to 34, p 0.45 and 0.63), the iPhone, Private Cloud Compute.
 The 8 built v5.9 Notion rows are In Progress until his iPhone check; the table row is 42549a74.
 
