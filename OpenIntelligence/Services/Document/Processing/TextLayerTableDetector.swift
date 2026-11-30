@@ -105,13 +105,27 @@ nonisolated enum TextLayerTableDetector {
     ) -> Table? {
         let region = wordRegion(of: box)
         let inside = words.filter { region.contains(CGPoint(x: $0.box.midX, y: $0.box.midY)) }
-        guard let table = tables(in: inside).first, let columns = table.rows.first?.count, columns > visionColumns else {
-            return nil
-        }
+        guard let table = tables(in: inside).first, valueColumnCount(table) > visionColumns else { return nil }
+        // Every number printed in the box is in the table, as often as it is printed: a line the detector leaves out (a
+        // sentence across the table) would lose its numbers where the coverage pass takes a row number for one of them.
+        let stored = Dictionary(
+            ((table.header ?? []) + table.rows.flatMap { $0 }).flatMap { $0.split(whereSeparator: \.isWhitespace) }
+                .map { (String($0), 1) }, uniquingKeysWith: +)
+        let printed = Dictionary(
+            inside.filter { $0.text.contains(where: \.isNumber) }.map { ($0.text, 1) }, uniquingKeysWith: +)
+        guard printed.allSatisfy({ stored[$0.key, default: 0] >= $0.value }) else { return nil }
         let held = ((table.header ?? []) + table.rows.flatMap { $0 }).reduce(0) {
             $0 + $1.split(whereSeparator: \.isWhitespace).count
         }
         return Double(held) >= Double(inside.count) * minimumHeld ? table : nil
+    }
+
+    /// How many of a table's columns hold a letter or a number in the body. A header centred over two columns ("CV (%)") and
+    /// a currency sign set apart from its number make columns of their own, and are not more columns of data.
+    static func valueColumnCount(_ table: Table) -> Int {
+        (0..<(table.rows.first?.count ?? 0)).filter { column in
+            table.rows.contains { $0[column].contains { $0.isLetter || $0.isNumber } }
+        }.count
     }
 
     /// A Vision table box with the margin its edge words need: Vision draws the box to the glyphs, the text layer gives
@@ -135,7 +149,13 @@ nonisolated enum TextLayerTableDetector {
         var pending: [Line] = []
         func close() {
             // A last row's wrapped line (a label's second line just under it) is the table's, not text after it (5.9).
-            if let last = current.last, let next = pending.first, last.box.minY - next.box.maxY < height * 0.6 {
+            // Only under a label it can finish: set in from its start and inside its width, or a label left unfinished. A
+            // footnote starts at the table's edge under a finished label and stays out.
+            if let last = current.last, let next = pending.first, last.box.minY - next.box.maxY < height * 0.6,
+                next.segments.count == 1, let label = last.segments.first, let line = next.segments.first,
+                line.box.maxX <= label.box.maxX + height * 0.3,
+                line.box.minX > label.box.minX + height * 0.3 || unfinished(label.text)
+            {
                 current.append(next)
             }
             if current.filter({ $0.cellCount >= 3 }).count >= 4 { regions.append(current) }
@@ -215,6 +235,17 @@ nonisolated enum TextLayerTableDetector {
         } ?? 0
     }
 
+    private static let joiningWords: Set<String> = [
+        "or", "and", "of", "with", "the", "in", "for", "to", "a", "an", "by", "at", "on", "vs",
+    ]
+
+    /// A label that its next line finishes: it ends in a comma, a dash, an open bracket or a joining word.
+    private static func unfinished(_ label: String) -> Bool {
+        guard let last = label.split(separator: " ").last else { return false }
+        if let character = last.last, ",-(/&".contains(character) { return true }
+        return joiningWords.contains(last.lowercased())
+    }
+
     private static func table(from lines: [Line], height: CGFloat) -> Table? {
         // Columns: the union of the x-extents of the segments on lines with nearly the most segments; a gap in that
         // union is a column boundary.
@@ -244,6 +275,7 @@ nonisolated enum TextLayerTableDetector {
         // (the PAH paper's Table 7: six named columns over a seventh, unnamed one of "Sample A" to "Sample E"). Segments
         // of the other lines that overlap no column and lie wholly before the first or after the last become one, when
         // at least two lines have one there (5.9, 2026-11-28).
+        var addedLabelColumn = false
         if let firstMinX = columns.first?.minX, let lastMaxX = columns.last?.maxX {
             let others = lines.filter { line in !defining.contains { $0.box == line.box } }
             for edge in [true, false] {
@@ -254,7 +286,12 @@ nonisolated enum TextLayerTableDetector {
                     return (box.minX, box.maxX)
                 }
                 guard outside.count >= 2, let lo = outside.map(\.0).min(), let hi = outside.map(\.1).max() else { continue }
-                if edge { columns.insert((lo, hi), at: 0) } else { columns.append((lo, hi)) }
+                if edge {
+                    columns.insert((lo, hi), at: 0)
+                    addedLabelColumn = true
+                } else {
+                    columns.append((lo, hi))
+                }
             }
         }
         guard columns.count >= 3 else { return nil }
@@ -277,12 +314,6 @@ nonisolated enum TextLayerTableDetector {
         // columns and continues that row: a value wrapped under its cell (no label), or a label wrapped onto a second
         // line, which either starts in lower case or follows a label left unfinished ("Incident MCI or dementia," then
         // "No. (%)"). A label line after a finished label is a new row (a section label such as "Race, No. (%)").
-        let joiningWords: Set<String> = ["or", "and", "of", "with", "the", "in", "for", "to", "a", "an", "by", "at", "on", "vs"]
-        func unfinished(_ label: String) -> Bool {
-            guard let last = label.split(separator: " ").last else { return false }
-            if let character = last.last, ",-(/&".contains(character) { return true }
-            return joiningWords.contains(last.lowercased())
-        }
         var rows: [[String]] = []
         var rowBoxes: [CGRect] = []
         var labelBoxes: [CGRect?] = []
@@ -319,11 +350,21 @@ nonisolated enum TextLayerTableDetector {
                 guard let lastBox = rowBoxes.last, lastBox.minY - lineBox.maxY < height * 0.6,
                     Double(filled) < Double(columns.count) * 0.5
                 else { return false }
-                if cells[0].isEmpty { return true }
+                if cells[0].isEmpty {
+                    // Under the empty corner a row can have no label (a second replicate): numbers under numbers are its
+                    // values, where a value wrapped under its cell is in brackets or follows text.
+                    let above = rows[rows.count - 1]
+                    let replicate = addedLabelColumn
+                        && cells.indices.contains { column in
+                            let value = cells[column]
+                            return !value.isEmpty && value.first != "(" && isNumeric(value) && isNumeric(above[column])
+                        }
+                    return !replicate
+                }
                 guard filled == 1 else { return false }
                 // A label's second line printed inside the width of the label above and set in from its start, as a
                 // centred two-line label is ("Sample" over "A"); a section label starts at the column's edge (5.9).
-                if let above = labelBoxes.last ?? nil, let labelBox,
+                if rows[rows.count - 1].filter({ !$0.isEmpty }).count >= 2, let above = labelBoxes.last ?? nil, let labelBox,
                     labelBox.minX > above.minX + height * 0.3, labelBox.maxX <= above.maxX + height * 0.3
                 {
                     return true

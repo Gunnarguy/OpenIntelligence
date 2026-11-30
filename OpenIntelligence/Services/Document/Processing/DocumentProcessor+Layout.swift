@@ -159,7 +159,8 @@ extension DocumentProcessor {
         else { return nil }
         let last = lastSelection.bounds(for: page)
         let rest = restSelection.bounds(for: page)
-        guard rest.width > 0, rest.height > 0 else { return nil }
+        // The last character sits after the others: in a right-to-left word it sits before them, and is left alone.
+        guard rest.width > 0, rest.height > 0, last.minX > rest.minX else { return nil }
         let perCharacter = rest.width / CGFloat(range.length - 1)
         guard last.width > perCharacter * 2.5 else { return nil }
         let maxX = last.minX + perCharacter * 1.5

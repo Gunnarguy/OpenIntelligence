@@ -220,18 +220,95 @@ final class PageTextRepairTests: XCTestCase {
             TextLayerTableDetector.table(inside: tall, words: emptyCornerTableWords + under, moreColumnsThan: 6))
     }
 
-    /// A header phrase over one column ("Spiking level (ug/g)", the PAH paper's Table 3) stays one cell: its words are a
-    /// word space apart, where unit lines under neighbouring names are a column gap apart (5.9).
+    /// Two header words a word space apart stay one cell even where each sits over a column of its own; unit lines set a
+    /// column gap apart are placed word by word (5.9). Without the spacing guard "Spiking" and "level" go to two columns.
     func testAHeaderPhraseIsNotSplitAcrossColumns() {
-        let words = layout([
-            (0.90, [(0.10, "PAH"), (0.30, "Spiking level"), (0.50, "Recovery (%)"), (0.70, "CV (%)")]),
-            (0.87, [(0.10, "NaP"), (0.30, "0.10"), (0.50, "101.36"), (0.70, "9.62")]),
-            (0.85, [(0.10, "AcPy"), (0.30, "0.05"), (0.50, "96.73"), (0.70, "9.54")]),
-            (0.83, [(0.10, "AcP"), (0.30, "0.05"), (0.50, "98.9"), (0.70, "4.22")]),
-            (0.81, [(0.10, "Flu"), (0.30, "0.05"), (0.50, "97.1"), (0.70, "3.10")]),
+        let values = layout([
+            (0.87, [(0.10, "NaP"), (0.300, "0.10"), (0.350, "101.3"), (0.55, "0.10"), (0.70, "9.62")]),
+            (0.85, [(0.10, "AcPy"), (0.300, "0.05"), (0.350, "96.7"), (0.55, "0.05"), (0.70, "9.54")]),
+            (0.83, [(0.10, "AcP"), (0.300, "0.05"), (0.350, "98.9"), (0.55, "0.05"), (0.70, "4.22")]),
+            (0.81, [(0.10, "Flu"), (0.300, "0.05"), (0.350, "97.1"), (0.55, "0.05"), (0.70, "3.10")]),
         ])
-        let table = TextLayerTableDetector.tables(in: words).first
-        XCTAssertEqual(table?.header, ["PAH", "Spiking level", "Recovery (%)", "CV (%)"])
+        let header = [
+            pageWord("PAH", 0.10, 0.895, 0.124), pageWord("Spiking", 0.298, 0.895, 0.345),
+            pageWord("level", 0.349, 0.895, 0.385),
+        ]
+        let table = TextLayerTableDetector.tables(in: header + values).first
+        XCTAssertEqual(table?.header?.filter { $0.contains("Spiking") || $0.contains("level") }, ["Spiking level"])
+    }
+
+    /// Found by the review of 09d8b464 (2026-11-30). A column counts as one Vision missed only when its body holds
+    /// values: a header centred over two columns and a currency sign make columns of their own.
+    func testAHeaderOverTwoColumnsOrACurrencySignIsNotAMissedColumn() {
+        let money = layout([
+            (0.90, [(0.60, "2023"), (0.80, "2022")]),
+            (0.87, [(0.10, "Net sales"), (0.56, "$"), (0.60, "383,285"), (0.76, "$"), (0.80, "394,328")]),
+            (0.85, [(0.10, "Cost of sales"), (0.60, "214,137"), (0.80, "223,546")]),
+            (0.83, [(0.10, "Research"), (0.60, "29,915"), (0.80, "26,251")]),
+            (0.81, [(0.10, "Selling"), (0.60, "24,932"), (0.80, "25,094")]),
+            (0.79, [(0.10, "Net income"), (0.56, "$"), (0.60, "96,995"), (0.76, "$"), (0.80, "99,803")]),
+        ])
+        let box = CGRect(x: 0.09, y: 0.78, width: 0.80, height: 0.13)
+        XCTAssertNil(TextLayerTableDetector.table(inside: box, words: money, moreColumnsThan: 3))
+        let spanning = layout([
+            (0.90, [(0.10, "PAH"), (0.35, "r"), (0.62, "CV (%)")]),
+            (0.88, [(0.50, "Intraday"), (0.78, "Interday")]),
+            (0.86, [(0.10, "NaP"), (0.35, "0.999"), (0.50, "1.03"), (0.78, "1.23")]),
+            (0.84, [(0.10, "AcPy"), (0.35, "1.000"), (0.50, "1.25"), (0.78, "1.43")]),
+            (0.82, [(0.10, "AcP"), (0.35, "1.000"), (0.50, "0.59"), (0.78, "1.20")]),
+            (0.80, [(0.10, "Flu"), (0.35, "1.000"), (0.50, "0.44"), (0.78, "1.15")]),
+        ])
+        XCTAssertNil(TextLayerTableDetector.table(inside: box, words: spanning, moreColumnsThan: 4))
+    }
+
+    /// A line of numbers with no label under an empty corner is a row of its own (a second replicate), not more text in
+    /// the row above.
+    func testAReplicateRowWithoutALabelStaysARowUnderAnEmptyCorner() {
+        let words =
+            emptyCornerTableWords.filter { $0.text != "A" }
+            + [pageWord("0.14", 0.163, 0.8165, 0.188), pageWord("0.09", 0.276, 0.8165, 0.300)]
+        let rows = TextLayerTableDetector.tables(in: words).first?.rows ?? []
+        XCTAssertEqual(rows.first, ["Sample", "0.13", "", "0.08", "", "", ""])
+        XCTAssertEqual(rows.dropFirst().first, ["", "0.14", "", "0.09", "", "", ""])
+    }
+
+    /// A footnote just under the last row stays out of its label, and a set-in subheading under a heading without values
+    /// is a row of its own.
+    func testAFootnoteAndASetInSubheadingDoNotJoinTheLabelAbove() {
+        func table(_ tail: [(y: CGFloat, cells: [(x: CGFloat, text: String)])]) -> [[String]] {
+            let head: [(y: CGFloat, cells: [(x: CGFloat, text: String)])] = [
+                (0.90, [(0.10, "Characteristic"), (0.40, "Group"), (0.60, "Other"), (0.80, "SMD")]),
+                (0.87, [(0.10, "Age, mean"), (0.40, "41.2"), (0.60, "38.9"), (0.80, "0.11")]),
+                (0.85, [(0.10, "Female, No."), (0.40, "1208"), (0.60, "96"), (0.80, "0.04")]),
+            ]
+            return TextLayerTableDetector.tables(in: layout(head + tail)).first?.rows ?? []
+        }
+        let footnote = table([
+            (0.83, [(0.10, "Asthma, No."), (0.40, "108"), (0.60, "96"), (0.80, "0.04")]),
+            (0.81, [(0.10, "Cancer, No. (%)"), (0.40, "109"), (0.60, "3.6"), (0.80, "0.02")]),
+            (0.797, [(0.10, "a P < .05")]),
+        ])
+        XCTAssertEqual(footnote.last, ["Cancer, No. (%)", "109", "3.6", "0.02"])
+        let subheading = table([
+            (0.83, [(0.10, "Cardiovascular disease")]), (0.817, [(0.12, "Stroke")]),
+            (0.797, [(0.14, "Any"), (0.40, "108"), (0.60, "96"), (0.80, "0.04")]),
+            (0.775, [(0.14, "Fatal"), (0.40, "18"), (0.60, "9"), (0.80, "0.02")]),
+        ])
+        XCTAssertTrue(subheading.contains(["Cardiovascular disease", "", "", ""]))
+        XCTAssertTrue(subheading.contains(["Stroke", "", "", ""]))
+    }
+
+    /// A table the detector leaves a number out of is not used: here a sentence across the table, which is no row.
+    func testATableThatLeavesOutANumberInItsBoxKeepsVisions() {
+        var x: CGFloat = 0.10
+        let sentence = "Patients received at least 1 dose".split(separator: " ").map { word -> TextLayerWord in
+            defer { x += CGFloat(word.count) * 0.0090 + 0.004 }
+            return pageWord(String(word), x, 0.841, x + CGFloat(word.count) * 0.0090)
+        }
+        let box = CGRect(x: 0.094, y: 0.721, width: 0.384, height: 0.158)
+        XCTAssertNotNil(TextLayerTableDetector.table(inside: box, words: emptyCornerTableWords, moreColumnsThan: 6))
+        XCTAssertNil(
+            TextLayerTableDetector.table(inside: box, words: emptyCornerTableWords + sentence, moreColumnsThan: 6))
     }
 
     /// A value wrapped under its cell, then a label-only line, must not end the table (5.8, 2026-11-12): the region was

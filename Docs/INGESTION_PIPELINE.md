@@ -1639,9 +1639,23 @@ causes, each general:
 
 Not changed: a table Vision holds only a fragment of (under 70% as many cells) is still searched for over the whole page,
 because there Vision's box is not the table's, and text beside such a table can still enter it.
-Measured on the 8 PDFs of 2026-11-08 against their 515 page-image checks: 445 against 439, table checks 137 against 131
-of 174, Table 7 all 8 against 2, no file fewer in any column; 6 files store identical passages and the 16 passages that
-differ were read against the page. It replaced two tables, so it is proven on two. Known cost: a header that spans two
-columns ("CV (%)" over Intraday and Interday in the PAH paper's Table 2) becomes an empty column of its own.
-`[evidence_level: measured (BenchmarkRuns/2026-11-29-table-box) and test_verified (PageTextRepairTests), confidence: high for
-those files]`
+
+Corrected 2026-11-30, after an independent review found faults in the change above and running the detector confirmed them:
+
+- A column counts toward "more columns" only when its body holds a letter or a number (`valueColumnCount`): a header centred
+  over two columns ("CV (%)") and a currency sign set apart from its number make empty ones. And every number printed in the
+  box has to be in the table, as often as it is printed, or Vision's table stays.
+- A line just under the last row joins its label only when it is set in from the label's start and inside its width, or when
+  it is within that width and the label is unfinished. A footnote at the table's edge stays out. A set-in line joins the line
+  above only when that line has values, so an indented subheading under a heading stays its own row.
+- Under an added label column (an empty corner), numbers under numbers are a row of their own (a second replicate); a value in
+  brackets, or under text, still continues its cell.
+- `trimmedLastCharacter` trims only when the last character sits after the others, so right-to-left words are left alone.
+
+Measured on the 8 PDFs of 2026-11-08 against their 515 page-image checks: 445 against 439 before the change, table checks 137
+against 131 of 174, Table 7 all 8 against 2, no file fewer in any column; 5 passages differ from before (16 uncorrected), read
+against the page. It replaces one table in those files (Table 7), so it is proven on one. Not covered: an agreement check
+against Vision's cells, row labels that span rows, values only Vision reads, poor OCR text layers, one-cell header or foot
+lines, right-to-left tables.
+`[evidence_level: measured (BenchmarkRuns/2026-11-29-table-box and 2026-11-30-table-box-2) and test_verified
+(PageTextRepairTests), confidence: high for those files]`
