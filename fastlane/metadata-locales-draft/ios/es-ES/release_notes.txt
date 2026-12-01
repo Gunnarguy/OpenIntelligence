@@ -14,11 +14,11 @@ RESPUESTAS
 
 • Una pregunta de seguimiento como «And when is it due?» (¿y cuándo vence?) sigue usando la pregunta anterior, y la comprobación de una respuesta solo lee los turnos anteriores cuando tu pregunta remite a ellos.
 
-• Un número solo cuenta como encontrado cuando el documento dice qué es ese número. Al preguntarle por una garantía que ningún documento menciona, Standard daba antes un valor de otro sitio en 4 de 18 intentos.
+• Un número solo cuenta como encontrado cuando el documento dice qué es ese número. Al preguntarle por una garantía que ningún documento menciona, Standard daba antes un valor de otro sitio en el 22 % de los intentos (4 de 18).
 
 • Las respuestas a preguntas en inglés de «Which document» (qué documento) nombran el documento del que salen, aunque se mencionen otros documentos.
 
-• Deep Think ya no empieza con las palabras de su propia instrucción. Pasaba en 13 de 360 respuestas.
+• Deep Think ya no empieza con las palabras de su propia instrucción. Pasaba en el 4 % de las respuestas (13 de 360).
 
 
 TUS DOCUMENTOS

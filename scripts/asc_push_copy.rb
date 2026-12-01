@@ -157,6 +157,8 @@ COPY.each do |platform, by|
                                                                            'relationships' => { 'appStoreVersion' => { 'data' => { 'type' => 'appStoreVersions', 'id' => version['id'] } } } } })
       step(loc, c, b)
     else
+      f = f.merge(urls) unless loc == 'en-US'  # a language App Store Connect made itself has no support URL
+      by[loc] = f
       d = differing(f, locs[loc]['attributes'])
       puts "  #{loc}: #{d.empty? ? 'already equal' : "#{APPLY ? 'writing' : 'would write'} #{d.keys.join(', ')}"}"
       next if d.empty? || !APPLY

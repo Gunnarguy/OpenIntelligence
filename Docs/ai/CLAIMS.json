@@ -365,7 +365,7 @@
     },
     {
       "id": "notes59-warranty",
-      "claim": "4 of 18 tries",
+      "claim": "22% of tries (4 of 18)",
       "files": [
         "fastlane/metadata/en-US/release_notes.txt",
         "fastlane/metadata-ios/en-US/release_notes.txt"
@@ -377,11 +377,12 @@
           "contains": "in 4 of 18 asks on 2026-11-21 and 22"
         }
       ],
-      "status": "verified"
+      "status": "verified",
+      "derivation": "4/18 = 22.2%"
     },
     {
       "id": "notes59-instruction",
-      "claim": "13 of 360 answers did",
+      "claim": "4% of answers did (13 of 360)",
       "files": [
         "fastlane/metadata/en-US/release_notes.txt",
         "fastlane/metadata-ios/en-US/release_notes.txt"
@@ -393,7 +394,8 @@
           "contains": "13 of 360 Deep Think answers begin with the instruction's own words"
         }
       ],
-      "status": "verified"
+      "status": "verified",
+      "derivation": "13/360 = 3.6%"
     },
     {
       "id": "notes59-table-checks",

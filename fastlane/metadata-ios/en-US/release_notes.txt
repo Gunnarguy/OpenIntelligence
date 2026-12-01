@@ -14,11 +14,11 @@ ANSWERS
 
 • A follow-up like "and when is it due?" still uses the earlier question, and the check on an answer only reads earlier turns when your question points back at them.
 
-• A number counts as found only when the document says what that number is.  Asked about a warranty no document covers, Standard gave a value from somewhere else in 4 of 18 tries.
+• A number counts as found only when the document says what that number is.  Asked about a warranty no document covers, Standard gave a value from somewhere else in 22% of tries (4 of 18).
 
 • "Which document" answers name the document they came from, even when other documents are mentioned.
 
-• Deep Think no longer opens with the words of its own instruction.  13 of 360 answers did.
+• Deep Think no longer opens with the words of its own instruction.  4% of answers did (13 of 360).
 
 
 YOUR DOCUMENTS

@@ -14,11 +14,11 @@ RÉPONSES
 
 • Une relance comme « And when is it due? » (et c'est pour quand ?) utilise toujours la question précédente, et le contrôle d'une réponse ne lit les échanges précédents que si votre question y renvoie.
 
-• Un nombre ne compte comme trouvé que si le document dit ce qu'est ce nombre. Interrogé sur une garantie qu'aucun document ne mentionne, Standard donnait auparavant une valeur venue d'ailleurs dans 4 essais sur 18.
+• Un nombre ne compte comme trouvé que si le document dit ce qu'est ce nombre. Interrogé sur une garantie qu'aucun document ne mentionne, Standard donnait auparavant une valeur venue d'ailleurs dans 22 % des essais (4 sur 18).
 
 • Les réponses aux questions en anglais « Which document » (quel document) nomment le document dont elles viennent, même quand d'autres documents sont mentionnés.
 
-• Deep Think ne commence plus par les mots de sa propre consigne. C'était le cas de 13 réponses sur 360.
+• Deep Think ne commence plus par les mots de sa propre consigne. C'était le cas de 4 % des réponses (13 sur 360).
 
 
 VOS DOCUMENTS

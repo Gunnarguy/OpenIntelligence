@@ -109,6 +109,16 @@ class SubmitGate(unittest.TestCase):
         snap["platforms"]["MAC_OS"]["localizations"][0]["screenshotSets"][0]["states"] = ["COMPLETE", "FAILED"]
         self.assertIn("FAIL", levels(snap, "screenshots"))
 
+    def test_another_language_without_screenshots_uses_en_us(self):
+        import copy
+        snap = good()
+        for level, sets in (("PASS", []), ("FAIL", [{"type": "APP_IPHONE_67", "count": 3, "states": ["COMPLETE"]}])):
+            locs = snap["platforms"]["IOS"]["localizations"][:1]
+            extra = copy.deepcopy(locs[0])
+            extra["locale"], extra["screenshotSets"] = "de-DE", sets
+            snap["platforms"]["IOS"]["localizations"] = locs + [extra]
+            self.assertEqual(levels(snap, "screenshots-ipad"), [level])
+
     def test_a_missing_platform_an_open_submission_and_unresolved_issues_fail(self):
         snap = good()
         del snap["platforms"]["MAC_OS"]

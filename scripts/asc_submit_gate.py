@@ -451,7 +451,11 @@ def check(snap):
             need = [("Mac", MAC_SETS)] if platform == "MAC_OS" else [("iPhone", IPHONE_SETS), ("13-inch iPad", IPAD_SETS)]
             for label, wanted in need:
                 have = [types[t] for t in wanted if t in types and types[t]["count"] > 0]
-                if not have:
+                # A language with no screenshots of its own starts with the primary language's (App Store Connect Help,
+                # "Localize app information", read 2026-12-01). One that has some but not this kind still fails.
+                if not have and loc["locale"] != "en-US" and not loc["screenshotSets"]:
+                    add("PASS", platform, f"screenshots-{label.split()[-1].lower()}{tag}", "none of its own; en-US's are used")
+                elif not have:
                     add("FAIL", platform, f"screenshots-{label.split()[-1].lower()}{tag}", f"no {label} screenshots")
             bad = [s for s in loc["screenshotSets"] if s["count"] > 10 or [x for x in s["states"] if x != "COMPLETE"]]
             if bad:
