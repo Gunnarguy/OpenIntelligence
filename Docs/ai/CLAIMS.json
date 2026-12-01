@@ -307,7 +307,7 @@
     },
     {
       "id": "notes59-maximum",
-      "claim": "Maximum got 98% (39 of 40), and it was 100% (40 of 40) before",
+      "claim": "Maximum got 95% (38 of 40), and it was 100% (40 of 40) before",
       "files": [
         "fastlane/metadata/en-US/release_notes.txt",
         "fastlane/metadata-ios/en-US/release_notes.txt"
@@ -316,14 +316,14 @@
       "evidence": [
         {
           "path": "BenchmarkRuns/LEDGER.md",
-          "contains": "| Maximum, after | 19, 20 |"
+          "contains": "| Final, Maximum | 20, 18"
         },
         {
           "path": "BenchmarkRuns/LEDGER.md",
           "contains": "| Maximum | 20, 20 |"
         }
       ],
-      "derivation": "39/40 = 97.5%",
+      "derivation": "38/40 = 95.0%",
       "status": "verified"
     },
     {

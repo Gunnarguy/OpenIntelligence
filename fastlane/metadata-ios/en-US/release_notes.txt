@@ -3,7 +3,7 @@
 
 THE SHORT VERSION
 
-• More right answers in Standard and Deep Think.  I asked 20 test questions twice in each mode.  Standard went from 95% right (38 of 40) to 98% (39 of 40) and Deep Think from 88% (35 of 40) to 100% (40 of 40).  Maximum got 98% (39 of 40), and it was 100% (40 of 40) before.  That's one set of 20 questions, in the iOS 27 Simulator.
+• More right answers in Standard and Deep Think.  I asked 20 test questions twice in each mode.  Standard went from 95% right (38 of 40) to 98% (39 of 40) and Deep Think from 88% (35 of 40) to 100% (40 of 40).  Maximum got 95% (38 of 40), and it was 100% (40 of 40) before.  That's one set of 20 questions, in the iOS 27 Simulator.
 
 • Asking about one document only reads that document.  Before this, an earlier answer in the chat could end up in the next one.  With an earlier chat kept, Standard went from 90% right (36 of 40) to 100% (40 of 40).
 

@@ -3,7 +3,7 @@ A 5.9 é uma atualização menor, toda voltada para que as respostas estejam cer
 
 EM RESUMO
 
-• Mais respostas certas em Standard e Deep Think. Fiz 20 perguntas de teste duas vezes em cada modo. O Standard foi de 95% de acertos (38 de 40) para 98% (39 de 40) e o Deep Think de 88% (35 de 40) para 100% (40 de 40). O Maximum ficou com 98% (39 de 40), e antes era 100% (40 de 40). É um único conjunto de 20 perguntas, no simulador do iOS 27.
+• Mais respostas certas em Standard e Deep Think. Fiz 20 perguntas de teste duas vezes em cada modo. O Standard foi de 95% de acertos (38 de 40) para 98% (39 de 40) e o Deep Think de 88% (35 de 40) para 100% (40 de 40). O Maximum ficou com 95% (38 de 40), e antes era 100% (40 de 40). É um único conjunto de 20 perguntas, no simulador do iOS 27.
 
 • Ao perguntar sobre um documento, só esse documento é lido. Antes, uma resposta anterior da conversa podia ir parar na seguinte. Com uma conversa anterior mantida, o Standard foi de 90% de acertos (36 de 40) para 100% (40 de 40).
 

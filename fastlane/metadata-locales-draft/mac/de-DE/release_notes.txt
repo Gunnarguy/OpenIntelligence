@@ -3,7 +3,7 @@
 
 DIE KURZFASSUNG
 
-• Mehr richtige Antworten in Standard und Deep Think. Ich habe 20 Testfragen in jedem Modus zweimal gestellt. Standard stieg von 95 % richtig (38 von 40) auf 98 % (39 von 40) und Deep Think von 88 % (35 von 40) auf 100 % (40 von 40). Maximum kam auf 98 % (39 von 40), vorher waren es 100 % (40 von 40). Das ist ein einziger Fragensatz mit 20 Fragen, im Simulator mit iOS 27.
+• Mehr richtige Antworten in Standard und Deep Think. Ich habe 20 Testfragen in jedem Modus zweimal gestellt. Standard stieg von 95 % richtig (38 von 40) auf 98 % (39 von 40) und Deep Think von 88 % (35 von 40) auf 100 % (40 von 40). Maximum kam auf 95 % (38 von 40), vorher waren es 100 % (40 von 40). Das ist ein einziger Fragensatz mit 20 Fragen, im Simulator mit iOS 27.
 
 • Bei einer Frage zu einem Dokument wird nur dieses Dokument gelesen. Vorher konnte eine frühere Antwort aus dem Chat in der nächsten landen. Mit einem beibehaltenen früheren Chat stieg Standard von 90 % richtig (36 von 40) auf 100 % (40 von 40).
 

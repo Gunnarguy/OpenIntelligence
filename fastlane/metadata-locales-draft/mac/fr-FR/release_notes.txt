@@ -3,7 +3,7 @@ La 5.9 est une mise à jour plus petite, et elle ne porte que sur une chose : qu
 
 EN BREF
 
-• Plus de réponses justes en Standard et Deep Think. J'ai posé 20 questions test deux fois dans chaque mode. Standard est passé de 95 % de réponses justes (38 sur 40) à 98 % (39 sur 40) et Deep Think de 88 % (35 sur 40) à 100 % (40 sur 40). Maximum a obtenu 98 % (39 sur 40), et c'était 100 % (40 sur 40) avant. C'est un seul jeu de 20 questions, dans le simulateur iOS 27.
+• Plus de réponses justes en Standard et Deep Think. J'ai posé 20 questions test deux fois dans chaque mode. Standard est passé de 95 % de réponses justes (38 sur 40) à 98 % (39 sur 40) et Deep Think de 88 % (35 sur 40) à 100 % (40 sur 40). Maximum a obtenu 95 % (38 sur 40), et c'était 100 % (40 sur 40) avant. C'est un seul jeu de 20 questions, dans le simulateur iOS 27.
 
 • Une question sur un document ne lit que ce document. Avant, une réponse précédente du chat pouvait se retrouver dans la suivante. Avec un chat précédent conservé, Standard est passé de 90 % de réponses justes (36 sur 40) à 100 % (40 sur 40).
 
