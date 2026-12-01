@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import re
 import subprocess
 import sys
@@ -187,7 +188,17 @@ def shipped_versions() -> dict[str, str]:
     return out
 
 
+_enum_cases: dict[tuple[str, str], set[str] | None] = {}
+
+
 def swift_enum_cases(enum_name: str, owner: str) -> set[str] | None:
+    key = (enum_name, owner)
+    if key not in _enum_cases:
+        _enum_cases[key] = read_enum_cases(enum_name, owner)
+    return _enum_cases[key]
+
+
+def read_enum_cases(enum_name: str, owner: str) -> set[str] | None:
     """Every `case` declared in `enum <name>` owned by `<owner>`, or None.
 
     The owner qualifier is load-bearing, not decoration. Two `enum Stage`
@@ -238,24 +249,65 @@ def swift_sources() -> dict[str, str]:
     if _swift_sources is None:
         _swift_sources = {}
         for top in ("OpenIntelligence", "OpenIntelligenceTests", "OpenIntelligenceLiveActivities"):
-            for path in (ROOT / top).rglob("*.swift"):
-                if "/.build/" in str(path):
-                    continue
-                _swift_sources[str(path.relative_to(ROOT))] = path.read_text(errors="ignore")
+            for folder, subfolders, names in os.walk(ROOT / top):
+                subfolders[:] = [d for d in subfolders if d != ".build"]
+                for name in names:
+                    if name.endswith(".swift"):
+                        path = Path(folder) / name
+                        _swift_sources[str(path.relative_to(ROOT))] = path.read_text(errors="ignore")
     return _swift_sources
+
+
+# Every name that follows a declaring keyword, and every name that follows `extension`, per file, read in one pass
+# (2026-12-01). A lookahead, so "protocol class Foo" yields `class` and `Foo` both. Two regular expressions were run over
+# every source file for every type a document names, which took over 100 s of CPU on each commit.
+PRIMARY_NAME = re.compile(r"\b(?:class|struct|enum|protocol|actor)(?=\s+(\w+))")
+EXTENSION_NAME = re.compile(r"\bextension(?=\s+(\w+))")
+_primary_index: dict[str, list[str]] | None = None
+_extension_index: dict[str, list[str]] = {}
 
 
 def declaring_files(type_name: str) -> list[str]:
     """Files that declare `type_name`, then files that extend it; [] if it has no primary declaration."""
+    global _primary_index
+    if _primary_index is None:
+        _primary_index = {}
+        for path, text in swift_sources().items():
+            for name in set(PRIMARY_NAME.findall(text)):
+                _primary_index.setdefault(name, []).append(path)
+            for name in set(EXTENSION_NAME.findall(text)):
+                _extension_index.setdefault(name, []).append(path)
     if type_name not in _declaring:
-        primary = re.compile(r"\b(?:class|struct|enum|protocol|actor)\s+" + re.escape(type_name) + r"\b")
-        extension = re.compile(r"\bextension\s+" + re.escape(type_name) + r"\b")
-        src = swift_sources()
-        owners = [p for p, s in src.items() if primary.search(s)]
+        owners = list(_primary_index.get(type_name, []))
         if owners:
-            owners += [p for p, s in src.items() if p not in owners and extension.search(s)]
+            owners += [p for p in _extension_index.get(type_name, []) if p not in owners]
         _declaring[type_name] = owners
     return _declaring[type_name]
+
+
+_swift_files: dict[str, str] | None = None
+_line_counts: dict[str, int] = {}
+
+
+def first_swift_file(name: str) -> str | None:
+    """The first file `find OpenIntelligence -name <name>` lists, from one listing kept for the run. It was one `find`
+    per line anchor, and one that passed 30 s on a busy disk left its anchor unchecked without a word."""
+    global _swift_files
+    if _swift_files is None:
+        _swift_files = {}
+        listing = subprocess.run(
+            ["find", "OpenIntelligence", "-name", "*.swift"], cwd=ROOT, capture_output=True, text=True,
+        ).stdout.splitlines()
+        for path in listing:
+            _swift_files.setdefault(path.rsplit("/", 1)[-1], path)
+    return _swift_files.get(name)
+
+
+def line_count(path: str) -> int:
+    if path not in _line_counts:
+        with (ROOT / path).open(errors="ignore") as fh:
+            _line_counts[path] = sum(1 for _ in fh)
+    return _line_counts[path]
 
 
 def check_matrix() -> None:
@@ -327,17 +379,11 @@ def check(doc: str) -> None:
 
     for m in ANCHOR_CLAIM.finditer(text):
         fname, n = m.group(1), int(m.group(2))
-        try:
-            found = subprocess.run(
-                ["find", "OpenIntelligence", "-name", fname], cwd=ROOT,
-                capture_output=True, text=True, timeout=30,
-            ).stdout.strip().splitlines()
-        except Exception:
-            continue
+        found = first_swift_file(fname)
         if not found:
             continue
         checked["anchor"] += 1
-        total = sum(1 for _ in (ROOT / found[0]).open(errors="ignore"))
+        total = line_count(found)
         if n > total:
             fail(doc, text[: m.start()].count("\n") + 1,
                  f"anchor `{fname}:{n}` is past end of file ({total} lines)")
@@ -359,7 +405,8 @@ def check(doc: str) -> None:
             r"|\b(?:class|struct|enum|protocol|actor)\s+)" + re.escape(member) + r"\b"
         )
         src = swift_sources()
-        if not any(declared.search(src[p]) for p in owners):
+        # A file without the member's name as text cannot declare it, so the pattern runs only where it could match.
+        if not any(member in src[p] and declared.search(src[p]) for p in owners):
             fail(doc, line_no, f"`{type_name}.{member}`: no member `{member}` declared on `{type_name}`")
 
 
