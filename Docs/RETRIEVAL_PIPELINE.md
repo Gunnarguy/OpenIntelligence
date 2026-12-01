@@ -437,6 +437,10 @@ checked on its content words too, as one with none has been since 5.7. Both of S
 `valueMustBeNamedRule` (a value answers only when its excerpt names it as the thing asked), and the Evidence-First
 prompt gains "If a specific value is not in the excerpts, state that clearly." `[evidence_level: code_verified and
 test_verified (EarlierTurnsAndNamedValuesTests), confidence: medium until the answer test's runs are read]`
+Since 2026-12-01 a yes/no question (`asksYesOrNo`, read from its first English word) gets neither sentence: with them
+Standard hedged where 5.8 said yes (QASPER's 22 yes/no questions, 88 asks: 5.8 62 right, with them 56, without 62). Every
+other question's prompt is unchanged. `[evidence_level: measured (BenchmarkRuns/2026-11-30-named-rule) and test_verified,
+confidence: medium]`
 
 **What misled the model: sentence extraction cut items from their subjects (2026-11-18).** The owner's 13:24 trace
 of the same question on his iPhone (build e4a191cd) shows the Standard path packing chosen sentences, not passages:

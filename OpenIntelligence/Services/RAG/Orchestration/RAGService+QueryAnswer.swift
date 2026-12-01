@@ -461,6 +461,35 @@ extension RAGService {
     nonisolated static let valueMustBeNamedRule =
         "A value answers the question only when its excerpt names it as the thing asked (its label, table row or sentence says so). A value an excerpt gives for something else is not the answer: say the excerpts do not state what was asked."
 
+    /// Whether a question asks for yes or no, read from its first word in English (5.9, 2026-12-01). "Can you tell me ..."
+    /// and a question holding "how much" or "how many" ask for something else. A question in another language keeps the
+    /// rules below.
+    nonisolated static func asksYesOrNo(_ question: String) -> Bool {
+        let lower = question.lowercased()
+        guard !lower.contains("how much"), !lower.contains("how many") else { return false }
+        let words = lower.split(whereSeparator: { !$0.isLetter })
+        guard let first = words.first, yesNoVerbs.contains(String(first)) else { return false }
+        return words.dropFirst().first != "you"
+    }
+
+    nonisolated private static let yesNoVerbs: Set<String> = [
+        "is", "are", "was", "were", "do", "does", "did", "can", "could", "will", "would", "has", "have", "had", "should",
+        "may", "must", "am",
+    ]
+
+    /// `valueMustBeNamedRule` on its own line, and nothing for a yes/no question, which asks for no value. With it,
+    /// Standard answered "Do they build a dataset of rumors?" with "The excerpts do not explicitly state ... However, they
+    /// created their own dataset" where 5.8 said yes. On 22 yes/no questions of QASPER (3 and 10 papers, two runs): 5.8 62
+    /// of 88 right, with the rule 56, without it on those questions 62 (`BenchmarkRuns/2026-11-30-named-rule`).
+    nonisolated static func namedValueRule(for question: String) -> String {
+        asksYesOrNo(question) ? "" : "\n" + valueMustBeNamedRule
+    }
+
+    /// The Evidence-First prompt's sentence about a value the excerpts do not hold, left out of a yes/no question.
+    nonisolated static func missingValueSentence(for question: String) -> String {
+        asksYesOrNo(question) ? "" : " If a specific value is not in the excerpts, state that clearly."
+    }
+
     /// Whether a lookup question gets the "State the exact count FIRST" instruction: "how many" only (5.8). "How much"
     /// asks for an amount, and with the count instruction the on-device model opened all three of the owner's answers
     /// to "How much lysine is present?" on 2026-11-09 with a count: "1. **Value not specified**", "1", "**ONE**".
@@ -584,8 +613,7 @@ extension RAGService {
             Answer using document excerpts [S1], [S2], etc.
             \(intentSpecificInstructions)
             Rules: Cite sources [S1]/[S2] using the minimum citations needed to support the answer. Copy values VERBATIM. Answer exactly what was asked; be complete for the request, not exhaustive. If the excerpts do not address the user's question, say so clearly — briefly state what the excerpts cover and that the requested topic is not in the documents. Do NOT fabricate answers from unrelated context. If the question is vague, interpret it from document topics.
-            CRITICAL: NEVER invent numbers, measurements, or values. Use ONLY values that appear in the excerpts. If a specific value is not in the excerpts, state that clearly.
-            \(Self.valueMustBeNamedRule)
+            CRITICAL: NEVER invent numbers, measurements, or values. Use ONLY values that appear in the excerpts. If a specific value is not in the excerpts, state that clearly.\(Self.namedValueRule(for: question))
             ABBREVIATIONS: If an [Abbreviations] glossary appears in the context, use those EXACT definitions when expanding abbreviations. Never expand an abbreviation differently than the glossary defines it. Example: if glossary says "ED = Emotional Dysregulation", NEVER write "oppositional defiant disorder (ED)".
             Format: Write naturally and match format to the question. Use ### headers only for multi-topic answers or explicit summaries. Use **bold** sparingly for key terms only. Use bullets only for actual lists, sequential steps, or specifications the user asked to enumerate. Write prose paragraphs for direct explanations and factual lookups. Combine overlapping excerpts into unified sentences — never repeat the same fact. For direct factual questions, prefer concise prose over sections or lists, but include all materially supported details. When multiple grounded facts are needed, use 2-4 sentences rather than a one-line reply.
             \(contextIsHomogeneous ? "IMPORTANT: The source excerpts contain highly repetitive or redundant entries. SYNTHESIZE across all excerpts into a SINGLE unified answer. Do NOT list or enumerate each excerpt separately. Mention each unique fact, date, or value ONCE. Combine similar entries." : "")
@@ -596,8 +624,7 @@ extension RAGService {
             genConfig.systemPrompt = """
                 EVIDENCE-FIRST MODE (low confidence retrieval). Use ONLY excerpts [S1], [S2], etc.
                 \(intentSpecificInstructions)
-                Rules: Cite only the minimum supporting sources needed for each grounded point. Copy values VERBATIM. Answer exactly what was asked. Do NOT fill gaps with assumptions. NEVER invent numbers. If a specific value is not in the excerpts, state that clearly.
-                \(Self.valueMustBeNamedRule)
+                Rules: Cite only the minimum supporting sources needed for each grounded point. Copy values VERBATIM. Answer exactly what was asked. Do NOT fill gaps with assumptions. NEVER invent numbers.\(Self.missingValueSentence(for: question))\(Self.namedValueRule(for: question))
                 ABBREVIATIONS: If an [Abbreviations] glossary appears, use those EXACT definitions. Never expand abbreviations differently.
                 For procedures: preserve exact order, never omit steps, include feedback indicators.
                 Format: Write naturally. Use ### headers only for multi-topic answers. Use **bold** sparingly for key terms only. Use bullets only for actual lists or sequential steps. Write prose paragraphs for explanations and direct factual answers. Merge overlapping excerpts into unified sentences. For direct factual questions, stay concise but include all materially supported details. Do not force a one-line answer when the evidence supports a fuller grounded explanation.

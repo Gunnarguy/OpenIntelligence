@@ -180,5 +180,27 @@ final class EarlierTurnsAndNamedValuesTests: XCTestCase {
 
     func testBothStandardPromptsSayAValueMustBeNamed() {
         XCTAssertTrue(RAGService.valueMustBeNamedRule.contains("names it as the thing asked"))
+        let asked = "What is the warranty coverage for the unreleased 2032 prototype battery pack?"
+        XCTAssertEqual(RAGService.namedValueRule(for: asked), "\n" + RAGService.valueMustBeNamedRule)
+        XCTAssertEqual(RAGService.missingValueSentence(for: asked), " If a specific value is not in the excerpts, state that clearly.")
+    }
+
+    func testAYesOrNoQuestionGoesWithoutTheValueRules() {
+        for question in [
+            "Do they build a dataset of rumors?", "Is this more effective for low-resource than high-resource languages?",
+            "did they collect their own contrastive test set?", "  Can tenants keep a dog?",
+        ] {
+            XCTAssertTrue(RAGService.asksYesOrNo(question), question)
+            XCTAssertEqual(RAGService.namedValueRule(for: question), "", question)
+            XCTAssertEqual(RAGService.missingValueSentence(for: question), "", question)
+        }
+        for question in [
+            "What is the monthly rent?", "Can you tell me the late charge?", "Does the lease say how much the deposit is?",
+            "Is it stated how many days the notice is?", "Which document names the airline code?", "Isabel's parking space",
+            "Kostet die Miete mehr als 1000 Euro?", "",
+        ] {
+            XCTAssertFalse(RAGService.asksYesOrNo(question), question)
+            XCTAssertFalse(RAGService.namedValueRule(for: question).isEmpty, question)
+        }
     }
 }
