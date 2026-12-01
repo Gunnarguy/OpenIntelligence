@@ -2246,7 +2246,16 @@ lanes swapped; rule in the folder's README, written before any build; detail in 
 
 Two questions carry it (right 8 of 8, 0, 7, 0); p 1.00 over questions, so it removes the drop and claims no more. The rewording kept the
 everyday sets (ask twice 39, 40 and 38 of 40) and failed the yes/no clause. Also in the folder: two large PDFs imported on 5.8 and 5.9's
-code (12.9 MB identical; 913 pages, 2 pages differ, no words lost), and Standard on 40 of the 158 table questions so far, 36 (5.8 34, 5.9 35).
+code (12.9 MB identical; 913 pages, 2 pages differ, no words lost), and Standard on 80 of the 158 table questions, 71 of 80 (two of four slices; 5.8 69, 5.9 b2d121fc 69; slices 2 and 3 not run).
+
+QASPER's other 59 questions on the final import code (Standard, one run): 3 papers 31 (5.8 28), 10 papers 24 (5.8 23), both 55 of 118 (51; +8 / -4).
+
+### 2026-12-01 What made the night slow, and the reranker's score cache proven (`/private/tmp/oi-rc`, `/private/tmp/oi-hl`; no run folder)
+
+`[evidence_level: measured]` 8 PAH table questions, Standard, one library: a question 33.4 s cold, 9.4 s with `OI_RERANK_CACHE` warm (re-ranking 23.0 to
+0.35 s), sources identical 8 of 8, 8 of 8 right both times, the whole test 500 s to 130 s. 4 QASPER cases at 10 papers: 75 s to 45 s a case, the
+retrieved list identical in all 12 comparisons of no cache, cold and warm. The commit hook's claim check 86 s to 1.4 s, same report on 336
+planted defects (4797140b). 508 of 1,604 tracked files were evicted by iCloud (the exclusion mark was gone); 24 after a read-back.
 
 ### 2026-11-29 The table import fix bounded to Vision's box, kept (`2026-11-29-table-box`)
 

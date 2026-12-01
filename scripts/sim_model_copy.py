@@ -21,6 +21,7 @@ the CPU in the Simulator (`DeviceCapabilityService.simulatorComputeUnits`, since
 script (`Tools/demos/oi/patch_sim_switches.py`, 2026-10-08) still patches by hand; this script does not need to.
 """
 
+import re
 import sys
 from pathlib import Path
 
@@ -48,6 +49,26 @@ def replace(root: Path, path: str, old: str, new: str) -> None:
     file.write_text(text.replace(old, new))
 
 
+def save_rerank_scores(root: Path) -> None:
+    """A headless run saves the reranker's scores before it exits (2026-12-01), so `OI_RERANK_CACHE` works there too.
+
+    `RerankScoreCache` writes its file every 2,000 new scores or when a test asks; a headless run scores about 90 and
+    calls `exit(0)`, so it kept none. The scores are the model's own for exactly the same token ids. Commits without the
+    harness in this form are left as they are. Two callers print the report and exit, whichever of them ran it, and both save.
+    """
+    saved = 0
+    for path in ("OpenIntelligence/App/DebugRAGValidationHarness.swift", "OpenIntelligence/App/ContentView.swift"):
+        file = root / path
+        text = file.read_text() if file.exists() else ""
+        new, count = re.subn(r"(?m)^([ ]*)(print\(report\)\n(?:[ ]*fflush\(stdout\)\n)?[ ]*exit\(0\)\n)",
+                             r"\1RerankScoreCache.shared.save()\n\1\2", text)
+        if count:
+            file.write_text(new)
+            saved += count
+    if saved != 2:
+        print(f"headless runs save the reranker's scores at {saved} of 2 exits in this copy")
+
+
 def main() -> None:
     if len(sys.argv) != 2:
         sys.exit(__doc__)
@@ -64,6 +85,7 @@ def main() -> None:
     replace(root, "OpenIntelligence/Services/RAG/Orchestration/RAGService+Device.swift",
             "return .a14Bionic  // Don't claim Apple Intelligence support in simulator",
             "return .a18Pro  // Model copy (scripts/sim_model_copy.py): the chip of the owner's iPhone 16 Pro Max")
+    save_rerank_scores(root)
     (root / "SIM_MODEL_COPY").write_text("Patched by scripts/sim_model_copy.py: never commit from this folder.\n")
     print("patched 4")
 

@@ -1,8 +1,8 @@
 # Current State
 
-Updated: 2026-12-01 (the named-value rule's yes/no change applied; the Mac library prompts found broken, a decision; the night's work)
+Updated: 2026-12-01 (the Mac library fix applied and pushed; faster test runs; the repository back in iCloud, a decision)
 Branch/worktree: `main`, primary checkout
-Last verified commit: 8f0997fa
+Last verified commit: 9dea14f0
 
 ## Objective
 
@@ -134,13 +134,13 @@ correction (409, already IN_REVIEW); the three sentences concerned are in the 5.
    2026-11-30 (owner): the SourceOnly patch is left for later, not in 5.9. It is
    `2026-11-29-dt-square/sourceonly-keeps-the-value.diff`, not applied; Notion row 42749a74d54f81d58078e8a700d28819, Future Backlog.
    The 158 run (138) was on 09d8b464, before the correction.
-2. **HIS DECISION, new (2026-12-01): on the Mac, New Library and Delete Library do nothing** (their prompts hang on the iPhone's library
-   strip since 6122d185, so 5.8 is live with it). Found in the Mac pass. Fix: `BenchmarkRuns/2026-11-30-named-rule/mac-library-prompts.diff`
-   (2 files), seen working in a scratch build 1954.010500, NOT applied (no approval for new code). Notion 42949a74d54f81458a98f9fd36f97f8b,
-   v5.9. If yes: apply, suite, smoke and Mac builds, install on the Mac (the iPhone's behaviour is unchanged by it).
+2. DONE 2026-12-01 at his word: the Mac library prompts (9dea14f0): unit suite 1,963 run, 23 skipped, 0 failures, smoke and signed macOS builds
+   succeeded, installed on his Mac (1956.010935), New Library's prompt seen there. The App Store's 5.8 for Mac still has the defect.
+   **HIS DECISION, open: the repository is back in iCloud** (the `com.apple.fileprovider.ignore#P` mark is gone from it and at least OpenClinic, OpenManual,
+   ASCDash and OpenCore, "Keep Downloaded" is set, and a third of the tracked files had been evicted). `~/.agents/bin/icloud_exclude exclude <dir>` undoes it.
 3. His phone pass (checklist https://claude.ai/artifact/G5EBhnCH3MfXeGmAdp9XDW, with one large import added). The phone has the final code,
-   5.9 (1954.10534) = 8f0997fa, installed 2026-12-01 05:36, not launched. The Mac has 1954.010400, the same commit.
-4. Main: pushed through 7d2b262f on 2026-11-30; the later commits are pushed at his word of 2026-11-30 when the night's work ends.
+   5.9 (1954.10534) = 8f0997fa, installed 2026-12-01 05:36, not launched (9dea14f0 changes nothing on the iPhone but the What's New text). The Mac has 1956.010935.
+4. Main: pushed through 4797140b on 2026-12-01 at his word, and the docs after it.
 5. DONE 2026-12-01 in the repository (8f0997fa), not uploaded, not read by him: the English release notes for both platforms, What's New, the
    user changelog and its in-app copy. Still 5.8: the promotional text and the description's `MEASURED IN 5.8` section.
 6. Listing languages (Notion row 42349a74): seven drafts in `fastlane/metadata-locales-draft/`; open: 5.9 numbers, CLAIMS check, a
@@ -155,8 +155,8 @@ The review's faults in 09d8b464 are corrected by e5c0a69a except its points 6 to
 `BenchmarkRuns/2026-11-30-table-box-2/README.md`).
 5.8 rows on 2026-12-01: 8 stuck ones reworded (one moved to Future Backlog), 4 closed (Mac route menu, Services, near-copy order, "2.5
 billion"); SourceOnly stays for later (owner). New rows: the Mac prompts (above) and a deleted library's leftover transcript (Future Backlog).
-Not measured on 5.9's final code: Deep Think's 158 (138 was before e5c0a69a), the iPhone, Private Cloud Compute. Being measured: QASPER's other 59
-questions and Standard's 158 table questions (`BenchmarkRuns/2026-11-30-named-rule`, REPORT.md).
+Not measured on 5.9's final code: Deep Think's 158 (138 was before e5c0a69a), the iPhone, Private Cloud Compute. Measured 2026-12-01: QASPER's other 59
+questions 55 of 118 (5.8 51), Standard 71 of 80 table questions (5.8 69; slices 2 and 3 not run). Make runs fast: the `testing-routes` skill.
 The 8 built v5.9 Notion rows are In Progress until his iPhone check; the table row is 42549a74.
 
 **The 5.9 suite is done (2026-11-24 to 11-27; ledger entry "2026-11-24 to 11-27 The 5.9 suite"; detail in

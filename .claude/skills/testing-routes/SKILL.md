@@ -32,6 +32,20 @@ the app's own `AppleFoundationLLMService` as on a phone (`OI_EVAL_MODEL=app`); a
 paths, since 17 places branch on that type. Results: `BenchmarkRuns/<date>-answer-modes/SUMMARY.md`. Xcode Cloud
 cannot generate (run 496), so it carries the unit suite and every model-free check.
 
+## Make a long run fast, giving nothing up (measured 2026-12-01)
+
+| Do this | Why | Measured |
+|---|---|---|
+| Set `TEST_RUNNER_OI_RERANK_CACHE=<file>` (XCTest) or `SIMCTL_CHILD_OI_RERANK_CACHE=<file>` (headless), one file a lane, kept for the whole comparison | The Simulator runs the reranker on the CPU. `RerankScoreCache` returns the model's own score for exactly the same token ids, so a second arm or repeat does not score again | 8 table questions: 33.4 s to 9.4 s each, same sources 8 of 8. 4 research cases: 75 s to 45 s each, same retrieved list in all 12 comparisons |
+| Build the copy with `scripts/sim_model_copy.py` of 2026-12-01 or later | It makes headless runs save the scores at both of their exits | without it a headless run kept none or half |
+| Never `simctl uninstall` between table slices; give the research runs a Simulator of their own | `EvidenceReachBenchmarkTests` keeps its imported library and reuses it | 29 min an import of the 7 papers |
+| Give up the test lock between slices, and queue the unit suite with a lower rank number | A 75-minute slice held the suite up | 49 min idle on 2026-12-01 |
+| Keep a build's `Intermediates.noindex` until the smoke build has run; build the signed Mac app once, not signed and unsigned | Otherwise each compiles everything again | 3.5 min and 9 min |
+| `-jobs 4` when nothing else runs, `-jobs 2` beside tests | | one full build 144 s against 390 s at `-jobs 2` (not the same load) |
+| Write logs and results outside `~/Documents` and copy them in at the end | iCloud can evict them while the run writes, and a read then waits for a download | 2026-12-01: 508 of 1,604 tracked files evicted, reads of a minute |
+
+Deep Think: in 10 of its table questions the model wrote for about 80 of 200 s; how much of the rest is the reranker is not measured.
+
 ## Xcode Cloud: what the hours buy
 
 - Plan: 100 compute hours a month ($49.99) on top of the 25 the Developer Program includes [documented,
