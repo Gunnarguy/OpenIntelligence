@@ -231,7 +231,7 @@ extension DocumentLibraryView {
     @ViewBuilder
     var libraryPicker: some View {
         #if !os(macOS)
-            libraryPickerStrip
+            libraryPrompts(libraryPickerStrip)
         #endif
     }
 
@@ -249,6 +249,13 @@ extension DocumentLibraryView {
                 handleSetLibrarySyncMode(container, syncMode)
             }
         )
+    }
+
+    /// The prompts a library action asks with: a new library's name and storage, and the confirmation before one is
+    /// deleted. They hung on the row of libraries, which a Mac does not draw since the 5.8 redesign, so on a Mac New Library
+    /// and Delete did nothing (5.9, 2026-12-01). On a Mac they are around the screen (`librarySheetViewBase`).
+    func libraryPrompts<Content: View>(_ content: Content) -> some View {
+        content
         .alert("New Library", isPresented: $showingNewLibraryPrompt) {
             TextField("Library name", text: $newLibraryName)
             Button("Cancel", role: .cancel) {

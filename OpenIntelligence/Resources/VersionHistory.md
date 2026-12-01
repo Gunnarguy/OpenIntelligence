@@ -21,6 +21,7 @@ This document provides a chronological history of user-facing changes, highlight
 
 ### Documents
 
+- **New Library and Delete work again on the Mac.** In 5.8 they did nothing there, because the questions they ask were never shown.
 - **The same file gets the same summary every time you import it.** The exception is when your device is so busy that the summary times out, and then it's an extract from the document instead.
 - **Some PDF tables no longer come in with their columns merged.** 79% of 174 table checks on my eight test papers pass now (137), up from 75% (131).  Documents you already imported keep the old reading until you import them again.
 

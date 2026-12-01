@@ -193,7 +193,7 @@ Private Cloud Compute is on. Questions too big for the on-device model can be wr
 - **Final release notes commit:** not yet; the text below is the first copy for 5.9 (2026-12-01), from the drafts of 2026-11-30, in the repository at the owner's word ("Put drafts in the repo"). Nothing is uploaded to App Store Connect and the owner has not read it.
 - **Notes:** every figure is in `BenchmarkRuns/LEDGER.md` (the ask-twice runs of 2026-11-23 and 24, the import run of 2026-11-30). The promotional text and the description still read 5.8.
 
-**Release notes (both platforms):**
+**Release notes (`fastlane/metadata/`, the macOS copy; `fastlane/metadata-ios/` is the same without the first YOUR DOCUMENTS bullet, which is about the Mac):**
 
 ```text
 5.9 is a smaller update, and all of it is about the answers being right and staying the same when you ask again.
@@ -220,6 +220,8 @@ ANSWERS
 
 
 YOUR DOCUMENTS
+
+• On the Mac, New Library and Delete Library work again.  In 5.8 they did nothing, because the questions they ask were never shown.
 
 • Importing the same file twice writes the same summary.  Two imports used to get two different summaries, so two libraries with the same files didn't answer alike.
 

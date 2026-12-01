@@ -376,7 +376,7 @@ extension DocumentLibraryView {
     @ViewBuilder
     private var librarySheetViewBase: some View {
         #if os(macOS)
-            macDocumentsChrome(libraryChromeView)
+            libraryPrompts(macDocumentsChrome(libraryChromeView))
         #else
             libraryChromeView
         #endif

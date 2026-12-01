@@ -23,6 +23,8 @@ ANSWERS
 
 YOUR DOCUMENTS
 
+• On the Mac, New Library and Delete Library work again.  In 5.8 they did nothing, because the questions they ask were never shown.
+
 • Importing the same file twice writes the same summary.  Two imports used to get two different summaries, so two libraries with the same files didn't answer alike.
 
 • Some PDF tables came in with their columns merged, so values sat under the wrong names.  More of them import whole now: 79% of 174 table checks on my eight test papers (137), up from 75% (131).

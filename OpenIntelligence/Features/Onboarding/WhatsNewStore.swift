@@ -149,6 +149,13 @@ final class WhatsNewStore: ObservableObject {
                         "The answer names the file it came from, even when other documents are mentioned."
                 ),
                 .init(
+                    symbol: "folder.badge.plus",
+                    title: "New Library and Delete work again on the Mac",
+                    detail:
+                        "In 5.8 they did nothing on the Mac, because the questions they ask were never shown.",
+                    macOnly: true
+                ),
+                .init(
                     symbol: "tablecells",
                     title: "Some PDF tables no longer come in with their columns merged",
                     detail:
