@@ -1,64 +1,36 @@
-5.8 is the biggest update since launch.  Answers are right more often, you can see exactly where each one came from, and on the Mac it now works like a Mac app.
+5.9 is a smaller update, and all of it is about the answers being right and staying the same when you ask again.
 
 
 THE SHORT VERSION
 
-• More right answers.  On 17 test questions asked the same way in 5.7 and 5.8, Standard went from 53% right to 88% (9 to 15 of 17), Deep Think from 65% to 82% (11 to 14) and Maximum from 53% to 82% (9 to 14).  One run each, in the iOS 27 Simulator unless a Mac is named.
+• More right answers, and they stay right when you ask again.  I asked 20 test questions twice in each mode.  Standard went from 95% right (38 of 40) to 100% (40 of 40) and Deep Think from 88% (35 of 40) to 100% (40 of 40).  Maximum got 98% (39 of 40), and it was 100% (40 of 40) before.  That's one set of 20 questions, in the iOS 27 Simulator.
 
-• Tap a citation and the document opens with the exact words highlighted.  On 44 PDFs on a Mac, 89% of passages were marked over most of their length, up from 58%.
-
-• Tables and numbers survive import.  My eight test papers pass 85% of 515 import checks (439), up from 67% (344), and 94% of numbers are kept, up from 90%.
-
-• One thing to know: each library rebuilds its search once, the first time you open it.  Nothing is imported again.
-
-
-ON THE MAC
-
-• A sidebar holds Chat, Documents, Atlas, Database, your libraries and your conversations.  Each area keeps its place, so an answer keeps going while you read something else.
-
-• Settings is its own window, Documents is a sortable table with details beside it, answer details open beside the chat, and Share, Export and the Atlas map use the Mac's own menu, Save panel and window.
-
-• Libraries no longer reload for no reason.  iCloud files were rewritten when nothing had changed, 470 to 715 times an hour on my Mac.  Two windows share one engine, the menu bar item asks any library, and a bigger Mac reads more scanned pages at once.
-
-
-SEARCH
-
-• Search finds the right document more often: in the top five for 79% of test questions (15 of 19), up from 53% (10).  It now uses IBM's Granite model in place of MiniLM, whose training data was licensed for research only.
-
-• The passage holding the answer reached the top five on 48% of 246 research-paper questions (119), up from 42% (103), on a Mac.
-
-• The one-time rebuild keeps your text and keeps your Mac awake until it's done.  If you share libraries over iCloud, update every device.
+• Asking about one document only reads that document.  Before this, an earlier answer in the chat could end up in the next one.  With an earlier chat kept, Standard went from 90% right (36 of 40) to 100% (40 of 40).
 
 
 ANSWERS
 
-• Deep Think opens with the answer, about 14 seconds sooner at the median, and got 92% of 53 table questions right (49), up from 89% (47).  It checks every claim it lists, and if you leave it finishes when you come back.
+• Ask About a Document, and a Siri or Shortcuts question about a document, no longer use the chat's earlier answers.
 
-• Maximum reads the source passages themselves: 83% of 30 table values right (25), up from 27% (8), in 79 seconds at the median where it took 117.
+• A follow-up like "and when is it due?" still uses the earlier question, and the check on an answer only reads earlier turns when your question points back at them.
 
-• Long answers no longer stop short, and every answer keeps its citations.  On M3 or later Macs Apple's larger model has room for 8K tokens (8,192 on my M3 Pro), and Model & Privacy names the model you have.
+• A number counts as found only when the document says what that number is.  Asked about a warranty no document covers, Standard gave a value from somewhere else in 4 of 18 tries.
 
-• Fact Check is fairer: a list item's number stays with its subject, a "no" about something else doesn't count against an answer, and Needs Verification means a claim failed.
+• "Which document" answers name the document they came from, even when other documents are mentioned.
 
-• Quotes only quotes your documents word for word, "which document" gets the file's name, a follow-up answers your latest question, and no answer is blank.
+• Deep Think no longer opens with the words of its own instruction.  13 of 360 answers did.
 
 
 YOUR DOCUMENTS
 
-• Tables stay whole under their column names, and faded scans, fine print and other scripts are read.
+• Importing the same file twice writes the same summary.  Two imports used to get two different summaries, so two libraries with the same files didn't answer alike.
 
-• On Pro and Lifetime a library can watch a folder: new files in it import by themselves.  It checks every few minutes while the app is open and never changes your originals.
-
-• The guides have their own Guide library, which doesn't count toward your plan, and your first library is now Library 1.
-
-• Several files no longer wait on each other, an import reads Complete once you can search it, and sync never deletes a document it can't place.
+• Some PDF tables came in with their columns merged, so values sat under the wrong names.  More of them import whole now: 79% of 174 table checks on my eight test papers (137), up from 75% (131).
 
 
 ALSO
 
-• No launch freeze from a watched folder or iCloud, the Atlas no longer spends 24 to 61 seconds on every open, and "Getting search ready" happens once and says which step it's on.
-
-• Settings has fewer, fuller pages, On-Device, Hybrid and PCC are one click, small tips show you around, plans are compared side by side, and rating is Apple's own sheet.
+• The privacy policy in the app and on my site covers 5.8 and 5.9, with a line about conversations.
 
 
 Everything still runs on your device, unless you approve Apple's Private Cloud Compute.

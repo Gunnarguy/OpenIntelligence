@@ -119,6 +119,49 @@ final class WhatsNewStore: ObservableObject {
         // who updated to it was recorded as seen and shown nothing. The gap is only visible
         // from a later build, which is why `WhatsNewCoverageTests` now fails the build when
         // the newest version in the bundled VersionHistory.md has no entry below.
+        "5.9": WhatsNewRelease(
+            version: "5.9",
+            headline:
+                "5.9 is about getting the same right answer from the same documents. An answer about one document no longer picks up an earlier answer about another, a number counts only when the document says what it is, and importing a file twice gives the same summary.",
+            items: [
+                .init(
+                    symbol: "checkmark.seal",
+                    title: "More right answers, and they stay right",
+                    detail:
+                        "I asked 20 test questions twice in each mode. Standard went from 95% right (38 of 40) to 100% (40 of 40), Deep Think from 88% (35 of 40) to 100% (40 of 40), and Maximum from 100% (40 of 40) to 98% (39 of 40). One set of 20 questions, in the iOS 27 Simulator."
+                ),
+                .init(
+                    symbol: "doc.text.magnifyingglass",
+                    title: "Asking about one document only reads that document",
+                    detail:
+                        "Ask About a Document, and a Siri or Shortcuts question about a document, no longer use the chat's earlier answers. With an earlier chat kept, Standard went from 90% right (36 of 40) to 100% (40 of 40)."
+                ),
+                .init(
+                    symbol: "number",
+                    title: "A number counts only when the document says what it is",
+                    detail:
+                        "Asked about a warranty no document covers, Standard gave a value from somewhere else in 4 of 18 tries."
+                ),
+                .init(
+                    symbol: "doc.badge.ellipsis",
+                    title: "\"Which document\" answers name the document",
+                    detail:
+                        "The answer names the file it came from, even when other documents are mentioned."
+                ),
+                .init(
+                    symbol: "tablecells",
+                    title: "Some PDF tables no longer come in with their columns merged",
+                    detail:
+                        "79% of 174 table checks on my eight test papers pass now (137), up from 75% (131). Documents you already imported keep the old reading until you import them again."
+                ),
+                .init(
+                    symbol: "arrow.triangle.2.circlepath",
+                    title: "The same file gets the same summary",
+                    detail:
+                        "Importing a file twice used to write two different summaries, so two libraries with the same files didn't answer alike."
+                ),
+            ]
+        ),
         "5.8": WhatsNewRelease(
             version: "5.8",
             headline:

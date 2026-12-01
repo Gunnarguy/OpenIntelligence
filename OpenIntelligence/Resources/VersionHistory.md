@@ -1,4 +1,4 @@
-> **Documentation status (5.8 section added 2026-11-02; 5.8 is live on the Mac since 2026-11-20 and on iPhone and iPad since 2026-11-21):** Source-verified for OpenIntelligence v5.0 on August 25, 2026. Entries added or revised this pass are checked against the code and commit that implements them; the vector-loss and self-heal fixes are additionally confirmed by real device console traces captured the same day, not simulator or code reading alone. Anything device-only that has *not* been traced, including Private Cloud Compute behaviour, is build-verified rather than device-verified and is called out where it matters.
+> **Documentation status (5.9 section added 2026-12-01, the release in preparation; 5.8 section added 2026-11-02; 5.8 is live on the Mac since 2026-11-20 and on iPhone and iPad since 2026-11-21):** Source-verified for OpenIntelligence v5.0 on August 25, 2026. Entries added or revised this pass are checked against the code and commit that implements them; the vector-loss and self-heal fixes are additionally confirmed by real device console traces captured the same day, not simulator or code reading alone. Anything device-only that has *not* been traced, including Private Cloud Compute behaviour, is build-verified rather than device-verified and is called out where it matters.
 
 
 # OpenIntelligence User-Facing Changelog
@@ -6,6 +6,27 @@
 This document provides a chronological history of user-facing changes, highlighting how OpenIntelligence continuously improves transparency, speed, and reliability.
 
 ---
+
+## v5.9 - unreleased
+
+5.9 is about getting the same right answer from the same documents.  An answer about one document no longer picks up an earlier answer about another, a number counts only when the document says what it is, and importing a file twice gives the same summary.
+
+### Answers
+
+- **Asking about one document only reads that document.** Ask About a Document, and a Siri or Shortcuts question about a document, used the chat's earlier answers.  They don't now.
+- **The answer check reads earlier turns only for a follow-up.** It used to read them for every question, and it once rewrote a right answer into a wrong one.
+- **A value counts as found only where the document says what it is.**
+- **"Which document" answers name the file they came from.**
+- **Deep Think opens with the answer,** not the words of its own instruction.
+
+### Documents
+
+- **The same file gets the same summary every time you import it.** The exception is when your device is so busy that the summary times out, and then it's an extract from the document instead.
+- **Some PDF tables no longer come in with their columns merged.** 79% of 174 table checks on my eight test papers pass now (137), up from 75% (131).  Documents you already imported keep the old reading until you import them again.
+
+### Privacy
+
+- **The privacy policy describes 5.8 and 5.9,** and has a line about conversations.
 
 ## v5.8 - November 21, 2026
 

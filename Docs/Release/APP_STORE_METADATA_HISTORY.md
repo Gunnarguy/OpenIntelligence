@@ -186,6 +186,54 @@ Private Cloud Compute is on. Questions too big for the on-device model can be wr
 
 ## Versions, newest first
 
+### 5.9
+
+- **Platforms:** iOS, macOS
+- **Live:** not yet; records in PREPARE_FOR_SUBMISSION on both platforms, release AFTER_APPROVAL (read through the API 2026-11-30)
+- **Final release notes commit:** not yet; the text below is the first copy for 5.9 (2026-12-01), from the drafts of 2026-11-30, in the repository at the owner's word ("Put drafts in the repo"). Nothing is uploaded to App Store Connect and the owner has not read it.
+- **Notes:** every figure is in `BenchmarkRuns/LEDGER.md` (the ask-twice runs of 2026-11-23 and 24, the import run of 2026-11-30). The promotional text and the description still read 5.8.
+
+**Release notes (both platforms):**
+
+```text
+5.9 is a smaller update, and all of it is about the answers being right and staying the same when you ask again.
+
+
+THE SHORT VERSION
+
+• More right answers, and they stay right when you ask again.  I asked 20 test questions twice in each mode.  Standard went from 95% right (38 of 40) to 100% (40 of 40) and Deep Think from 88% (35 of 40) to 100% (40 of 40).  Maximum got 98% (39 of 40), and it was 100% (40 of 40) before.  That's one set of 20 questions, in the iOS 27 Simulator.
+
+• Asking about one document only reads that document.  Before this, an earlier answer in the chat could end up in the next one.  With an earlier chat kept, Standard went from 90% right (36 of 40) to 100% (40 of 40).
+
+
+ANSWERS
+
+• Ask About a Document, and a Siri or Shortcuts question about a document, no longer use the chat's earlier answers.
+
+• A follow-up like "and when is it due?" still uses the earlier question, and the check on an answer only reads earlier turns when your question points back at them.
+
+• A number counts as found only when the document says what that number is.  Asked about a warranty no document covers, Standard gave a value from somewhere else in 4 of 18 tries.
+
+• "Which document" answers name the document they came from, even when other documents are mentioned.
+
+• Deep Think no longer opens with the words of its own instruction.  13 of 360 answers did.
+
+
+YOUR DOCUMENTS
+
+• Importing the same file twice writes the same summary.  Two imports used to get two different summaries, so two libraries with the same files didn't answer alike.
+
+• Some PDF tables came in with their columns merged, so values sat under the wrong names.  More of them import whole now: 79% of 174 table checks on my eight test papers (137), up from 75% (131).
+
+
+ALSO
+
+• The privacy policy in the app and on my site covers 5.8 and 5.9, with a line about conversations.
+
+
+Everything still runs on your device, unless you approve Apple's Private Cloud Compute.
+```
+
 ### 5.8
 
 - **Platforms:** iOS, macOS
