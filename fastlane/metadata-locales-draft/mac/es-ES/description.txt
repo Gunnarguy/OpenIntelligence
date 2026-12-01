@@ -1,6 +1,6 @@
 Pregunta a tus PDF, contratos, clases grabadas o código y obtén la respuesta con su pasaje exacto de origen. Nada de lo que importas sale del dispositivo sin tu permiso. Gratis para empezar, sin cuenta ni clave de API.
 
-RESPUESTAS DESDE TUS ARCHIVOS
+RESPUESTAS DE TUS ARCHIVOS
 
 No de la imaginación de un chatbot.
 
@@ -8,15 +8,15 @@ No de la imaginación de un chatbot.
 - Solo entonces redacta, en lenguaje claro, con Apple Intelligence en el dispositivo.
 - Citas en el texto unen cada respuesta a sus páginas y pasajes de apoyo, a un toque de la fuente.
 - Si tus archivos no tienen la respuesta, lo dice en vez de adivinar.
-- Requiere un dispositivo con Apple Intelligence, como iPhone 15 Pro o posterior, o iPad o Mac con M1 o posterior, e iOS/iPadOS/macOS 26.
+- Requiere un dispositivo con Apple Intelligence, como iPhone 15 Pro, iPad M1 o Mac M1, o posteriores, e iOS/iPadOS/macOS 26.
 
 Tu dispositivo ya tenía la inteligencia. Esto le da tu conocimiento y reglas de prueba.
 
-MEDIDO EN LA 5.8
+MEDIDO
 
-- 88% de mis 17 preguntas de prueba mixtas, acertadas en Standard (15 de 17), antes 53% en la 5.7. Una pasada cada una.
-- 89% de los pasajes citados, resaltados en su mayor parte, en 44 PDF en un Mac, antes 58%.
-- 85% de 515 pruebas de importación superadas en mis 8 artículos de prueba (439), antes 67%, y 94% de cifras conservadas, antes 90%.
+- 100 % de mis 20 preguntas de prueba, acertadas en Standard y Deep Think en la 5.9, cada una dos veces (40 de 40), antes 95 % y 88 % en la 5.8.
+- 89 % de los pasajes citados, resaltados en la mayor parte de su longitud en la 5.8, en 44 PDF en un Mac, antes 58 %.
+- 86 % de 515 pruebas de importación superadas en mis ocho artículos de prueba en la 5.9 (445), antes 85 % en la 5.8.
 
 QUÉ PUEDES HACER
 
@@ -36,16 +36,16 @@ TRAE TU MATERIAL
 CÓMO SE HACEN LAS RESPUESTAS
 
 - La búsqueda exacta de palabras clave y la semántica hallan juntas esos pasajes.
-- Apple Foundation Models los redacta en lenguaje natural.
+- Apple Foundation Models los convierte en una respuesta en lenguaje natural.
 - Luego la app coteja su respuesta con los pasajes que de verdad usó.
-- Si las fuentes no sostienen la respuesta, avisa de un respaldo débil o se abstiene. Sin relleno con aplomo.
+- Si las fuentes no sostienen la respuesta, avisa de respaldo débil o se abstiene. Sin relleno convincente.
 - Los detalles muestran fragmentos de fuentes, calidad de recuperación, avisos de verificación, tiempos y la ruta seguida.
 
 ADÓNDE VAN TUS ARCHIVOS (Y ADÓNDE NO)
 
 - Leer y buscar en tus archivos y elegir qué citar ocurre en tu dispositivo, antes de escribir nada.
-- Las respuestas en el dispositivo no necesitan conexión alguna. En un avión, sin cobertura o en una oficina con la red cerrada, tu biblioteca funciona igual.
-- Para preguntas largas con mucha evidencia en iOS, iPadOS o macOS 27, puedes dejar que Apple Private Cloud Compute redacte. La app muestra cuánto se enviaría y por qué, y pregunta antes. Según Apple, sus servidores no guardan nada después.
+- Las respuestas en el dispositivo no necesitan conexión alguna. En avión, sin cobertura o en una oficina con red cerrada, tu biblioteca funciona igual.
+- Para preguntas más largas con mucha evidencia en iOS/iPadOS/macOS 27, puedes dejar que Apple Private Cloud Compute redacte. La app muestra cuánto se enviaría y por qué, y pregunta antes. Según Apple, sus servidores no guardan nada después.
 - Tu material nunca va a un proveedor de IA externo.
 
 BIBLIOTECAS PARA TU TRABAJO
@@ -57,7 +57,7 @@ BIBLIOTECAS PARA TU TRABAJO
 
 PLANES
 
-Todos los planes usan el mismo modelo: Apple Intelligence en el dispositivo, Deep Think y Private Cloud Compute tras aprobar lo que se envía.
+Cada plan usa el mismo modelo: Apple Intelligence en el dispositivo, Deep Think y Private Cloud Compute tras aprobar lo que se envía.
 
 - Free: 5 documentos, 1 biblioteca, Maximum 3 veces al día.
 - Pro: Maximum sin límite, 1000 documentos, 10 bibliotecas, más conversaciones, carpetas vigiladas.
@@ -65,7 +65,7 @@ Todos los planes usan el mismo modelo: Apple Intelligence en el dispositivo, Dee
 
 Desarrollo y mantengo OpenIntelligence yo solo. Pro y Lifetime financian directamente su continuidad. A quienes ya apoyáis la app: gracias. Ha sido un viaje de locos.
 
-Por ahora, la interfaz está en inglés.
+La app está en inglés por ahora.
 
-Política de privacidad: gunndamental.com/openintelligence/privacy/
+Privacidad: gunndamental.com/openintelligence/privacy/
 Condiciones de uso (EULA): https://www.apple.com/legal/internet-services/itunes/dev/stdeula/

@@ -7,7 +7,7 @@ This document provides a chronological history of user-facing changes, highlight
 
 ---
 
-## v5.9 - unreleased
+## v5.9 - December 2026
 
 5.9 is about getting the same right answer from the same documents.  An answer about one document no longer picks up an earlier answer about another, a number counts only when the document says what it is, and importing a file twice gives the same summary.
 

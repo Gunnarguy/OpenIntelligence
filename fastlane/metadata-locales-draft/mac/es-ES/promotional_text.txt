@@ -1,1 +1,1 @@
-La mayor actualización hasta hoy: una app de Mac que funciona como tal. Pulsa una cita y el documento se abre con el texto exacto resaltado. Requiere Apple Intelligence.
+Toca una cita y tu documento se abre con las palabras exactas resaltadas. Si preguntas por un documento, solo se lee ese. Requiere Apple Intelligence.

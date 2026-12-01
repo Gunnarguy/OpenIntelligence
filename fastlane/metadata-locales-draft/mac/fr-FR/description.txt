@@ -1,30 +1,30 @@
-Interrogez vos PDF, contrats, cours enregistrés ou code : chaque réponse cite son passage exact. Rien d'importé ne quitte l'appareil sans votre accord. Gratuit au départ, sans compte ni clé API.
+Interrogez vos PDF, contrats, cours enregistrés ou code : la réponse cite son passage exact. Rien d'importé ne quitte l'appareil sans votre accord. Gratuit pour commencer, sans compte ni clé API.
 
 LES RÉPONSES PARTENT DE VOS FICHIERS
 
 Pas de l'imagination d'un chatbot.
 
-- OpenIntelligence cherche d'abord dans votre bibliothèque les passages exacts pertinents.
+- OpenIntelligence cherche d'abord dans votre bibliothèque les passages exacts utiles.
 - Ensuite seulement, il rédige en langage simple, avec Apple Intelligence sur l'appareil.
-- Des citations intégrées mènent d'un toucher de chaque affirmation à ses pages et passages sources.
+- Des citations intégrées mènent d'un geste de chaque affirmation à ses pages et passages sources.
 - Si vos fichiers n'ont pas la réponse, il le dit, sans deviner.
-- Nécessite Apple Intelligence, par ex. iPhone dès le 15 Pro, iPad ou Mac dès M1, sous iOS/iPadOS/macOS 26.
+- Nécessite Apple Intelligence, par ex. iPhone 15 Pro, iPad ou Mac M1, ou ultérieurs, sous iOS/iPadOS/macOS 26.
 
 Votre appareil avait déjà l'intelligence. Ceci lui donne votre savoir et des règles de preuve.
 
-MESURÉ EN 5.8
+MESURÉ
 
-- 88 % de bonnes réponses en Standard à mes 17 questions test mixtes (15 sur 17), contre 53 % en 5.7. Un essai chacune.
-- 89 % des passages cités surlignés en majeure partie, sur 44 PDF sur un Mac, contre 58 %.
-- 85 % des 515 contrôles d'import réussis sur mes huit articles test (439), contre 67 %, et 94 % des nombres gardés, contre 90 %.
+- 100 % de bonnes réponses à mes 20 questions test en Standard et en Deep Think en 5.9, posées deux fois (40 sur 40), contre 95 % et 88 % en 5.8.
+- 89 % des passages cités surlignés sur l'essentiel de leur longueur en 5.8, sur 44 PDF sur un Mac, contre 58 %.
+- 86 % des 515 contrôles d'import réussis sur mes huit articles test en 5.9 (445), contre 85 % en 5.8.
 
 CE QUE VOUS POUVEZ FAIRE
 
 - Résumer longs documents, enregistrements ou bibliothèques entières.
 - Comparer affirmations et détails de plusieurs sources.
 - Trouver faits, dates, spécifications, mesures et valeurs de tableau exacts.
-- Relancer sans perdre les sources ni le fil.
-- Choisir Standard (faits rapides), Deep Think (questions à plusieurs étapes) ou Maximum (synthèse plus large des preuves).
+- Poursuivre sans perdre les sources ni le fil.
+- Choisir Standard (faits rapides), Deep Think (questions à plusieurs étapes) ou Maximum (synthèse plus large).
 
 APPORTEZ VOS DOCUMENTS
 
@@ -37,16 +37,16 @@ COMMENT NAISSENT LES RÉPONSES
 
 - Mots-clés exacts et recherche sémantique trouvent ensemble ces passages.
 - Apple Foundation Models en font une réponse en langage naturel.
-- L'app vérifie ensuite sa réponse face aux passages vraiment utilisés.
-- Si les sources n'établissent rien, elle signale un appui faible ou s'abstient. Aucun bluff.
-- Les détails montrent extraits sources, qualité de recherche, alertes de contrôle, durées et route suivie.
+- L'app vérifie ensuite sa réponse face aux passages utilisés.
+- Si les sources n'établissent pas de réponse, elle signale un appui faible ou s'abstient. Aucun bluff.
+- Les détails montrent extraits sources, qualité de recherche, alertes de contrôle, durées et voie suivie.
 
 OÙ VONT VOS FICHIERS (OU PAS)
 
 - Lecture, recherche et choix des citations se font sur l'appareil avant toute rédaction.
 - Les réponses sur l'appareil se passent de toute connexion. En avion, en zone blanche, dans un bureau coupé du réseau, votre bibliothèque marche toujours.
-- Pour les questions longues, riches en preuves, sous iOS/iPadOS/macOS 27, vous pouvez laisser Apple Private Cloud Compute rédiger. L'app montre combien serait envoyé et pourquoi, et demande d'abord. Selon Apple, rien n'est conservé ensuite.
-- Vos documents ne vont jamais à un fournisseur d'IA tiers.
+- Pour les questions plus longues et très documentées, sous iOS/iPadOS/macOS 27, vous pouvez laisser Apple Private Cloud Compute rédiger. L'app indique la quantité à envoyer et pourquoi, et demande d'abord. Selon Apple, ses serveurs ne gardent rien ensuite.
+- Vos documents ne vont jamais chez un fournisseur d'IA tiers.
 
 BIBLIOTHÈQUES POUR VOTRE TRAVAIL
 
@@ -63,9 +63,9 @@ Chaque formule a le même modèle : Apple Intelligence sur l'appareil, Deep Thin
 - Pro : Maximum illimité, 1 000 documents, 10 bibliothèques, plus de conversations, dossiers surveillés.
 - Lifetime, paiement unique : documents et conversations illimités, 20 bibliothèques, dossiers surveillés.
 
-Un seul développeur conçoit et maintient OpenIntelligence. Pro et Lifetime financent directement la suite du développement. À tous ceux qui soutiennent déjà l'app : merci. Une sacrée aventure.
+Un seul développeur conçoit et maintient OpenIntelligence. Pro et Lifetime financent directement la suite du développement. Merci à tous ceux qui soutiennent déjà l'app. Quelle aventure.
 
-L'interface est pour l'instant en anglais.
+L'app est pour l'instant en anglais.
 
 Confidentialité : gunndamental.com/openintelligence/privacy/
 Conditions d'utilisation (CLUF) : https://www.apple.com/legal/internet-services/itunes/dev/stdeula/

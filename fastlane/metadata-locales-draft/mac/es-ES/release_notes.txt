@@ -1,0 +1,38 @@
+La 5.9 es una actualización más pequeña, y se centra solo en que las respuestas sean correctas y lo sigan siendo cuando vuelves a preguntar.
+
+
+EN RESUMEN
+
+• Más respuestas correctas, y lo siguen siendo cuando vuelves a preguntar. Hice 20 preguntas de prueba dos veces en cada modo. Standard pasó del 95 % de aciertos (38 de 40) al 100 % (40 de 40) y Deep Think del 88 % (35 de 40) al 100 % (40 de 40). Maximum sacó un 98 % (39 de 40), y antes era un 100 % (40 de 40). Es un solo conjunto de 20 preguntas, en el simulador de iOS 27.
+
+• Si preguntas por un documento, solo se lee ese documento. Antes, una respuesta anterior del chat podía acabar en la siguiente. Con un chat anterior conservado, Standard pasó del 90 % de aciertos (36 de 40) al 100 % (40 de 40).
+
+
+RESPUESTAS
+
+• «Ask About a Document», y una pregunta sobre un documento con Siri o Atajos, ya no usan las respuestas anteriores del chat.
+
+• Una pregunta de seguimiento como «And when is it due?» (¿y cuándo vence?) sigue usando la pregunta anterior, y la comprobación de una respuesta solo lee los turnos anteriores cuando tu pregunta remite a ellos.
+
+• Un número solo cuenta como encontrado cuando el documento dice qué es ese número. Al preguntarle por una garantía que ningún documento menciona, Standard daba antes un valor de otro sitio en 4 de 18 intentos.
+
+• Las respuestas a preguntas en inglés de «Which document» (qué documento) nombran el documento del que salen, aunque se mencionen otros documentos.
+
+• Deep Think ya no empieza con las palabras de su propia instrucción. Pasaba en 13 de 360 respuestas.
+
+
+TUS DOCUMENTOS
+
+• En el Mac, «New Library» y «Delete Library» vuelven a funcionar. En la 5.8 no hacían nada, porque las preguntas que hacen nunca se mostraban.
+
+• Si importas dos veces el mismo archivo, se escribe el mismo resumen. Antes, dos importaciones daban dos resúmenes distintos, así que dos bibliotecas con los mismos archivos no respondían igual.
+
+• Algunas tablas de PDF llegaban con las columnas fusionadas, y los valores quedaban bajo los nombres equivocados. Ahora se importan enteras más tablas: el 79 % de 174 pruebas de tablas en mis ocho artículos de prueba (137), antes el 75 % (131).
+
+
+ADEMÁS
+
+• La política de privacidad de la app y de mi web cubre la 5.8 y la 5.9, con una línea sobre las conversaciones.
+
+
+Todo sigue funcionando en tu dispositivo, salvo que apruebes Private Cloud Compute de Apple.

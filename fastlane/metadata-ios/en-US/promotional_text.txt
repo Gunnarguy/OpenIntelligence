@@ -1,1 +1,1 @@
-The biggest update yet.  Tap a citation and your document opens with the exact words highlighted.  Leave mid-answer and it keeps working.  Needs Apple Intelligence.
+Tap a citation and your document opens with the exact words highlighted.  Ask about one document and only that document is read.  Needs Apple Intelligence.

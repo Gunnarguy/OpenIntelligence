@@ -1,0 +1,36 @@
+5.9 ist ein kleineres Update, und es geht nur darum, dass die Antworten richtig sind und richtig bleiben, wenn du noch einmal fragst.
+
+
+DIE KURZFASSUNG
+
+• Mehr richtige Antworten, und sie bleiben richtig, wenn du noch einmal fragst. Ich habe 20 Testfragen in jedem Modus zweimal gestellt. Standard stieg von 95 % richtig (38 von 40) auf 100 % (40 von 40) und Deep Think von 88 % (35 von 40) auf 100 % (40 von 40). Maximum kam auf 98 % (39 von 40), vorher waren es 100 % (40 von 40). Das ist ein einziger Fragensatz mit 20 Fragen, im Simulator mit iOS 27.
+
+• Bei einer Frage zu einem Dokument wird nur dieses Dokument gelesen. Vorher konnte eine frühere Antwort aus dem Chat in der nächsten landen. Mit einem beibehaltenen früheren Chat stieg Standard von 90 % richtig (36 von 40) auf 100 % (40 von 40).
+
+
+ANTWORTEN
+
+• „Ask About a Document“ und eine Frage zu einem Dokument über Siri oder Kurzbefehle nutzen die früheren Antworten des Chats nicht mehr.
+
+• Eine Nachfrage wie „And when is it due?“ (Und wann ist das fällig?) nutzt weiterhin die frühere Frage, und die Prüfung einer Antwort liest frühere Beiträge nur, wenn deine Frage auf sie zurückverweist.
+
+• Eine Zahl gilt nur dann als gefunden, wenn das Dokument sagt, was diese Zahl ist. Auf die Frage nach einer Garantie, die in keinem Dokument vorkommt, nannte Standard vorher in 4 von 18 Versuchen einen Wert von anderswo.
+
+• Antworten auf englische „Which document“-Fragen (Welches Dokument?) nennen das Dokument, aus dem sie stammen, auch wenn andere Dokumente erwähnt werden.
+
+• Deep Think beginnt nicht mehr mit den Worten seiner eigenen Anweisung. Bei 13 von 360 Antworten war das so.
+
+
+DEINE DOKUMENTE
+
+• Importierst du dieselbe Datei zweimal, entsteht dieselbe Zusammenfassung. Bisher ergaben zwei Importe zwei verschiedene Zusammenfassungen, sodass zwei Bibliotheken mit denselben Dateien nicht gleich antworteten.
+
+• Bei manchen PDF-Tabellen kamen die Spalten zusammengeführt an, sodass Werte unter den falschen Bezeichnungen standen. Jetzt werden mehr davon vollständig importiert: 79 % von 174 Tabellenprüfungen bei meinen acht Test-Papers (137), zuvor 75 % (131).
+
+
+AUSSERDEM
+
+• Die Datenschutzerklärung in der App und auf meiner Website deckt 5.8 und 5.9 ab, mit einer Zeile zu Gesprächen.
+
+
+Alles läuft weiterhin auf deinem Gerät, es sei denn, du erlaubst Apples Private Cloud Compute.

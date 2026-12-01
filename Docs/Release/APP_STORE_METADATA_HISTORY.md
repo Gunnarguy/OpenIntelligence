@@ -191,12 +191,15 @@ Private Cloud Compute is on. Questions too big for the on-device model can be wr
 - **Platforms:** iOS, macOS
 - **Live:** not yet; records in PREPARE_FOR_SUBMISSION on both platforms, release AFTER_APPROVAL (read through the API 2026-11-30)
 - **Final release notes commit:** not yet; the text below is the first copy for 5.9 (2026-12-01), from the drafts of 2026-11-30, in the repository at the owner's word ("Put drafts in the repo"). Nothing is uploaded to App Store Connect and the owner has not read it.
-- **Notes:** every figure is in `BenchmarkRuns/LEDGER.md` (the ask-twice runs of 2026-11-23 and 24, the import run of 2026-11-30). The promotional text and the description still read 5.8.
+- **Notes:** every figure is in `BenchmarkRuns/LEDGER.md` (the ask-twice runs of 2026-11-23 and 24, the import run of 2026-11-30). Promotional text and description rewritten the same day (below), at the owner's word ("square all of those things off"; upload approved, with seven languages, when the checks pass).
+- **Promotional text, 2026-12-01, both platforms:** "Tap a citation and your document opens with the exact words highlighted.  Ask about one document and only that document is read.  Needs Apple Intelligence." Two full sentences, no figures and no version number, as he chose for 5.8 ("the owner's pick", 2026-11-20); the second is 5.9's own.
+- **Description, 2026-12-01:** `MEASURED IN 5.8` is `MEASURED`: 20 test questions asked twice in Standard and Deep Think, 89% of passages highlighted (5.8's result, named so), 86% of 515 import checks (445). The numbers-kept figure is gone because it was not measured again. 3,989 characters. Every figure is in `Docs/ai/CLAIMS.json`.
+- **Languages, 2026-12-01:** de-DE, fr-FR, es-ES, pt-BR, ja, zh-Hans, zh-Hant in `fastlane/metadata-locales-draft/`, with release notes new that day; drafted by one agent and read against the English by another, not by a native speaker. Follow-up and "which document" detection match English questions only (`pointsBack`, `asksWhichDocument`), so those notes say English questions.
 
 **Release notes (`fastlane/metadata/`, the macOS copy; `fastlane/metadata-ios/` is the same without the first YOUR DOCUMENTS bullet, which is about the Mac):**
 
 ```text
-5.9 is a smaller update, and all of it is about the answers being right and staying the same when you ask again.
+5.9 is a smaller update, and all of it is about the answers being right, and staying right when you ask again.
 
 
 THE SHORT VERSION

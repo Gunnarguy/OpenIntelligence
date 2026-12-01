@@ -1662,6 +1662,10 @@ Review notes and handles the rest of the listing (its sale step stops applying a
 
 `[evidence_level: measured, confidence: exact, evidence_source: PATCH returned 204 for both 5.1 records on 2026-09-02; GET read back the attached ids]`
 
+`zsh -ic 'ruby scripts/asc_push_copy.rb <X.Y>'` (2026-12-01; `--apply` writes) puts each platform's own What's New and promotional text, the
+description, the keywords and the languages in `fastlane/metadata-locales-draft/` on both records and reads every field back. Run it after
+`asc_prepare_release.rb`, which writes the Mac's text to both platforms. `[evidence_level: measured (dry run on 5.9), confidence: high]`
+
 ## The submit gate: run it before every submission (added 2026-11-20)
 
 ```bash

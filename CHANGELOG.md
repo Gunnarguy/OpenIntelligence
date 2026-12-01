@@ -3,6 +3,7 @@
 <!-- next-version: 5.9 -->
 
 ## 5.9 <!-- unreleased -->
+- **[General]** **The 5.9 store text, and a script that writes it (2026-12-01).** Promotional text and the description's measured section rewritten for 5.9, every figure in `Docs/ai/CLAIMS.json` (0 uncovered; the gate failed on 52 that morning); seven languages drafted and read against the English; `scripts/asc_push_copy.rb` writes English and the languages to both platforms' records and reads them back (dry run by default, never submits). The in-app version history's heading says December 2026 instead of "unreleased", which 5.8 shipped with. `[evidence_level: code_verified (claims check), measured (the script's dry run); confidence: high]`
 
 <!-- Opened 2026-11-23 at the owner's word ("Proceed: implement until this is all said and done"), on the 5.9 proposal
      in Docs/ai/plans/consistent-answers.md. 5.8 is live on both platforms since 2026-11-21 (build 509). No 5.9 record

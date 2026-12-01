@@ -12,11 +12,11 @@ Not in a chatbot's imagination.
 
 Your device already had the intelligence. This gives it your knowledge, and rules of evidence.
 
-MEASURED IN 5.8
+MEASURED
 
-- 88% of my 17 mixed test questions answered right in Standard (15 of 17), up from 53% in 5.7. One run each.
-- 89% of cited passages highlighted over most of their length, across 44 PDFs on a Mac, up from 58%.
-- 85% of 515 import checks passed on my eight test papers (439), up from 67%, and 94% of numbers kept, up from 90%.
+- 100% of my 20 test questions right in Standard and in Deep Think in 5.9, each asked twice (40 of 40), up from 95% and 88% in 5.8.
+- 89% of cited passages highlighted over most of their length in 5.8, across 44 PDFs on a Mac, up from 58%.
+- 86% of 515 import checks passed on my eight test papers in 5.9 (445), up from 85% in 5.8.
 
 WHAT YOU CAN DO
 

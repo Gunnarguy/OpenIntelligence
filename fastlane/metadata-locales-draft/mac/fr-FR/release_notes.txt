@@ -1,0 +1,38 @@
+La 5.9 est une mise à jour plus petite, et elle ne porte que sur une chose : que les réponses soient justes, et le restent quand vous reposez la question.
+
+
+EN BREF
+
+• Plus de réponses justes, et elles le restent quand vous reposez la question. J'ai posé 20 questions test deux fois dans chaque mode. Standard est passé de 95 % de réponses justes (38 sur 40) à 100 % (40 sur 40) et Deep Think de 88 % (35 sur 40) à 100 % (40 sur 40). Maximum a obtenu 98 % (39 sur 40), et c'était 100 % (40 sur 40) avant. C'est un seul jeu de 20 questions, dans le simulateur iOS 27.
+
+• Une question sur un document ne lit que ce document. Avant, une réponse précédente du chat pouvait se retrouver dans la suivante. Avec un chat précédent conservé, Standard est passé de 90 % de réponses justes (36 sur 40) à 100 % (40 sur 40).
+
+
+RÉPONSES
+
+• « Ask About a Document », et une question sur un document posée via Siri ou Raccourcis, n'utilisent plus les réponses précédentes du chat.
+
+• Une relance comme « And when is it due? » (et c'est pour quand ?) utilise toujours la question précédente, et le contrôle d'une réponse ne lit les échanges précédents que si votre question y renvoie.
+
+• Un nombre ne compte comme trouvé que si le document dit ce qu'est ce nombre. Interrogé sur une garantie qu'aucun document ne mentionne, Standard donnait auparavant une valeur venue d'ailleurs dans 4 essais sur 18.
+
+• Les réponses aux questions en anglais « Which document » (quel document) nomment le document dont elles viennent, même quand d'autres documents sont mentionnés.
+
+• Deep Think ne commence plus par les mots de sa propre consigne. C'était le cas de 13 réponses sur 360.
+
+
+VOS DOCUMENTS
+
+• Sur Mac, « New Library » et « Delete Library » fonctionnent à nouveau. En 5.8, elles ne faisaient rien, car les questions qu'elles posent ne s'affichaient jamais.
+
+• Importer deux fois le même fichier produit le même résumé. Avant, deux imports donnaient deux résumés différents, donc deux bibliothèques avec les mêmes fichiers ne répondaient pas pareil.
+
+• Certains tableaux PDF arrivaient avec des colonnes fusionnées, et des valeurs se retrouvaient sous les mauvais intitulés. Davantage sont maintenant importés en entier : 79 % des 174 contrôles de tableaux sur mes huit articles test (137), contre 75 % (131).
+
+
+AUSSI
+
+• La politique de confidentialité, dans l'app et sur mon site, couvre la 5.8 et la 5.9, avec une ligne sur les conversations.
+
+
+Tout s'exécute toujours sur votre appareil, sauf si vous approuvez Private Cloud Compute d'Apple.
