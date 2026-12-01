@@ -2232,6 +2232,22 @@ state what was asked"), which is the likely cause and is NOT proven: no run has 
 content and fail on the grader (no literal "Yes", bold inside the expected phrase, a late "does not specify" read as a refusal); about
 half of the 9 gains are the grader too.
 
+### 2026-11-30 to 12-01 5.9's named-value rule and yes/no questions: cause shown, applied for yes/no questions (`2026-11-30-named-rule`)
+
+iOS 27.0 Simulators, Apple's model, patched copies; 24 QASPER questions (22 yes/no, 2 unanswerable) at 3 and 10 papers, two runs an arm,
+lanes swapped; rule in the folder's README, written before any build; detail in `findings.md`. `[evidence_level: measured]`
+
+| 22 yes/no questions, 88 asks | 5.8 | 5.9 (e5c0a69a) | rule left out of yes/no (830b7efe) | rule reworded |
+|---|---|---|---|---|
+| Right | 62 | 56 | 62 | 57 |
+| Opens with yes or no | 48 | 39 | 49 | 42 |
+| Hedged opening | 25 | 35 | 23 | 31 |
+| Invented on the 2 unanswerable (8) | 6 | 6 | 4 | 5 |
+
+Two questions carry it (right 8 of 8, 0, 7, 0); p 1.00 over questions, so it removes the drop and claims no more. The rewording kept the
+everyday sets (ask twice 39, 40 and 38 of 40) and failed the yes/no clause. Also in the folder: two large PDFs imported on 5.8 and 5.9's
+code (12.9 MB identical; 913 pages, 2 pages differ, no words lost), and Standard on 40 of the 158 table questions so far, 36 (5.8 34, 5.9 35).
+
 ### 2026-11-29 The table import fix bounded to Vision's box, kept (`2026-11-29-table-box`)
 
 iOS 27.0 Simulator, 8 PDFs, 515 page-image checks, one import per build: before 8a304aa1, after 09d8b464. Rule written 12:09

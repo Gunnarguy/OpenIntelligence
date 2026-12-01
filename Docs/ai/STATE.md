@@ -1,8 +1,8 @@
 # Current State
 
-Updated: 2026-11-30 (the import correction applied, e5c0a69a; one 5.9 finish line)
+Updated: 2026-12-01 (the named-value rule's yes/no change applied; the Mac library prompts found broken, a decision; the night's work)
 Branch/worktree: `main`, primary checkout
-Last verified commit: e5c0a69a
+Last verified commit: 8f0997fa
 
 ## Objective
 
@@ -134,20 +134,29 @@ correction (409, already IN_REVIEW); the three sentences concerned are in the 5.
    2026-11-30 (owner): the SourceOnly patch is left for later, not in 5.9. It is
    `2026-11-29-dt-square/sourceonly-keeps-the-value.diff`, not applied; Notion row 42749a74d54f81d58078e8a700d28819, Future Backlog.
    The 158 run (138) was on 09d8b464, before the correction.
-2. His phone pass (checklist https://claude.ai/artifact/G5EBhnCH3MfXeGmAdp9XDW, with one large import added), after the final
-   build is on the phone. DONE 2026-11-30 15:18: the phone has 5.9 (1950.301515) = 7d2b262f, not launched.
-3. DONE 2026-11-30, at his word: main pushed, 2bb17bac..7d2b262f.
-4. What's New and `Docs/USER_CHANGELOG.md` for 5.9, in his voice, then the store description's `MEASURED IN 5.8` section.
-5. Listing languages (Notion row 42349a74): seven drafts in `fastlane/metadata-locales-draft/`; open: 5.9 numbers, CLAIMS check, a
+2. **HIS DECISION, new (2026-12-01): on the Mac, New Library and Delete Library do nothing** (their prompts hang on the iPhone's library
+   strip since 6122d185, so 5.8 is live with it). Found in the Mac pass. Fix: `BenchmarkRuns/2026-11-30-named-rule/mac-library-prompts.diff`
+   (2 files), seen working in a scratch build 1954.010500, NOT applied (no approval for new code). Notion 42949a74d54f81458a98f9fd36f97f8b,
+   v5.9. If yes: apply, suite, smoke and Mac builds, install on the Mac (the iPhone's behaviour is unchanged by it).
+3. His phone pass (checklist https://claude.ai/artifact/G5EBhnCH3MfXeGmAdp9XDW, with one large import added). The phone has the final code,
+   5.9 (1954.10534) = 8f0997fa, installed 2026-12-01 05:36, not launched. The Mac has 1954.010400, the same commit.
+4. Main: pushed through 7d2b262f on 2026-11-30; the later commits are pushed at his word of 2026-11-30 when the night's work ends.
+5. DONE 2026-12-01 in the repository (8f0997fa), not uploaded, not read by him: the English release notes for both platforms, What's New, the
+   user changelog and its in-app copy. Still 5.8: the promotional text and the description's `MEASURED IN 5.8` section.
+6. Listing languages (Notion row 42349a74): seven drafts in `fastlane/metadata-locales-draft/`; open: 5.9 numbers, CLAIMS check, a
    reviewer per language, his yes.
-6. The 5.9 record in App Store Connect: he creates it. Then he submits.
+7. The 5.9 records EXIST in App Store Connect on both platforms (PREPARE_FOR_SUBMISSION, AFTER_APPROVAL, read 2026-11-30). He submits.
+**The named-value rule (2026-12-01, `BenchmarkRuns/2026-11-30-named-rule`, rule written before the run): applied, 830b7efe.** A yes/no question
+(English first word) goes without the value rules: 5.8 62 of 88, 5.9 56, with it 62; a rewording in every language 57, not kept. The
+difference is two questions. On 8f0997fa: unit suite 1,963 run, 23 skipped, 0 failures; smoke and macOS builds succeeded. One Standard ask
+of three also hedged on a value question (arXiv 2507.13575's parameters), not measured against 5.8.
+**Large imports settled (Simulator):** a 12.9 MB PDF is identical in 5.8 and 5.9; a 913-page one differs on 2 pages (code listings), no words lost.
 The review's faults in 09d8b464 are corrected by e5c0a69a except its points 6 to 9, 11, 13 and 15 (listed in
-`BenchmarkRuns/2026-11-30-table-box-2/README.md`). Import of a PDF over 10 MB is not run on it (phone pass).
-Not 5.9: the 88 open 5.8 rows, SourceOnly replacing Deep Think answers (left for later by the owner, 2026-11-30).
-**Found 2026-11-30, not decided:** 5.9's Standard answers yes/no questions less directly (QASPER: opens with yes/no 24 to 17 of 44 asks,
-right 31 to 26; the other questions 54 to 53 of 122). Likely cause, not proven: `RAGService.valueMustBeNamedRule` is worded for values but
-applies to every question. Next, at his word: measure 5.9 with the rule kept to values, on the 22 yes/no questions and the 20-question sets.
-Not measured on 5.9's final code: QASPER (the suite's 48 to 45 and 37 to 34, p 0.45 and 0.63), the iPhone, Private Cloud Compute.
+`BenchmarkRuns/2026-11-30-table-box-2/README.md`).
+5.8 rows on 2026-12-01: 8 stuck ones reworded (one moved to Future Backlog), 4 closed (Mac route menu, Services, near-copy order, "2.5
+billion"); SourceOnly stays for later (owner). New rows: the Mac prompts (above) and a deleted library's leftover transcript (Future Backlog).
+Not measured on 5.9's final code: Deep Think's 158 (138 was before e5c0a69a), the iPhone, Private Cloud Compute. Being measured: QASPER's other 59
+questions and Standard's 158 table questions (`BenchmarkRuns/2026-11-30-named-rule`, REPORT.md).
 The 8 built v5.9 Notion rows are In Progress until his iPhone check; the table row is 42549a74.
 
 **The 5.9 suite is done (2026-11-24 to 11-27; ledger entry "2026-11-24 to 11-27 The 5.9 suite"; detail in
