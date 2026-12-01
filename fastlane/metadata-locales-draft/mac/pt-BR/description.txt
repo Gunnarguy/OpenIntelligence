@@ -14,7 +14,7 @@ Seu dispositivo já tinha a inteligência. O app dá a ele o seu conhecimento e 
 
 MEDIDO
 
-- 100% das minhas 20 perguntas de teste acertadas no Standard e no Deep Think na 5.9, feitas duas vezes cada (40 de 40), antes 95% e 88% na 5.8.
+- 98% das minhas 20 perguntas de teste acertadas no Standard na 5.9, feitas duas vezes cada (39 de 40), e 100% no Deep Think (40), antes 95% e 88%.
 - 89% dos trechos citados destacados na maior parte da sua extensão na 5.8, em 44 PDFs num Mac, antes 58%.
 - 86% de 515 checagens de importação aprovadas nos meus oito artigos de teste na 5.9 (445), antes 85% na 5.8.
 

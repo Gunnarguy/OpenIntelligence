@@ -14,7 +14,7 @@ Votre appareil avait déjà l'intelligence. Ceci lui donne votre savoir et des r
 
 MESURÉ
 
-- 100 % de bonnes réponses à mes 20 questions test en Standard et en Deep Think en 5.9, posées deux fois (40 sur 40), contre 95 % et 88 % en 5.8.
+- 98 % de réussite à mes 20 questions test en Standard en 5.9, posées deux fois (39 sur 40), et 100 % en Deep Think (40), contre 95 % et 88 %.
 - 89 % des passages cités surlignés sur l'essentiel de leur longueur en 5.8, sur 44 PDF sur un Mac, contre 58 %.
 - 86 % des 515 contrôles d'import réussis sur mes huit articles test en 5.9 (445), contre 85 % en 5.8.
 

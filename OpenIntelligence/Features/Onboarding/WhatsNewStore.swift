@@ -126,7 +126,7 @@ final class WhatsNewStore: ObservableObject {
             items: [
                 .init(
                     symbol: "checkmark.seal",
-                    title: "More right answers, and they stay right",
+                    title: "More right answers in Standard and Deep Think",
                     detail:
                         "I asked 20 test questions twice in each mode. Standard went from 95% right (38 of 40) to 98% (39 of 40), Deep Think from 88% (35 of 40) to 100% (40 of 40), and Maximum from 100% (40 of 40) to 98% (39 of 40). One set of 20 questions, in the iOS 27 Simulator."
                 ),

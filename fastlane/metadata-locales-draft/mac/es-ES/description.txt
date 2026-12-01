@@ -14,7 +14,7 @@ Tu dispositivo ya tenía la inteligencia. Esto le da tu conocimiento y reglas de
 
 MEDIDO
 
-- 100 % de mis 20 preguntas de prueba, acertadas en Standard y Deep Think en la 5.9, cada una dos veces (40 de 40), antes 95 % y 88 % en la 5.8.
+- 98 % de mis 20 preguntas de prueba, acertadas en Standard en la 5.9, cada una dos veces (39 de 40), y 100 % en Deep Think (40), antes 95 % y 88 %.
 - 89 % de los pasajes citados, resaltados en la mayor parte de su longitud en la 5.8, en 44 PDF en un Mac, antes 58 %.
 - 86 % de 515 pruebas de importación superadas en mis ocho artículos de prueba en la 5.9 (445), antes 85 % en la 5.8.
 

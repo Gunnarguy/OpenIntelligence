@@ -14,7 +14,7 @@ Dein Gerät hatte die Intelligenz schon. Die App gibt ihm dein Wissen und Beweis
 
 GEMESSEN
 
-- 100 % meiner 20 Testfragen in Standard und in Deep Think in 5.9 richtig, je zweimal gestellt (40 von 40), zuvor 95 % und 88 % in 5.8.
+- 98 % meiner 20 Testfragen in Standard in 5.9 richtig, je zweimal (39 von 40), und 100 % in Deep Think (40), zuvor 95 % und 88 %.
 - 89 % der zitierten Stellen in 5.8 auf dem größten Teil ihrer Länge markiert, bei 44 PDFs auf einem Mac, zuvor 58 %.
 - 86 % von 515 Importprüfungen bei meinen acht Test-Papers in 5.9 bestanden (445), zuvor 85 % in 5.8.
 
