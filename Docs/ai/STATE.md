@@ -1,8 +1,8 @@
 # Current State
 
-Updated: 2026-12-01 (the Mac library fix applied and pushed; faster test runs; the repository back in iCloud, a decision)
+Updated: 2026-12-01 (5.9 staged: build 514 attached, text uploaded, gate 0 FAIL; waits for his Submit)
 Branch/worktree: `main`, primary checkout
-Last verified commit: 9dea14f0
+Last verified commit: 9c50ff59
 
 ## Objective
 
@@ -127,25 +127,22 @@ correction (409, already IN_REVIEW); the three sentences concerned are in the 5.
 
 ## Exact Next Action
 
-**The 5.9 finish line, one list (2026-11-30; replaces the lists below and the one given in chat that left out 4 to 6).**
-1. DONE 2026-11-30: `BenchmarkRuns/2026-11-29-dt-square`, **not a regression** (138 of 158 against 5.8's 139; 86 of 104 against 78 on
-   the repeats, p 0.75). (a) DONE 2026-11-30: the import
-   correction is applied (owner's word), e5c0a69a; unit suite 1,962 run, 23 skipped, 0 failures, smoke build succeeded, macOS build succeeded 15:13 (build only). (b) DECIDED
-   2026-11-30 (owner): the SourceOnly patch is left for later, not in 5.9. It is
-   `2026-11-29-dt-square/sourceonly-keeps-the-value.diff`, not applied; Notion row 42749a74d54f81d58078e8a700d28819, Future Backlog.
-   The 158 run (138) was on 09d8b464, before the correction.
-2. DONE 2026-12-01 at his word: the Mac library prompts (9dea14f0): unit suite 1,963 run, 23 skipped, 0 failures, smoke and signed macOS builds
-   succeeded, installed on his Mac (1956.010935), New Library's prompt seen there. The App Store's 5.8 for Mac still has the defect.
-   **HIS DECISION, open: the repository is back in iCloud** (the `com.apple.fileprovider.ignore#P` mark is gone from it and at least OpenClinic, OpenManual,
-   ASCDash and OpenCore, "Keep Downloaded" is set, and a third of the tracked files had been evicted). `~/.agents/bin/icloud_exclude exclude <dir>` undoes it.
-3. His phone pass (checklist https://claude.ai/artifact/G5EBhnCH3MfXeGmAdp9XDW, with one large import added). The phone has the final code,
-   5.9 (1954.10534) = 8f0997fa, installed 2026-12-01 05:36, not launched (9dea14f0 changes nothing on the iPhone but the What's New text). The Mac has 1956.010935.
-4. Main: pushed through 4797140b on 2026-12-01 at his word, and the docs after it.
-5. DONE 2026-12-01 in the repository (8f0997fa), not uploaded, not read by him: the English release notes for both platforms, What's New, the
-   user changelog and its in-app copy. Still 5.8: the promotional text and the description's `MEASURED IN 5.8` section.
-6. Listing languages (Notion row 42349a74): seven drafts in `fastlane/metadata-locales-draft/`; open: 5.9 numbers, CLAIMS check, a
-   reviewer per language, his yes.
-7. The 5.9 records EXIST in App Store Connect on both platforms (PREPARE_FOR_SUBMISSION, AFTER_APPROVAL, read 2026-11-30). He submits.
+**5.9 is staged and waits for his Submit (2026-12-01 13:38).** Build 514 = 9c50ff59 is attached to both 5.9 records; English and seven languages are on
+both, read back equal (8 of 8); `asc_submit_gate.py 5.9` 0 FAIL, 1 WARN (tag v5.9.0 does not exist: make it and the GitHub release when he submits),
+153 PASS. Text figures are the final code's (d4636355, app code 9dea14f0): Standard 39, with memory 40, Deep Think 40, Maximum 38 of 40 (5.8: 38, 36, 35, 40).
+1. His: Submit in App Store Connect (both platforms). Optional before it: his phone pass (https://claude.ai/artifact/G5EBhnCH3MfXeGmAdp9XDW).
+2. Running, holds nothing up: `BenchmarkRuns/2026-12-01-59-close/run2.sh` (Standard table slices 2 and 3, then Deep Think's 158 on one Simulator; results in
+   `/private/tmp/oi-close/out`). Its README's lines say when to tell him before he submits (Deep Think 133 or fewer; Standard 6 or more lost).
+3. The repository is OUT of iCloud sync again (2026-12-01 12:02, 144,448 files, 0 evicted). What took the mark off is not known; OpenClinic, OpenManual,
+   ASCDash and OpenCore still have none. Check `xattr -l . | grep ignore` first when reads stall.
+4. Phone, seen 2026-12-01 by mirroring (5.9 1954.10534): a Deep Think answer left in the background was ended by iOS after about 35 s (the system card read
+   "Task failed"; no crash report) and resumed by itself on reopening (`answer.resumed`). Mirroring stops when he changes Spaces or takes the phone.
+5. Found 2026-12-01, on the board, not fixed: a deleted library leaves its vocabulary file (document phrases) and transcript; opening a file from Finder opens
+   a new window each time; a drag from the chat's left 16 points does not scroll; Quotes only lists a model-written summary as the documents' own words; an
+   import failed once when the embedder's tokenizer loaded slowly under load.
+Eight roadmap rows closed 2026-12-01 (six Mac screens, deleted library stays deleted, Granite reranker, setup card, cold-launch Quotes only, PDF text fidelity,
+"answers the question", refusal not carried). About 70 v5.8 rows stay open; most need his phone (`BenchmarkRuns/2026-11-29-row-triage`).
+
 **The named-value rule (2026-12-01, `BenchmarkRuns/2026-11-30-named-rule`, rule written before the run): applied, 830b7efe.** A yes/no question
 (English first word) goes without the value rules: 5.8 62 of 88, 5.9 56, with it 62; a rewording in every language 57, not kept. The
 difference is two questions. On 8f0997fa: unit suite 1,963 run, 23 skipped, 0 failures; smoke and macOS builds succeeded. One Standard ask
