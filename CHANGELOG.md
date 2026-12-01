@@ -3,6 +3,7 @@
 <!-- next-version: 5.9 -->
 
 ## 5.9 <!-- unreleased -->
+- **[General]** **What's New states the final code's own result (2026-12-01).** Standard answered 39 of 40 on d4636355 (asked twice), not the 40 of 40 of b2d121fc; the in-app and store text say 98% (39 of 40). Deep Think 40 of 40 and Standard with an earlier chat kept 40 of 40 are unchanged. `[evidence_level: measured (BenchmarkRuns/2026-12-01-1042, -1122, -1134); confidence: medium: one 20-question set, one run each]`
 - **[General]** **The 5.9 store text, and a script that writes it (2026-12-01).** Promotional text and the description's measured section rewritten for 5.9, every figure in `Docs/ai/CLAIMS.json` (0 uncovered; the gate failed on 52 that morning); seven languages drafted and read against the English; `scripts/asc_push_copy.rb` writes English and the languages to both platforms' records and reads them back (dry run by default, never submits). The in-app version history's heading says December 2026 instead of "unreleased", which 5.8 shipped with. `[evidence_level: code_verified (claims check), measured (the script's dry run); confidence: high]`
 
 <!-- Opened 2026-11-23 at the owner's word ("Proceed: implement until this is all said and done"), on the 5.9 proposal

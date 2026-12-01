@@ -265,7 +265,7 @@
     },
     {
       "id": "notes59-standard",
-      "claim": "Standard went from 95% right (38 of 40) to 100% (40 of 40)",
+      "claim": "Standard went from 95% right (38 of 40) to 98% (39 of 40)",
       "files": [
         "fastlane/metadata/en-US/release_notes.txt",
         "fastlane/metadata-ios/en-US/release_notes.txt"
@@ -278,12 +278,11 @@
         },
         {
           "path": "BenchmarkRuns/LEDGER.md",
-          "contains": "| Standard | after | 20, 20 |"
+          "contains": "| Final, Standard | 20, 19"
         }
       ],
-      "derivation": "38/40 = 95.0%",
-      "status": "verified",
-      "note": "5.8 under the corrected test (2026-11-23), 5.9 b2d121fc; asked again on the final code in BenchmarkRuns/2026-12-01-59-close."
+      "derivation": "38/40 = 95.0%; 39/40 = 97.5%",
+      "status": "verified"
     },
     {
       "id": "notes59-deep-think",
@@ -300,7 +299,7 @@
         },
         {
           "path": "BenchmarkRuns/LEDGER.md",
-          "contains": "| Deep Think | after | 20, 20 |"
+          "contains": "| Final, Deep Think | 20, 20 |"
         }
       ],
       "derivation": "35/40 = 87.5%",
@@ -358,7 +357,7 @@
         },
         {
           "path": "BenchmarkRuns/LEDGER.md",
-          "contains": "| Standard, memory kept | after | 20, 20 |"
+          "contains": "| Final, Standard, memory kept | 20, 20 |"
         }
       ],
       "derivation": "36/40 = 90.0%",
@@ -448,7 +447,7 @@
     },
     {
       "id": "answers59-description",
-      "claim": "100% of my 20 test questions right in Standard and in Deep Think in 5.9, each asked twice (40 of 40), up from 95% and 88% in 5.8",
+      "claim": "98% of my 20 test questions right in Standard in 5.9, each asked twice (39 of 40), and 100% in Deep Think (40), up from 95% and 88%",
       "files": [
         "fastlane/metadata/en-US/description.txt"
       ],
@@ -464,14 +463,14 @@
         },
         {
           "path": "BenchmarkRuns/LEDGER.md",
-          "contains": "| Standard | after | 20, 20 |"
+          "contains": "| Final, Standard | 20, 19"
         },
         {
           "path": "BenchmarkRuns/LEDGER.md",
-          "contains": "| Deep Think | after | 20, 20 |"
+          "contains": "| Final, Deep Think | 20, 20 |"
         }
       ],
-      "derivation": "40/40 = 100.0%",
+      "derivation": "39/40 = 97.5%",
       "status": "verified"
     },
     {

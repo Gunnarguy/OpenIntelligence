@@ -2250,6 +2250,19 @@ code (12.9 MB identical; 913 pages, 2 pages differ, no words lost), and Standard
 
 QASPER's other 59 questions on the final import code (Standard, one run): 3 papers 31 (5.8 28), 10 papers 24 (5.8 23), both 55 of 118 (51; +8 / -4).
 
+### 2026-12-01 Ask twice on 5.9's final code (`2026-12-01-1042-answer-modes-twice-standard-shipped-59fin`, `2026-12-01-1122-answer-modes-twice-standard-shipped-59fink`, `2026-12-01-1134-answer-modes-twice-deepThink-shipped-59fin`)
+
+d4636355 (app code 9dea14f0), iOS 27.0 Simulator, Apple's model, one 20-question set, each asked twice. `[evidence_level: measured, confidence: medium]`
+
+| Run | Right of 20, each ask |
+|---|---|
+| Final, Standard | 20, 19 (the miss: multi_hop_project_m2 says a deadline is not stated; a document states it) |
+| Final, Standard, memory kept | 20, 20 |
+| Final, Deep Think | 20, 20 |
+
+The Standard run ran beside two other Simulators (load 150 to 1,000). A second Standard run, announced before it, was cancelled before it started (owner's
+time); the store text states 39 of 40. Maximum: see the folder when it lands.
+
 ### 2026-12-01 What made the night slow, and the reranker's score cache proven (`/private/tmp/oi-rc`, `/private/tmp/oi-hl`; no run folder)
 
 `[evidence_level: measured]` 8 PAH table questions, Standard, one library: a question 33.4 s cold, 9.4 s with `OI_RERANK_CACHE` warm (re-ranking 23.0 to

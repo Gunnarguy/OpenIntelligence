@@ -14,7 +14,7 @@ Your device already had the intelligence. This gives it your knowledge, and rule
 
 MEASURED
 
-- 100% of my 20 test questions right in Standard and in Deep Think in 5.9, each asked twice (40 of 40), up from 95% and 88% in 5.8.
+- 98% of my 20 test questions right in Standard in 5.9, each asked twice (39 of 40), and 100% in Deep Think (40), up from 95% and 88%.
 - 89% of cited passages highlighted over most of their length in 5.8, across 44 PDFs on a Mac, up from 58%.
 - 86% of 515 import checks passed on my eight test papers in 5.9 (445), up from 85% in 5.8.
 
