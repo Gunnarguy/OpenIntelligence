@@ -14,6 +14,17 @@ Its rule 15 is the loading rule, restated under "Where things live" below.
 `Docs/AgentPlaybooks/00_SUPERSEDING_EVIDENCE_PROTOCOL.md` overrides both. Read it before any audit
 or documentation pass.
 
+## Verify
+
+```bash
+OPENINTELLIGENCE_SIMULATOR_DESTINATION='generic/platform=iOS Simulator' ~/.agents/bin/buildlock -- bash scripts/build_simulator_smoke.sh
+```
+
+Measured 2026-12-02: BUILD SUCCEEDED in 111 s from an empty DerivedData (Xcode 27.0). The script's default destination,
+a simulator named "iPhone 17 Pro", no longer exists on this Mac, hence the generic destination. The lighter checks in
+`## Commands` (secret scan, iCloud conflicts, codemap, purpose sync) take about 55 s; on 2026-12-02 they stopped at
+`codemap.py check` with 4 broken-evidence errors. Full tests: `## Test` in `Docs/ai/RUNBOOK.md`.
+
 The section below is what every piece of work here serves. It is generated from `Docs/ai/PURPOSE.md`
 (edit it there, then run `python3 scripts/sync_purpose.py --write`).
 
