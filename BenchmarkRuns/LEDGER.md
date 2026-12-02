@@ -2287,7 +2287,7 @@ yes/no question). Its two losses: a "Chr" answer that printed the cell as "0.  .
 not state" Biomass under M4 Glucose (3.2±0.2). Deep Think against 5.8 on the 40: +3 / -3, median 119 s a question, 0 errors; two of the
 three losses give part of the cell ("203" for "203 (6.7)", "32.8" for "993 (32.8)"), the third reads a neighbouring value (1.1 for 43.2).
 Neither line in the README (Standard 6 or more lost; Deep Think 133 or fewer) is crossed. Paused 16:55 at the owner's word, during slice 4;
-12 Deep Think slices (118 questions) are left, about 4 hours alone on the Mac.
+all 158 were run on 2026-12-02, below (139).
 
 **Deep Think, all 158, finished 2026-12-02 04:17 (`run3.sh`).** The macOS 27.2.1 restart on 2026-12-01 about 22:40 cleared
 `/private/tmp/oi-close` (build, fixtures and the 40 answers above), so all 16 slices ran again on d4636355 in two lanes from 23:34, the 7 PDFs copied
@@ -2352,7 +2352,7 @@ Written 2026-12-02 from the folders' own files. Nothing was re-run. `[evidence_l
 
 | Folder | What it holds | What it found |
 |---|---|---|
-| `2026-11-29-row-triage` | The 104 open v5.8 rows read one by one (`part1` to `part4.json`) and a refuting review of the proposed closes (`review.json`) | Verdicts: 20 close (16 kept after the review), 45 need his iPhone, 8 his Mac, 17 an agent can prove, 8 broken or needing a re-scope, 4 unbuilt, 2 wait on an event |
+| `2026-11-29-row-triage` | The 104 open v5.8 rows read one by one (`part1` to `part4.json`) and a refuting review of the proposed closes (`review.json`) | Verdicts: 20 proposed to close (`review.json` marks 3 of them as not standing; 16 were closed that day), 45 need his iPhone, 8 his Mac, 17 an agent can prove, 8 broken or needing a re-scope, 4 unbuilt, 2 wait on an event |
 | `2026-11-30-59-drafts` | Drafts of the 5.9 user changelog and What's New | Not a run |
 | `...-59nt`, `...-59ntk`, `...-59ntu` | Standard asked twice on the reworded named-value rule (not kept): plain, memory kept, 5.8's unlabelled tables | First asks 19, 20 and 19 of 20; both asks 39, 40 and 38 of 40, the "everyday sets" figure of the named-rule entry. The rewording failed the yes/no clause (57 of 88) and was not applied |
 | `2026-12-02-macos-27.2.1-delta` | Apple's on-device model probed on macOS 27.2.1 against the 27.0 baselines of 2026-10-09 and 11-04 | Unchanged: AFM 3, window 8,192, 24 languages, every token count and every greedy answer word for word. Changed: a prewarm sent at once before `respond` caches 0 tokens (78 after a 2 s wait); streaming arrives in larger chunks, so "ttft" on 27.2 is not comparable with 27.0; multi-turn reuse a few tokens higher |

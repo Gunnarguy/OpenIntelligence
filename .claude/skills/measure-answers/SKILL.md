@@ -21,6 +21,9 @@ those two questions as evidence. One pair of runs measured this, so the real spr
 counts a refusal that goes on to list other values as right and a value named after "not specified" as wrong, the
 exact-value fixtures label their values, and each ask starts with conversation memory empty. Under it, on 5.8's app
 code, each question asked twice in one library: Standard 20 and 18 of 20, Deep Think 18 and 17, Maximum 20 and 20.
+On 5.9's final code (d4636355, app code 9dea14f0, 2026-12-01), under the same rules: Standard 20 and 19, Standard
+with earlier turns kept 20 and 20, Deep Think 20 and 20, Maximum 20 and 18 (`BenchmarkRuns/2026-12-01-*-59fin*`).
+Compare a change made after 5.9 with these, and run the same build twice before calling a gap of one or two a change.
 Compare a new run with runs made under the same rules: an old folder is re-scored by `scripts/score_answer_eval.py`,
 but its memory and fixtures were the old ones.
 

@@ -503,8 +503,10 @@ rendering. The `Hang detected: 4.5s` lines in console captures are therefore **n
 ### Deep Think has never been benchmarked
 
 > **Out of date, 2026-11-11.** Deep Think was graded after this was written: `paired-retry` 2/8 and
-> `postfix-citations` 3/8 against Standard's 4/7 and 5/8 (QASPER, pool 10, `BenchmarkRuns/LEDGER.md`). What is still
-> true: Maximum's answers have never been graded, and every answer grade since 5.8 is Standard only.
+> `postfix-citations` 3/8 against Standard's 4/7 and 5/8 (QASPER, pool 10, `BenchmarkRuns/LEDGER.md`). Since then
+> every mode has been graded: on 5.9's final code the 20-question answer test, each question asked twice, scored
+> Standard 39 of 40, Deep Think 40 and Maximum 38 (5.8: 38, 35, 40), and the 158 table questions scored Standard 138
+> and Deep Think 139 (5.8: 135, 139); ledger entries of 2026-12-01 and 12-02.
 > `[evidence_level: measured, confidence: high, evidence_source: LEDGER.md rows paired-retry, postfix-citations]`
 
 Every run in `BenchmarkRuns/` is `modes: ["standard"]`. There is no baseline and no timing

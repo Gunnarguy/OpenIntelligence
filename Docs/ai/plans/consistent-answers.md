@@ -577,3 +577,30 @@ differences were three 30-second-timeout fallbacks in one run, so the timeout un
 Backlog). Item 7: by the written rule 0.5 stays (all three temperatures 20 and 20, no flips; same words 3, 2, 3).
 All runs of the queue are done; what remains is each row's check on the owner's iPhone, the retrieval benchmark and
 golden harnesses for rule 6, and the Future Backlog rows filed 2026-11-24.
+
+## 5.9 on its final code, and where the proposal ends (2026-12-02)
+
+Everything after b2d121fc that changed answers: the bounded table import (09d8b464, corrected e5c0a69a), a yes/no
+question skipping the named-value rule (830b7efe, because rule 6's QASPER run showed 5.9 hedging: 56 of 88 against
+5.8's 62), and the Mac library prompts (9dea14f0, no answer change). The final code (d4636355, app code 9dea14f0) is
+build 514, tagged `v5.9.0`, staged in App Store Connect and not submitted.
+
+| Run, each question asked twice | 5.8 (ff449e9d) | b2d121fc | Final |
+|---|---|---|---|
+| Standard | 20, 18 | 20, 20 | 20, 19 (the miss: a multi-hop deadline called "not stated") |
+| Standard, memory kept | 18, 18 | 20, 20 | 20, 20 |
+| Deep Think | 18, 17 | 20, 20 | 20, 20 |
+| Maximum | 20, 20 | 19, 20 | 20, 18 (one refusal the rule rejects, one wrong document) |
+
+Rule 6's other sets against 5.8: 158 table questions Standard 138 against 135 (slices 0 and 1 on e5c0a69a) and Deep
+Think 139 against 139 (final); QASPER yes/no 62 against 62 of 88 (the variant applied as 830b7efe) and its other
+questions 55 against 51 of 118 (e5c0a69a; none starts with a yes/no word); retrieval and parsing goldens
+identical on b2d121fc (not re-run on the final code, whose import of PDF tables changed since). The Deep Think table drop measured on
+b2d121fc (131) is not on the final code, and four asks of its 26 flipping questions on 09d8b464 gave 86 of 104 against
+5.8's 78, no regression. `[measured; one run per build; ledger entries of 2026-11-29 to 12-02]`
+
+What the proposal leaves open: each v5.9 row's check on the owner's iPhone; Deep Think's length by intent (left out on
+purpose, by his rule that its answers stay as long); the import summary's 30-second timeout under load (Future
+Backlog). The question this plan began with, the same answer to the same question, is not fully answered: on the final code
+Standard changed one question between its two asks and Maximum two, while Deep Think kept every fact on both asks
+and still changed its wording.
