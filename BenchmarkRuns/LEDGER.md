@@ -2345,3 +2345,14 @@ last row's label, an indented subheading joins the heading above, a header over 
 correction is `2026-11-30-table-box-2/table-box-2.diff`, applied 2026-11-30 as e5c0a69a (unit suite 1,962 run, 23 skipped, 0
 failures; smoke build succeeded). Measured the same way it passes its rule: 445 of 515, table
 checks 137, Table 7 8 of 8, 111 tests, and only 5 passages differ from before (Table 7's 3 and JAMA's 2); PAH Table 2 is Vision's again.
+
+### 2026-11-29 to 12-02 Six folders that had no entry (`2026-11-29-row-triage`, `2026-11-30-59-drafts`, `2026-12-01-0040-answer-modes-twice-standard-shipped-59nt`, `2026-12-01-0055-answer-modes-twice-standard-shipped-59ntk`, `2026-12-01-0106-answer-modes-twice-standard-shipped-59ntu`, `2026-12-02-macos-27.2.1-delta`)
+
+Written 2026-12-02 from the folders' own files. Nothing was re-run. `[evidence_level: measured (each folder's files), confidence: high]`
+
+| Folder | What it holds | What it found |
+|---|---|---|
+| `2026-11-29-row-triage` | The 104 open v5.8 rows read one by one (`part1` to `part4.json`) and a refuting review of the proposed closes (`review.json`) | Verdicts: 20 close (16 kept after the review), 45 need his iPhone, 8 his Mac, 17 an agent can prove, 8 broken or needing a re-scope, 4 unbuilt, 2 wait on an event |
+| `2026-11-30-59-drafts` | Drafts of the 5.9 user changelog and What's New | Not a run |
+| `...-59nt`, `...-59ntk`, `...-59ntu` | Standard asked twice on the reworded named-value rule (not kept): plain, memory kept, 5.8's unlabelled tables | First asks 19, 20 and 19 of 20; both asks 39, 40 and 38 of 40, the "everyday sets" figure of the named-rule entry. The rewording failed the yes/no clause (57 of 88) and was not applied |
+| `2026-12-02-macos-27.2.1-delta` | Apple's on-device model probed on macOS 27.2.1 against the 27.0 baselines of 2026-10-09 and 11-04 | Unchanged: AFM 3, window 8,192, 24 languages, every token count and every greedy answer word for word. Changed: a prewarm sent at once before `respond` caches 0 tokens (78 after a 2 s wait); streaming arrives in larger chunks, so "ttft" on 27.2 is not comparable with 27.0; multi-turn reuse a few tokens higher |
