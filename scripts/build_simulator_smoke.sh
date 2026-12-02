@@ -3,7 +3,9 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCHEME="OpenIntelligence"
-DESTINATION="${OPENINTELLIGENCE_SIMULATOR_DESTINATION:-platform=iOS Simulator,name=iPhone 17 Pro}"
+# Generic simulator destination: it needs no particular device, so it survives simulators being deleted (the named
+# "iPhone 17 Pro" default broke on this Mac by 2026-12-02). Set OPENINTELLIGENCE_SIMULATOR_DESTINATION to pin one.
+DESTINATION="${OPENINTELLIGENCE_SIMULATOR_DESTINATION:-generic/platform=iOS Simulator}"
 ARTIFACT_DIR="${OPENINTELLIGENCE_SIMULATOR_ARTIFACT_DIR:-$ROOT_DIR/.simulator-smoke.nosync}"
 DERIVED_DATA_PATH="${OPENINTELLIGENCE_SIMULATOR_DERIVED_DATA:-$ARTIFACT_DIR/DerivedData}"
 BUILD_LOG="$ARTIFACT_DIR/xcodebuild.log"

@@ -66,9 +66,10 @@ It reports the release as three facts, not one: `version` (what new work targets
 bash scripts/build_simulator_smoke.sh
 ```
 
-*Recorded.* The reliable path, and what the RepoOS routes require before ending a code-modifying
-turn. It runs the iCloud conflict check first, builds the `OpenIntelligence` scheme against
-`platform=iOS Simulator,name=iPhone 17 Pro`, writes DerivedData to `.simulator-smoke.nosync/`, then
+*Recorded; re-verified 2026-12-02: BUILD SUCCEEDED, no warnings, 174 s.* The reliable path, and what the RepoOS
+routes require before ending a code-modifying turn. It runs the iCloud conflict check first, builds the
+`OpenIntelligence` scheme against `generic/platform=iOS Simulator` (since 2026-12-02; the named `iPhone 17 Pro`
+default failed once that simulator was deleted), writes DerivedData to `.simulator-smoke.nosync/`, then
 copies the `.app` to `/tmp`, strips extended attributes with `xattr -cr`, ad-hoc signs it there, and
 copies it back. Override the destination with `OPENINTELLIGENCE_SIMULATOR_DESTINATION`.
 
