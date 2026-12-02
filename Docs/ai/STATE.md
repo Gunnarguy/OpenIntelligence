@@ -131,12 +131,11 @@ correction (409, already IN_REVIEW); the three sentences concerned are in the 5.
 both, read back equal (8 of 8); `asc_submit_gate.py 5.9` 0 FAIL, 1 WARN (tag v5.9.0 does not exist: make it and the GitHub release when he submits),
 153 PASS. Text figures are the final code's (d4636355, app code 9dea14f0): Standard 39, with memory 40, Deep Think 40, Maximum 38 of 40 (5.8: 38, 36, 35, 40).
 1. His: Submit in App Store Connect (both platforms). Optional before it: his phone pass (https://claude.ai/artifact/G5EBhnCH3MfXeGmAdp9XDW).
-2. PAUSED 16:55 at his word ("pause it, I'll say when I'm going to bed"), holds nothing up: `BenchmarkRuns/2026-12-01-59-close/run2.sh`.
-   Done: Standard all 158 on the final code 138 (5.8 135, b2d121fc 135; +5 / -2 against 5.8, p 0.45); Deep Think slices 0 to 3, 31 of 40 (5.8 31,
-   b2d121fc 28, 09d8b464 31). Left: Deep Think slices 4 to 15 (118 questions, about 4 hours). **When he says he is going to bed:** start `run2.sh` with the
-   Bash tool's background option (no rebuild; finished parts are skipped), arm a 2-hourly check, and when it prints RUN DONE score with the script in the
-   ledger entry "Table questions on 5.9's final code", update that entry and this line, commit `[ci skip]`, push, tell him in two lines (say plainly if
-   Deep Think is 133 or lower), then delete the OI close Simulators and `/private/tmp/oi-close`. No line in the README is crossed so far.
+2. DONE 2026-12-02 04:17 (owner, 23:3x: "Going to bed, run your tests, finish this entire thing off."): Deep Think on all 158 table questions on the
+   final code (d4636355) **139, equal to 5.8's 139** (+3 / -3; b2d121fc 131), above the README's line of 133. By hand about 137: the three losses are
+   "No. (%)" cells answered as the percentage alone, two of the three wins are lenient scoring. Standard all 158: 138 (5.8 135). Ledger entry "Table
+   questions on 5.9's final code". The macOS 27.2.1 restart had cleared `/private/tmp`, so it ran all 16 slices again (`run3.sh`). Left for him: delete
+   the Simulators "OI close A" and "OI close B" and `/private/tmp/oi-close` (not done unattended).
 3. The repository is OUT of iCloud sync again (2026-12-01 12:02, 144,448 files, 0 evicted). What took the mark off is not known; OpenClinic, OpenManual,
    ASCDash and OpenCore still have none. Check `xattr -l . | grep ignore` first when reads stall.
 4. Phone, seen 2026-12-01 by mirroring (5.9 1954.10534): a Deep Think answer left in the background was ended by iOS after about 35 s (the system card read

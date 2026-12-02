@@ -2271,7 +2271,7 @@ time); the store text states 39 of 40.
 retrieved list identical in all 12 comparisons of no cache, cold and warm. The commit hook's claim check 86 s to 1.4 s, same report on 336
 planted defects (4797140b). 508 of 1,604 tracked files were evicted by iCloud (the exclusion mark was gone); 24 after a read-back.
 
-### 2026-12-01 Table questions on 5.9's final code: Standard all 158, Deep Think 40 of 158, paused (`2026-12-01-59-close`)
+### 2026-12-01 to 12-02 Table questions on 5.9's final code: Standard all 158, Deep Think all 158 (`2026-12-01-59-close`)
 
 d4636355 (app code 9dea14f0), iOS 27.0 Simulator, Apple's model, one build, one lane, reranker score cache on; rule in the folder's README,
 written before any run. Results in `/private/tmp/oi-close/out` (copied into the folder on completion). `[evidence_level: measured]`
@@ -2288,6 +2288,21 @@ not state" Biomass under M4 Glucose (3.2±0.2). Deep Think against 5.8 on the 40
 three losses give part of the cell ("203" for "203 (6.7)", "32.8" for "993 (32.8)"), the third reads a neighbouring value (1.1 for 43.2).
 Neither line in the README (Standard 6 or more lost; Deep Think 133 or fewer) is crossed. Paused 16:55 at the owner's word, during slice 4;
 12 Deep Think slices (118 questions) are left, about 4 hours alone on the Mac.
+
+**Deep Think, all 158, finished 2026-12-02 04:17 (`run3.sh`).** The macOS 27.2.1 restart on 2026-12-01 about 22:40 cleared
+`/private/tmp/oi-close` (build, fixtures and the 40 answers above), so all 16 slices ran again on d4636355 in two lanes from 23:34, the 7 PDFs copied
+again from the owner's library (identical SHA-256 in the library, the app's container and iCloud). Results in the folder (`out/`, `run-fin.json`,
+`score-deep.txt`). `[evidence_level: measured, confidence: medium: one run]`
+
+| Deep Think, 158 table questions | 5.8 (ff449e9d) | 5.9 (b2d121fc) | 5.9 final (d4636355) |
+|---|---|---|---|
+| Right, by the scorer | 139 | 131 | **139** (against 5.8 +3 / -3, p 1.00; against b2d121fc +11 / -3, p 0.06) |
+| Median seconds a question | 177 | 189 | 178 |
+
+Above the README's line (133 or fewer). Read by hand, the six that differ from 5.8: the three losses are "No. (%)" cells answered as the percentage
+alone (Depression 32.8%, Cancer 3.6%, Incident MCI 3.4%; two of them give the count in the next sentence, Cancer never does), the pattern of 2026-11-27.
+Of the three wins one is real (Table 7's Sample A under NaP, 0.13: the bounded import fix) and two are lenient scoring (answers 158 for 151 and 1.05 for
+4185, wrong as 5.8's were). By hand the final code is about 137 against 139. The drop measured on 2026-11-27 (131) is not there on the final code.
 
 ### 2026-11-29 The table import fix bounded to Vision's box, kept (`2026-11-29-table-box`)
 
