@@ -2271,6 +2271,24 @@ time); the store text states 39 of 40.
 retrieved list identical in all 12 comparisons of no cache, cold and warm. The commit hook's claim check 86 s to 1.4 s, same report on 336
 planted defects (4797140b). 508 of 1,604 tracked files were evicted by iCloud (the exclusion mark was gone); 24 after a read-back.
 
+### 2026-12-01 Table questions on 5.9's final code: Standard all 158, Deep Think 40 of 158, paused (`2026-12-01-59-close`)
+
+d4636355 (app code 9dea14f0), iOS 27.0 Simulator, Apple's model, one build, one lane, reranker score cache on; rule in the folder's README,
+written before any run. Results in `/private/tmp/oi-close/out` (copied into the folder on completion). `[evidence_level: measured]`
+
+| | 5.9 final | 5.8 (ff449e9d) | 5.9 (b2d121fc) | 5.9 (09d8b464) |
+|---|---|---|---|---|
+| Standard, 158 table questions | 138 | 135 | 135 | |
+| Standard, slices 2 and 3 (78) | 67 | 66 | 66 | |
+| Deep Think, slices 0 to 3 (40 of 158) | 31 | 31 | 28 | 31 |
+
+Standard against 5.8: +5 / -2, p 0.45 (slices 0 and 1 ran on e5c0a69a; the only answer change since is the yes/no rule, and they hold no
+yes/no question). Its two losses: a "Chr" answer that printed the cell as "0.  .08, 0.13" repeated once per citation, and "the excerpts do
+not state" Biomass under M4 Glucose (3.2±0.2). Deep Think against 5.8 on the 40: +3 / -3, median 119 s a question, 0 errors; two of the
+three losses give part of the cell ("203" for "203 (6.7)", "32.8" for "993 (32.8)"), the third reads a neighbouring value (1.1 for 43.2).
+Neither line in the README (Standard 6 or more lost; Deep Think 133 or fewer) is crossed. Paused 16:55 at the owner's word, during slice 4;
+12 Deep Think slices (118 questions) are left, about 4 hours alone on the Mac.
+
 ### 2026-11-29 The table import fix bounded to Vision's box, kept (`2026-11-29-table-box`)
 
 iOS 27.0 Simulator, 8 PDFs, 515 page-image checks, one import per build: before 8a304aa1, after 09d8b464. Rule written 12:09
