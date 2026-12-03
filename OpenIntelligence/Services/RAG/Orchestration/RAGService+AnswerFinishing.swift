@@ -445,6 +445,7 @@ extension RAGService {
             isSourceLocked: Bool = false
         ) async -> SourceOnlyAnswerOutcome? {
             let trimmedAnswer = candidateAnswer.trimmingCharacters(in: .whitespacesAndNewlines)
+            lastSourceOnlyUnsupportedClaims = nil
 
             // Every exit from this gate now says why. Three device runs were spent trying to
             // reach this stage and all three missed it silently, because a `return nil` looks
@@ -558,6 +559,22 @@ extension RAGService {
             case .replace:
                 return applied(outcome)
             case .keep:
+                // The check supported none of the answer's claims and may not replace it (5.9). Until now this outcome
+                // was dropped and the gates, which never read it, labelled the answer verified: on 2026-12-03 a Deep
+                // Think answer naming the wrong page read "All claims are fully verified" over 0 of 2 claims supported.
+                // The answer is kept as written, since the checker is a small model that misjudges some right answers
+                // (Future Backlog 42749a74d54f81d58078e8a700d28819), and it is labelled not supported with the claims.
+                if Self.sourceOnlyFindsNothingSupported(
+                    shouldAbstain: outcome.shouldAbstain, supportedClaimCount: outcome.supportedClaims.count,
+                    unsupportedClaimCount: outcome.unsupportedClaims.count, coverage: outcome.candidateCoverage)
+                {
+                    lastSourceOnlyUnsupportedClaims = outcome.unsupportedClaims.map(\.claimText)
+                    Log.info(
+                        "[SourceOnly] Kept the answer as written and labelled it not supported: "
+                            + "0 of \(outcome.unsupportedClaims.count) claim(s) supported",
+                        category: .llm
+                    )
+                }
                 return nil
             case .keepForCoverage:
                 Log.warning(
@@ -569,6 +586,15 @@ extension RAGService {
                 )
                 return nil
             }
+        }
+
+        /// Whether a kept answer is to be labelled not supported (5.9): the check supported none of its claims, found
+        /// at least one unsupported, and saw enough of the answer to judge it.
+        nonisolated static func sourceOnlyFindsNothingSupported(
+            shouldAbstain: Bool, supportedClaimCount: Int, unsupportedClaimCount: Int, coverage: Double
+        ) -> Bool {
+            supportedClaimCount == 0 && unsupportedClaimCount > 0 && coverage >= sourceOnlyMinCandidateCoverage
+                && shouldAbstain
         }
 
         enum SourceOnlyVerdict: Equatable {
@@ -629,7 +655,7 @@ extension RAGService {
         /// How much of the candidate answer the source-only stage must have been shown
         /// before it is allowed to replace that answer. See the guard in
         /// `sourceOnlyVerdict` for why this is strict.
-        private static let sourceOnlyMinCandidateCoverage = 0.85
+        nonisolated private static let sourceOnlyMinCandidateCoverage = 0.85
     #endif
 
     /// Repair malformed URLs in LLM output so links are tappable and correct.

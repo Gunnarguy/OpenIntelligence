@@ -5,22 +5,23 @@
 //  Part of DocumentProcessor, moved from DocumentProcessor+StructuredParsing.swift on 2026-11-07 (5.8 split); only access keywords changed.
 //
 
-import Foundation
-import os
+import Compression
+import CoreImage
 import CryptoKit
+import Foundation
+import Metal
 import NaturalLanguage
 import PDFKit
+import Tokenizers
 import UniformTypeIdentifiers
 import Vision
-import CoreImage
-import Metal
-import Tokenizers
-import Compression
+import os
+
 #if canImport(UIKit)
-import UIKit
+    import UIKit
 #endif
 #if canImport(AppKit)
-import AppKit
+    import AppKit
 #endif
 
 extension DocumentProcessor {
@@ -46,9 +47,10 @@ extension DocumentProcessor {
         // Group paragraphs for semantic chunking, but tables and lists become atomic chunks
         var paragraphBuffer: [(text: String, page: Int)] = []
 
-        // Track section context for table association
-        var currentSectionTitle: String? = nil
-        var currentSectionPath: [String] = []
+        // The section the following passages belong to, and where it ends (`SectionScope`, 5.9).
+        var scope = SectionScope()
+        let pageLanguages = SectionScope.pageLanguages(of: elements.map { ($0.pageNumber, $0.elementType, $0.text) })
+        var sectionEnds: [SectionScope.EndReason: Int] = [:]
 
         // Running headers and footers never become a passage, a title or a section (5.8).
         // Lines the margin rule already left out count as printed on their page (`marginalLines`), once per page.
@@ -57,7 +59,9 @@ extension DocumentProcessor {
             marginalByPage[element.pageNumber] = element.marginalLines
         }
         let runningKeys = Self.runningLineKeys(
-            in: elements.filter { $0.elementType == "paragraph" || $0.elementType == "title" }.map { ($0.pageNumber, $0.text) }
+            in: elements.filter { $0.elementType == "paragraph" || $0.elementType == "title" }.map {
+                ($0.pageNumber, $0.text)
+            }
                 + marginalByPage.flatMap { page, lines in lines.map { (page, $0) } })
         var runningElementsDropped = 0
 
@@ -68,25 +72,47 @@ extension DocumentProcessor {
                 runningElementsDropped += 1
                 continue
             }
-            // Track section titles for context association
-            trackSectionTitle(element: element, currentSectionTitle: &currentSectionTitle, currentSectionPath: &currentSectionPath)
+            // A section ends on this page, or at a heading that cannot be read: the passages buffered so far are cut
+            // there, so the chunker's own heading detection cannot carry the old title past it either.
+            let pageLanguage = pageLanguages[element.pageNumber]
+            let endedByPage = scope.enterPage(element.pageNumber, language: pageLanguage)
+            let endedByHeading = trackSectionTitle(element: element, scope: &scope, pageLanguage: pageLanguage)
+            for reason in [endedByPage, endedByHeading].compactMap({ $0 }) {
+                sectionEnds[reason, default: 0] += 1
+                flushStructureParagraphs(
+                    paragraphBuffer: &paragraphBuffer, chunks: &chunks, chunkIndex: &chunkIndex, documentId: documentId,
+                    config: config, documentCategory: documentCategory)
+            }
+            let currentSectionTitle = scope.title
+            let currentSectionPath = scope.path
 
             if element.isAtomicChunk {
                 // Flush any pending paragraphs first
-                flushStructureParagraphs(paragraphBuffer: &paragraphBuffer, chunks: &chunks, chunkIndex: &chunkIndex, documentId: documentId, config: config, documentCategory: documentCategory)
+                flushStructureParagraphs(
+                    paragraphBuffer: &paragraphBuffer, chunks: &chunks, chunkIndex: &chunkIndex, documentId: documentId,
+                    config: config, documentCategory: documentCategory)
 
                 if element.elementType == "table", let tableData = element.tableData {
-                    appendTableChunks(currentSectionTitle: currentSectionTitle, tableData: tableData, element: element, filename: filename, currentSectionPath: currentSectionPath, chunkIndex: &chunkIndex, documentCategory: documentCategory, chunks: &chunks)
+                    appendTableChunks(
+                        currentSectionTitle: currentSectionTitle, tableData: tableData, element: element,
+                        filename: filename, currentSectionPath: currentSectionPath, chunkIndex: &chunkIndex,
+                        documentCategory: documentCategory, chunks: &chunks)
                     continue
                 }
 
                 if element.elementType == "list" {
-                    appendListChunks(element: element, currentSectionTitle: currentSectionTitle, currentSectionPath: currentSectionPath, chunks: &chunks, chunkIndex: &chunkIndex, documentCategory: documentCategory)
+                    appendListChunks(
+                        element: element, currentSectionTitle: currentSectionTitle,
+                        currentSectionPath: currentSectionPath, chunks: &chunks, chunkIndex: &chunkIndex,
+                        documentCategory: documentCategory)
                     continue
                 }
 
                 if element.elementType == "figure", let imageAnalysis = element.imageAnalysis {
-                    appendFigureChunks(imageAnalysis: imageAnalysis, element: element, filename: filename, currentSectionPath: currentSectionPath, chunkIndex: &chunkIndex, currentSectionTitle: currentSectionTitle, documentCategory: documentCategory, chunks: &chunks)
+                    appendFigureChunks(
+                        imageAnalysis: imageAnalysis, element: element, filename: filename,
+                        currentSectionPath: currentSectionPath, chunkIndex: &chunkIndex,
+                        currentSectionTitle: currentSectionTitle, documentCategory: documentCategory, chunks: &chunks)
 
                     continue
                 }
@@ -115,10 +141,21 @@ extension DocumentProcessor {
         }
 
         // Flush any remaining paragraphs
-        flushStructureParagraphs(paragraphBuffer: &paragraphBuffer, chunks: &chunks, chunkIndex: &chunkIndex, documentId: documentId, config: config, documentCategory: documentCategory)
+        flushStructureParagraphs(
+            paragraphBuffer: &paragraphBuffer, chunks: &chunks, chunkIndex: &chunkIndex, documentId: documentId,
+            config: config, documentCategory: documentCategory)
+
+        if !sectionEnds.isEmpty {
+            let summary = sectionEnds.sorted { $0.value > $1.value }.map { "\($0.value) at \($0.key.rawValue)" }.joined(
+                separator: ", ")
+            Log.info(
+                "[DocumentProcessor] Sections ended before the next readable heading: \(summary)", category: .ingestion)
+        }
 
         if runningElementsDropped > 0 {
-            Log.info("[DocumentProcessor] Left out \(runningElementsDropped) running header or footer element(s)", category: .ingestion)
+            Log.info(
+                "[DocumentProcessor] Left out \(runningElementsDropped) running header or footer element(s)",
+                category: .ingestion)
         }
 
         // Log structure breakdown
@@ -138,29 +175,34 @@ extension DocumentProcessor {
         // Store entities for vocabulary learning
         self.lastDetectedEntities = allDetectedEntities
         if !allDetectedEntities.isEmpty {
-            Log.info("[DocumentProcessor] Collected \(allDetectedEntities.count) Vision-detected entities for vocabulary learning", category: .ingestion)
+            Log.info(
+                "[DocumentProcessor] Collected \(allDetectedEntities.count) Vision-detected entities for vocabulary learning",
+                category: .ingestion)
         }
     }
 
-    /// Step B6: a title element updates the current section title and path the following chunks carry.
-    /// Moved unchanged from `createStructureAwareChunks` on 2026-11-06 (`BenchmarkRuns/2026-11-06-decomposition`).
-    private func trackSectionTitle(element: DocumentProcessor.StructuredElementWrapper, currentSectionTitle: inout String?, currentSectionPath: inout [String]) {
-        if element.elementType == "title" {
-            let titleText = sanitizeStructuredLabel(element.text)
-            if let titleText {
-                currentSectionTitle = titleText
-                // Structured parsing currently gives us flat page titles, not true heading levels.
-                // Reusing the last few page titles as a fake hierarchy pollutes retrieval metadata.
-                currentSectionPath = [titleText]
-            } else {
-                Log.debug("[DocumentProcessor] Dropping garbled section title from path context", category: .ingestion)
-            }
+    /// Step B6: a title element opens the section the following chunks carry. A title whose text cannot be used ends
+    /// the open section instead of leaving it in place (5.9): returns that reason, or nil.
+    private func trackSectionTitle(
+        element: DocumentProcessor.StructuredElementWrapper, scope: inout SectionScope, pageLanguage: NLLanguage?
+    ) -> SectionScope.EndReason? {
+        guard element.elementType == "title" else { return nil }
+        if let titleText = sanitizeStructuredLabel(element.text) {
+            scope.open(title: titleText, language: pageLanguage)
+            return nil
         }
+        Log.debug(
+            "[DocumentProcessor] Dropping garbled section title; the section before it ends here", category: .ingestion)
+        return scope.closeForUnreadableHeading()
     }
 
     /// Steps B7 to B9: turns a table element into its structural chunk (split above 380 words), its semantic summary and any compatibility rows, its continue kept in the host.
     /// Moved unchanged from `createStructureAwareChunks` on 2026-11-06 (`BenchmarkRuns/2026-11-06-decomposition`).
-    private func appendTableChunks(currentSectionTitle: String?, tableData: TableData, element: DocumentProcessor.StructuredElementWrapper, filename: String, currentSectionPath: [String], chunkIndex: inout Int, documentCategory: DocumentSemanticCategory, chunks: inout [DocumentProcessor.ProcessedChunk]) {
+    private func appendTableChunks(
+        currentSectionTitle: String?, tableData: TableData, element: DocumentProcessor.StructuredElementWrapper,
+        filename: String, currentSectionPath: [String], chunkIndex: inout Int,
+        documentCategory: DocumentSemanticCategory, chunks: inout [DocumentProcessor.ProcessedChunk]
+    ) {
         let tableTitle = resolveTableTitle(tableData: tableData, sectionTitle: currentSectionTitle)
         let structuredTable = structuredTablePayload(
             from: tableData,
@@ -196,7 +238,7 @@ extension DocumentProcessor {
                 semanticDensity: 0.90,
                 hasNumericData: true,
                 hasListStructure: false,
-                entities: element.detectedEntities.map(\ .value),
+                entities: element.detectedEntities.map(\.value),
                 tableTitle: tableTitle,
                 siblingGroupId: siblingGroupId
             )
@@ -226,7 +268,7 @@ extension DocumentProcessor {
                 hasNumericData: true,
                 hasListStructure: false,
                 sectionPath: currentSectionPath,
-                entities: element.detectedEntities.map(\ .value),
+                entities: element.detectedEntities.map(\.value),
                 tableTitle: tableTitle,
                 siblingGroupId: siblingGroupId,
                 structuredTable: structuredTable
@@ -254,7 +296,7 @@ extension DocumentProcessor {
             hasNumericData: semanticText.rangeOfCharacter(from: .decimalDigits) != nil,
             hasListStructure: false,
             sectionPath: currentSectionPath,
-            entities: element.detectedEntities.map(\ .value),
+            entities: element.detectedEntities.map(\.value),
             tableTitle: tableTitle,
             siblingGroupId: siblingGroupId
         )
@@ -285,19 +327,25 @@ extension DocumentProcessor {
                     hasNumericData: rowText.rangeOfCharacter(from: .decimalDigits) != nil,
                     hasListStructure: false,
                     sectionPath: currentSectionPath,
-                    entities: element.detectedEntities.map(\ .value),
+                    entities: element.detectedEntities.map(\.value),
                     tableTitle: tableTitle,
                     siblingGroupId: siblingGroupId
                 )
             }
         }
 
-        Log.debug("[DocumentProcessor] Created companion table chunks for page \(element.pageNumber), section: \(currentSectionTitle ?? "none")", category: .ingestion)
+        Log.debug(
+            "[DocumentProcessor] Created companion table chunks for page \(element.pageNumber), section: \(currentSectionTitle ?? "none")",
+            category: .ingestion)
     }
 
     /// Step B11: turns a list element into one chunk per normalised item, its continue kept in the host.
     /// Moved unchanged from `createStructureAwareChunks` on 2026-11-06 (`BenchmarkRuns/2026-11-06-decomposition`).
-    private func appendListChunks(element: DocumentProcessor.StructuredElementWrapper, currentSectionTitle: String?, currentSectionPath: [String], chunks: inout [DocumentProcessor.ProcessedChunk], chunkIndex: inout Int, documentCategory: DocumentSemanticCategory) {
+    private func appendListChunks(
+        element: DocumentProcessor.StructuredElementWrapper, currentSectionTitle: String?, currentSectionPath: [String],
+        chunks: inout [DocumentProcessor.ProcessedChunk], chunkIndex: inout Int,
+        documentCategory: DocumentSemanticCategory
+    ) {
         let siblingGroupId = siblingGroupIdentifier(
             prefix: "list",
             pageNumber: element.pageNumber,
@@ -305,8 +353,10 @@ extension DocumentProcessor {
         )
         let listItems = normalizedListItems(from: element)
         for item in listItems {
-            let listText = buildListItemText(item: item, sectionPath: currentSectionPath, sectionTitle: currentSectionTitle)
-            let itemChunkType: ChunkSemanticType = isWarningLikeListItem(item, sectionTitle: currentSectionTitle) ? .warning : .listItem
+            let listText = buildListItemText(
+                item: item, sectionPath: currentSectionPath, sectionTitle: currentSectionTitle)
+            let itemChunkType: ChunkSemanticType =
+                isWarningLikeListItem(item, sectionTitle: currentSectionTitle) ? .warning : .listItem
             appendStructureChunk(
                 chunks: &chunks,
                 chunkIndex: &chunkIndex,
@@ -321,16 +371,22 @@ extension DocumentProcessor {
                 hasNumericData: listText.rangeOfCharacter(from: .decimalDigits) != nil,
                 hasListStructure: true,
                 sectionPath: currentSectionPath,
-                entities: element.detectedEntities.map(\ .value),
+                entities: element.detectedEntities.map(\.value),
                 siblingGroupId: siblingGroupId
             )
         }
-        Log.debug("[DocumentProcessor] Created \(listItems.count) list item chunks from page \(element.pageNumber)", category: .ingestion)
+        Log.debug(
+            "[DocumentProcessor] Created \(listItems.count) list item chunks from page \(element.pageNumber)",
+            category: .ingestion)
     }
 
     /// Step B12: turns a figure element with an image analysis into its chunk (split when oversized), its continue kept in the host.
     /// Moved unchanged from `createStructureAwareChunks` on 2026-11-06 (`BenchmarkRuns/2026-11-06-decomposition`).
-    private func appendFigureChunks(imageAnalysis: AnalyzedImage, element: DocumentProcessor.StructuredElementWrapper, filename: String, currentSectionPath: [String], chunkIndex: inout Int, currentSectionTitle: String?, documentCategory: DocumentSemanticCategory, chunks: inout [DocumentProcessor.ProcessedChunk]) {
+    private func appendFigureChunks(
+        imageAnalysis: AnalyzedImage, element: DocumentProcessor.StructuredElementWrapper, filename: String,
+        currentSectionPath: [String], chunkIndex: inout Int, currentSectionTitle: String?,
+        documentCategory: DocumentSemanticCategory, chunks: inout [DocumentProcessor.ProcessedChunk]
+    ) {
         let figureTitle = resolveFigureTitle(from: imageAnalysis)
         let siblingGroupId = siblingGroupIdentifier(
             prefix: "figure",
@@ -377,11 +433,12 @@ extension DocumentProcessor {
             chunks.append(contentsOf: splitChunks)
             chunkIndex += splitChunks.count
         } else {
-            chunks.append(ProcessedChunk(
-                text: figureText,
-                parentText: currentSectionTitle,
-                metadata: visualMetadata
-            ))
+            chunks.append(
+                ProcessedChunk(
+                    text: figureText,
+                    parentText: currentSectionTitle,
+                    metadata: visualMetadata
+                ))
             chunkIndex += 1
         }
     }
@@ -393,7 +450,9 @@ extension DocumentProcessor {
         let listChunks = chunks.filter { $0.metadata.structureType == "list" }.count
         let paragraphChunks = chunks.filter { $0.metadata.structureType == "paragraph" }.count
 
-        Log.info("[DocumentProcessor] Structure-aware chunking: \(tableChunks) tables, \(listChunks) lists, \(paragraphChunks) paragraphs", category: .ingestion)
+        Log.info(
+            "[DocumentProcessor] Structure-aware chunking: \(tableChunks) tables, \(listChunks) lists, \(paragraphChunks) paragraphs",
+            category: .ingestion)
     }
 
     /// The nested `appendChunk` of `createStructureAwareChunks`, lifted 2026-11-06 (step C1); its body is unchanged.
@@ -437,12 +496,13 @@ extension DocumentProcessor {
             tableTitle: tableTitle,
             siblingGroupId: siblingGroupId
         )
-        chunks.append(ProcessedChunk(
-            text: text,
-            parentText: parentText,
-            metadata: metadata,
-            structuredTable: structuredTable
-        ))
+        chunks.append(
+            ProcessedChunk(
+                text: text,
+                parentText: parentText,
+                metadata: metadata,
+                structuredTable: structuredTable
+            ))
         chunkIndex += 1
     }
 
@@ -468,7 +528,9 @@ extension DocumentProcessor {
         var localPageRanges: [Int: Range<String.Index>] = [:]
         var currentOffset = combinedText.startIndex
         for (i, entry) in paragraphBuffer.enumerated() {
-            let textEnd = combinedText.index(currentOffset, offsetBy: entry.text.count, limitedBy: combinedText.endIndex) ?? combinedText.endIndex
+            let textEnd =
+                combinedText.index(currentOffset, offsetBy: entry.text.count, limitedBy: combinedText.endIndex)
+                ?? combinedText.endIndex
             let entryRange = currentOffset..<textEnd
 
             if let existing = localPageRanges[entry.page] {
@@ -480,7 +542,8 @@ extension DocumentProcessor {
 
             // Skip past the "\n\n" separator between paragraphs
             if i < paragraphBuffer.count - 1 {
-                currentOffset = combinedText.index(textEnd, offsetBy: 2, limitedBy: combinedText.endIndex) ?? combinedText.endIndex
+                currentOffset =
+                    combinedText.index(textEnd, offsetBy: 2, limitedBy: combinedText.endIndex) ?? combinedText.endIndex
             } else {
                 currentOffset = textEnd
             }
@@ -520,11 +583,12 @@ extension DocumentProcessor {
                 hasCrossReferences: subChunk.metadata.hasCrossReferences,
                 resolvedReferences: subChunk.metadata.resolvedReferences
             )
-            chunks.append(ProcessedChunk(
-                text: subChunk.content,
-                parentText: subChunk.parentContent,
-                metadata: metadata
-            ))
+            chunks.append(
+                ProcessedChunk(
+                    text: subChunk.content,
+                    parentText: subChunk.parentContent,
+                    metadata: metadata
+                ))
             chunkIndex += 1
         }
 
@@ -550,13 +614,16 @@ extension DocumentProcessor {
         let contentText = text.hasPrefix(contextPrefix) ? String(text.dropFirst(contextPrefix.count)) : text
 
         // Split by rows for tables (line-based), or by items for lists
-        let allLines = contentText.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        let allLines = contentText.components(separatedBy: "\n").filter {
+            !$0.trimmingCharacters(in: .whitespaces).isEmpty
+        }
         // A table written by `buildStructuralTableText` opens with its Section Path, TABLE and HEADERS lines and ends with
         // its SOURCE line. Every part repeats them (5.8): the first-line header below took only "Section Path:" or
         // "TABLE:", part 1 then lost it, later parts had no TABLE or HEADERS, and SOURCE was in the last part only.
         let structuralHeader: [String] =
             element.elementType == "table"
-            ? Array(allLines.prefix { $0.hasPrefix("Section Path:") || $0.hasPrefix("TABLE:") || $0.hasPrefix("HEADERS:") })
+            ? Array(
+                allLines.prefix { $0.hasPrefix("Section Path:") || $0.hasPrefix("TABLE:") || $0.hasPrefix("HEADERS:") })
             : []
         let sourceLine: String? = structuralHeader.isEmpty ? nil : allLines.last(where: { $0.hasPrefix("SOURCE:") })
         let lines: [String] =
@@ -571,9 +638,9 @@ extension DocumentProcessor {
             // Check if first line looks like a header (not a separator like "|---|---|")
             if let first = lines.first {
                 let stripped = first.replacingOccurrences(of: "|", with: "")
-                                   .replacingOccurrences(of: "-", with: "")
-                                   .replacingOccurrences(of: ":", with: "")
-                                   .trimmingCharacters(in: .whitespaces)
+                    .replacingOccurrences(of: "-", with: "")
+                    .replacingOccurrences(of: ":", with: "")
+                    .trimmingCharacters(in: .whitespaces)
                 // If there's actual text content (not just formatting), it's likely a header
                 if !stripped.isEmpty {
                     return first
@@ -588,9 +655,9 @@ extension DocumentProcessor {
             if lines.count > 1 {
                 let second = lines[1]
                 let stripped = second.replacingOccurrences(of: "|", with: "")
-                                    .replacingOccurrences(of: "-", with: "")
-                                    .replacingOccurrences(of: ":", with: "")
-                                    .replacingOccurrences(of: " ", with: "")
+                    .replacingOccurrences(of: "-", with: "")
+                    .replacingOccurrences(of: ":", with: "")
+                    .replacingOccurrences(of: " ", with: "")
                 // If it's just dashes and pipes, it's a separator
                 if stripped.isEmpty {
                     return second
@@ -600,9 +667,9 @@ extension DocumentProcessor {
         }()
 
         // Calculate header overhead for word budget
-        let headerWords = (tableHeaderLine?.split(separator: " ").count ?? 0) +
-                          (tableSeparatorLine?.split(separator: " ").count ?? 0) +
-                          (structuralHeader + [sourceLine].compactMap { $0 }).reduce(0) { $0 + $1.split(separator: " ").count }
+        let headerWords =
+            (tableHeaderLine?.split(separator: " ").count ?? 0) + (tableSeparatorLine?.split(separator: " ").count ?? 0)
+            + (structuralHeader + [sourceLine].compactMap { $0 }).reduce(0) { $0 + $1.split(separator: " ").count }
         let effectiveMaxWords = maxWords - headerWords
 
         var currentChunkLines: [String] = []
@@ -670,12 +737,13 @@ extension DocumentProcessor {
                     hasCrossReferences: baseMetadata.hasCrossReferences,
                     resolvedReferences: baseMetadata.resolvedReferences
                 )
-                chunks.append(ProcessedChunk(
-                    text: chunkContent,
-                    parentText: parentText,
-                    metadata: metadata,
-                    structuredTable: chunkNumber == 0 ? structuredTable : nil
-                ))
+                chunks.append(
+                    ProcessedChunk(
+                        text: chunkContent,
+                        parentText: parentText,
+                        metadata: metadata,
+                        structuredTable: chunkNumber == 0 ? structuredTable : nil
+                    ))
                 chunkNumber += 1
                 currentChunkLines = []
                 currentWordCount = 0
@@ -698,7 +766,9 @@ extension DocumentProcessor {
             chunkLines.append(contentsOf: currentChunkLines)
             if let sourceLine { chunkLines.append(sourceLine) }
 
-            let chunkContent = contextPrefix + (chunkNumber > 0 ? "[Part \(chunkNumber + 1)]\n" : "") + chunkLines.joined(separator: "\n")
+            let chunkContent =
+                contextPrefix + (chunkNumber > 0 ? "[Part \(chunkNumber + 1)]\n" : "")
+                + chunkLines.joined(separator: "\n")
             let metadata = ChunkMetadata(
                 chunkIndex: baseMetadata.chunkIndex + chunkNumber,
                 startPosition: baseMetadata.startPosition,
@@ -731,12 +801,13 @@ extension DocumentProcessor {
                 hasCrossReferences: baseMetadata.hasCrossReferences,
                 resolvedReferences: baseMetadata.resolvedReferences
             )
-            chunks.append(ProcessedChunk(
-                text: chunkContent,
-                parentText: parentText,
-                metadata: metadata,
-                structuredTable: chunkNumber == 0 ? structuredTable : nil
-            ))
+            chunks.append(
+                ProcessedChunk(
+                    text: chunkContent,
+                    parentText: parentText,
+                    metadata: metadata,
+                    structuredTable: chunkNumber == 0 ? structuredTable : nil
+                ))
         }
 
         return chunks

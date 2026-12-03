@@ -1384,6 +1384,10 @@ class RAGService: ObservableObject {
     @MainActor var finishAnswerNowRequested = false
     /// The source-only check in flight, held so `finishAnswerNow()` can cancel it.
     @MainActor var activeSourceOnlyCheck: Task<SourceOnlyAnswerOutcome?, Never>?
+    /// The claims the last source-only check found unsupported when it supported none and was not allowed to replace
+    /// the answer (5.9): the answer stands as written and is labelled not supported. Nil when the check did not run,
+    /// supported a claim, or replaced the answer. Read right after `sourceOnlyOutcomeIfNeeded` returns.
+    @MainActor var lastSourceOnlyUnsupportedClaims: [String]?
     /// Cancels the finishable stage in flight, and any it was started inside.
     @MainActor var cancelFinishableStage: (() -> Void)?
     /// Removals that have started and not finished, each with its documents (5.7).

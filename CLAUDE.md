@@ -20,7 +20,8 @@ pass.
 ~/.agents/bin/buildlock -- bash scripts/build_simulator_smoke.sh
 ```
 
-Warning-free simulator build (AGENTS.md rule 14): BUILD SUCCEEDED, 174 s on 2026-12-02. The other checks, verified
+Simulator build (AGENTS.md rule 14): BUILD SUCCEEDED, 174 s on 2026-12-02. A build from scratch has 129 warning
+sites on 5.9's source (measured 2026-12-03); a change must add none (the runbook says how to compare). The other checks, verified
 here (`Docs/ai/RUNBOOK.md` records what has and has not been re-verified):
 
 ```bash

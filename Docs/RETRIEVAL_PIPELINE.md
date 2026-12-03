@@ -88,6 +88,28 @@ flowchart TD
 
 **5.8, 2026-11-18: Gate E does not judge a flagged library's answer when the question is as far from its passages as the answer.** In a Granite library the index-health check found holding another model's vectors (`RAGService.passageVectorsMayBeAnotherModels`), when the question's best cosine against the passages it retrieved is under Gate E's absolute floor (0.25, `VerificationGateService.semanticGroundingFloor`), the gate passes as not checked (`notChecked`, `NOT_CHECKED` details) instead of failing the answer (`runGateE`); it is left out of the overall confidence and the status reads `checked:NN%,not_checked:Gate E: Semantic Grounding`, which the badge shows as Partially Verified. In any other library, NLEmbedding's included, the floor decides as before. With the bundled Granite model the same model scored text on unrelated subjects at 0.636 to 0.798, grounded answers at 0.959 to 0.983 and questions at 0.870 to 0.960 against their source (`GraniteGroundingFloorMeasurementTests`, iOS 27.0 Simulator); on the owner's iPhone libraries whose in-place rebuild sync had undone (`WorkspaceSyncService.mergeVectorChunks`, fixed the same day) gave questions 0.002 to 0.133 and answers 0.016 to 0.101. With Granite the floor no longer fails an in-space answer on its own; the ratio (0.80) does. `[evidence_level: test_verified + measured, confidence: high, evidence_source: VerificationGateService.swift runGateE, SemanticGroundingClaimTests, device trace 2026-11-18]`
 
+**5.9, 2026-12-03: a source-only check that supports none of the answer's claims labels it not supported.** The paragraph
+above says a check that runs and keeps the answer leaves the gates to label it. That dropped a finding: on the owner's
+iPhone a Deep Think answer naming the wrong page read "All claims are fully verified" over a check that found 0 of 2
+claims supported, because `sourceOnlyVerdict` keeps an abstaining check's answer unless the question is a status or value
+lookup, and the gates never read the check. Now, when the check supported no claim, judged at least one and saw 85% of
+the answer or more (`RAGService.sourceOnlyFindsNothingSupported`), Deep Think and Maximum keep the answer as written, add
+`source_only_unsupported` to its status after the gates' and name up to three claims in its warnings; the badge reads it
+as not supported (`VerificationOutcome`). The answer text is not replaced, because the checker is a small model that
+misjudges some right answers (Future Backlog 42749a74d54f81d58078e8a700d28819). The "(N% fidelity)" beside the badge in
+the details was the average similarity of the retrieved passages and now says "passage match". `[evidence_level:
+code_verified + test_verified (MultilingualManualImportTests), confidence: high, evidence_source: RAGService+AnswerFinishing.swift
+sourceOnlyOutcomeIfNeeded, RAGService+AgenticQuery.swift, VerificationOutcome.swift, device trace 2026-12-03]`
+
+**5.9, 2026-12-03: every evidence label carries the page.** Deep Think and Maximum build their evidence in the compact
+form (`compact: true` in the reasoning chain, the Maximum pass and the agentic retrieval), which named the file and
+dropped the page; only the full form Standard uses kept it. Asked "What page is cleaning on?", Deep Think could then name
+only a page written inside some passage's text, a table's or figure's own label, which in the multi-language manual was
+the glossary (244) or the Korean sterilization page (241). The compact label is now `(file, p.N)` in
+`SessionEvidencePlan.block`, the chain's raw-passage fallback, `RAGEngine`'s compact blocks and sentence extraction's
+compact labels; a passage with no page keeps `(file)`. `[evidence_level: code_verified, test_verified
+(SessionEvidencePlanTests), confidence: high]`
+
 ---
 
 ## 3. Pipeline Stages

@@ -740,7 +740,10 @@ actor RAGEngine {
                 // Compact mode: minimal headers, no similarity scores, tighter separators
                 // Saves ~30-50 chars per chunk for more content in constrained budgets
                 let source = r.sourceDocument.isEmpty ? "" : URL(fileURLWithPath: r.sourceDocument).lastPathComponent
-                let sourceRef = source.isEmpty ? "" : "(\(source)) "
+                // The page stays even here (5.9): without it a "which page" question can only be answered from text
+                // that happens to name a page, such as another booklet's figure caption.
+                let page = r.pageNumber.map { ", p.\($0)" } ?? ""
+                let sourceRef = source.isEmpty ? "" : "(\(source)\(page)) "
                 return "[S\(number)] \(sourceRef)\(text)" + (isLast ? "" : "\n---\n")
             }
             // Full mode: rich metadata for better citation context

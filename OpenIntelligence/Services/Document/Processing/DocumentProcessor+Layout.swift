@@ -140,7 +140,11 @@ extension DocumentProcessor {
                 words.append(contentsOf: pieces.map { TextLayerWord(text: $0.text, box: normalized($0.bounds)) })
                 continue
             }
-            words.append(TextLayerWord(text: String(word), box: normalized(bounds)))
+            // Unmapped glyphs and text drawn twice for bold are repaired here, so neither reaches a table cell or a
+            // recovered block (5.9, `TextLayerRepair`); a word of only unmapped glyphs is left to Vision.
+            let repaired = TextLayerRepair.repair(String(word))
+            guard !repaired.isEmpty else { continue }
+            words.append(TextLayerWord(text: repaired, box: normalized(bounds)))
         }
         let size = crop.size
         return words.map { word in

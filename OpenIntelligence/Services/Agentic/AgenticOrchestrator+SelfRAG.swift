@@ -609,9 +609,10 @@ extension AgenticOrchestrator {
                             previous: currentAnswer, replacement: newAnswer, reason: "semantic delta below 0.10")
                         currentAnswer = newAnswer
                     } else {
+                        // The research answer set aside is logged (5.9), so a kept answer can be judged against it.
                         Log.warning(
                             "[Agentic] Self-RAG: kept the answer (\(currentAnswer.count) chars) over research's "
-                                + "\(newAnswer.count)-char answer (\(verdict))",
+                                + "\(newAnswer.count)-char answer (\(verdict)): \"\(newAnswer.prefix(200))\"",
                             category: .llm)
                     }
                     break
@@ -631,7 +632,7 @@ extension AgenticOrchestrator {
                     } else {
                         Log.warning(
                             "[Agentic] Self-RAG: kept the answer (\(currentAnswer.count) chars) over research's "
-                                + "\(newAnswer.count)-char answer (\(verdict))",
+                                + "\(newAnswer.count)-char answer (\(verdict)): \"\(newAnswer.prefix(200))\"",
                             category: .llm)
                         if verdict == .keepAndStop { break }
                     }

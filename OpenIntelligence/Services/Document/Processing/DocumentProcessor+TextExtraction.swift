@@ -1705,6 +1705,11 @@ extension DocumentProcessor {
         if normalizedPageText.contains(normalizedTitle) {
             return true
         }
+        // A heading set in a font with no Unicode map is a run of unmapped glyphs in the text layer, so Vision's reading
+        // of it cannot be found there (5.9): a run about as long as the title stands for it.
+        if TextLayerRepair.hasUnmappedRun(matchingLengthOf: title, in: pageText) {
+            return true
+        }
 
         let preservedShortTerms: Set<String> = ["ifu", "faq", "ocr", "doi", "fda", "iec"]
         let significantTerms = normalizedTitle

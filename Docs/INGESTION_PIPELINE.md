@@ -46,8 +46,8 @@ flowchart TD
     PRIME --> PHASE1{Phase -1: one sample page read by OCR. Jaccard under 0.15, or numbers that fail the SHX check?}
     PHASE1 -- Yes, every page --> E
     PHASE1 -- No --> HYB[Document level: hybrid mode if over 60% of 5 sampled pages hold good text, else OCR mode]
-    HYB --> C{Per page: marked for OCR, a scan under text, a hard page, or a text layer without word spaces?}
-    C -- No --> D[PDFKit text layer, read by word position, lost ligatures restored]
+    HYB --> C{Per page: marked for OCR, a scan under text, a hard page, a text layer without word spaces, or a run of glyphs with no Unicode map?}
+    C -- No --> D[PDFKit text layer, read by word position, lost ligatures restored, unmapped glyphs removed, text drawn twice collapsed]
     C -- Yes --> E[Vision RecognizeDocumentsRequest at 360 or 432 DPI, RecognizeTextRequest fallback]
     E -- Good text layer --> TLT[Cells and paragraphs read from the text layer; tables from word positions where Vision's hold a fragment]
     TLT --> COV[Coverage pass: words no element's text holds become passages; elements in page order]
@@ -1659,3 +1659,44 @@ against Vision's cells, row labels that span rows, values only Vision reads, poo
 lines, right-to-left tables.
 `[evidence_level: measured (BenchmarkRuns/2026-11-29-table-box and 2026-11-30-table-box-2) and test_verified
 (PageTextRepairTests), confidence: high for those files]`
+
+## A multi-language manual: unmapped heading fonts, doubled bold, and where a section ends (added 2026-12-03, for 5.9)
+
+A 246-page instructions-for-use manual holding one booklet in about fifteen languages answered "What page is cleaning
+on?" with its symbols glossary on page 244, on the owner's iPhone on 2026-12-03 (plan and evidence:
+`Docs/ai/plans/multilingual-manual-import.md`). Three import defects, each general:
+
+- **Unmapped glyphs.** Every section heading of that manual is set in a font with no Unicode map: PDFKit gives the
+  English "Cleaning" on page 16 as eight U+FFFD. Page routing scored text quality on the first 1,000 characters, so the
+  page read as trivial and Vision never ran. A page whose text layer holds a run of three or more unmapped characters
+  (U+FFFD or private use) is now read by Vision (`TextLayerRepair.hasUnmappedRun`, in `renderPageForParsing` beside the
+  word-space rule), whose merge keeps the text layer's words wherever the two agree. A Vision title is accepted against
+  such a page when the text layer holds an unmapped run about as long as the title (`titleMatchesTrustedPageText`).
+  Unmapped characters are removed wherever text-layer text is stored (`OCRConfiguration.normalizeExtractedText`, the
+  garbage filter before it judges a line, and `textLayerWords`), so the real letters beside them are kept: the filter
+  used to delete "멸균" with the fifteen U+FFFD after it.
+- **Text drawn twice for bold.** PDFKit gives such text with every character doubled ("WWaarrnniinngg::", 6,468 pairs
+  in that manual). A token doubled pair by pair as a whole, three pairs or more with a letter, is collapsed, and so is a
+  fully doubled token next to it that doubles a non-digit ("1199.." to "19."); a leading run of two or more doubled
+  Hangul syllables is collapsed in its token. Real double letters, numbers and hexadecimal colours are kept
+  (`TextLayerRepair`, `MultilingualManualImportTests`). Bold printed against the next word with no space is collapsed at
+  the start of the token and the space put back (not in Chinese or Japanese), and long doubled runs inside Chinese and
+  Japanese tokens are collapsed. Over the whole manual it changed 1,112 lines, each of which only lost copies of the
+  character before them, unmapped glyphs or whitespace, and at most gained a space (checked by aligning each line).
+- **Where a section ends.** A title stayed on every later passage until another readable title replaced it, so the
+  Korean "cleaning" heading on page 240 labelled the sterilization page, an address, the glossary and the back page.
+  `SectionScope` ends a section at the next heading, readable or not, at an empty page, and at a page confidently in
+  another language than the heading's page (`NLLanguageRecognizer`, 120 characters and 80% at least); the paragraph
+  buffer is cut there too, so `SemanticChunker`'s own heading detection cannot carry the title past it. The import logs
+  "Sections ended before the next readable heading" with the count for each reason.
+- **Empty pages.** A page with no text is rendered whole for image analysis (`extractImagesFromPDFPage`, strategy 2),
+  and an empty one was described by the model as "A blank white rectangle" and stored as a figure passage: 11 of the
+  manual's pages, one cited as the page of the cleaning steps. `ImageUnderstandingService.analyzeDocumentImages` now
+  drops an image whose colour channels each span 6 of 255 or less inside a 1% margin (`isVisuallyBlank`, Core Image's
+  `CIAreaMinMax`; the margin skips the part-drawn edge column of a page whose width is not a whole number of pixels)
+  before classification, OCR and description, and logs "image is a single colour, not described or stored".
+
+Libraries imported before keep their passages until the file is imported again.
+`[evidence_level: code_verified, measured (PDFKit on the manual, 2026-12-03), test_verified (MultilingualManualImportTests),
+confidence: high for the rules; the manual's re-import is checked on device]`
+

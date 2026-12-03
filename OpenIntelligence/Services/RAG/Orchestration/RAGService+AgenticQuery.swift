@@ -841,6 +841,8 @@ extension RAGService {
                 verificationResult: nil,
                 loops: max(1, result.steps.count)
             )
+            // The claims the source-only check found unsupported when it supported none and kept the answer (5.9).
+            var sourceOnlyUnsupportedClaims: [String]?
 
             #if canImport(FoundationModels)
                 if #available(iOS 26.0, *),
@@ -867,6 +869,7 @@ extension RAGService {
                         ? min(result.confidence, 0.35)
                         : min(result.confidence, max(sourceOnlyOutcome.fidelityScore, 0.75))
                 }
+                if #available(iOS 26.0, *) { sourceOnlyUnsupportedClaims = lastSourceOnlyUnsupportedClaims }
             #endif
 
             // Deep Think and Maximum run the verification gates too (5.7, roadmap row "The Verified
@@ -877,7 +880,8 @@ extension RAGService {
             // answer and leave it as written: the badge and the warnings say what passed. Standard
             // abstains when its gates fail, but these answers took minutes, and a structured answer
             // rebuilt from a failed check can turn into a refusal (`resolvedDisplayResponse`), so the
-            // result is not passed into it. Skipped when the source-only check ran, which is a check.
+            // result is not passed into it. Skipped when the source-only check replaced the answer, which is a check;
+            // a check that kept it leaves the gates to run (5.9 note: the comment said "ran" until then).
             var ranAgenticGates = false
             if gatingDecision == nil, qualityMode.usesVerificationGates {
                 ranAgenticGates = true
@@ -894,6 +898,18 @@ extension RAGService {
                         agenticWarnings.append("Verification \(gateResult.gate.rawValue): \(gateResult.details)")
                     }
                 }
+            }
+
+            // A source-only check that supported none of the answer's claims labels it not supported, whatever the gates
+            // said, and names the claims; the answer stays as written (5.9, `sourceOnlyFindsNothingSupported`).
+            if let unsupported = sourceOnlyUnsupportedClaims {
+                gatingDecision = appendedGatingDecision(gatingDecision, "source_only_unsupported")
+                agenticWarnings.append(
+                    "Not verified: the source check found none of this answer's claims in the passages it cites.")
+                for claim in unsupported.prefix(3) {
+                    agenticWarnings.append("Not found in the sources: \(claim)")
+                }
+                agenticConfidence = min(agenticConfidence, 0.5)
             }
 
             let displayResponseText = resolvedDisplayResponse(

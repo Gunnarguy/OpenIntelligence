@@ -1171,9 +1171,17 @@ extension DocumentProcessor {
             if lacksWordSpaces {
                 Log.info("[DocumentProcessor] Page \(pageNumber): text layer prints no spaces between words, reading it with Vision", category: .ingestion)
             }
+            // A run of glyphs the text layer cannot give (a heading in a font with no Unicode map) is read by Vision,
+            // which keeps the text layer's words wherever the two agree (5.9, `TextLayerRepair.hasUnmappedRun`).
+            let hasUnmappedGlyphs = !documentTextLayerGarbled && !textLayerUnreadableByVision
+                && TextLayerRepair.hasUnmappedRun(plainText)
+            if hasUnmappedGlyphs {
+                Log.info("[DocumentProcessor] Page \(pageNumber): text layer has glyphs with no Unicode mapping, reading it with Vision", category: .ingestion)
+            }
             // PHASE -1 override: garbled text layer → ALL pages need Vision OCR
             let needsVision = !textLayerUnreadableByVision
-                && (documentTextLayerGarbled || fidelityForcesVision || lacksWordSpaces || strategy == .basicOCR || strategy == .enhancedOCR || strategy == .fullOCR)
+                && (documentTextLayerGarbled || fidelityForcesVision || lacksWordSpaces || hasUnmappedGlyphs
+                    || strategy == .basicOCR || strategy == .enhancedOCR || strategy == .fullOCR)
             let hasText = (plainText?.trimmingCharacters(in: .whitespacesAndNewlines).count ?? 0) > 0
             let requiresTableOCR = (complexity?.tablePresence ?? 0) > 0.2 || (complexity?.numericDensity ?? 0) > 0.3
             let preferHighResolutionStructure = shouldPreferHighResolutionStructure(
@@ -1301,7 +1309,8 @@ extension DocumentProcessor {
                 analysis: analysis,
                 strategy: strategy,
                 documentTextLayerGarbled: documentTextLayerGarbled
-            )) || Self.readsTextLayerVisionCannotRead(
+            ) && !TextLayerRepair.hasUnmappedRun(pdfDocument.page(at: analysis.pageNumber - 1)?.string))
+                || Self.readsTextLayerVisionCannotRead(
                 pdfDocument.page(at: analysis.pageNumber - 1)?.string, complexity: analysis,
                 documentTextLayerGarbled: documentTextLayerGarbled)
         }.count

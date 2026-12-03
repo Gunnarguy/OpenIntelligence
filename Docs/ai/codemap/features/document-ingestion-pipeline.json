@@ -11,6 +11,8 @@
     {"path": "OpenIntelligence/Core/Models/IngestionItem.swift", "role": "primary", "blob": "4967018371ee1f165c2fa89f2e5b0e4ff91729ed"},
     {"path": "OpenIntelligence/Core/Models/IngestionRuntimeBridge.swift", "role": "primary", "blob": "ef78e0fa2416e6debd3a9f5b58f5a7e74fce390c"},
     {"path": "OpenIntelligence/Services/Document/Config/OCRConfiguration.swift", "role": "primary", "blob": "e75a20f71565822ca9d0d4c7d9ebd632ca6eab18"},
+    {"path": "OpenIntelligence/Services/Document/Processing/SectionScope.swift", "role": "primary", "blob": "75d499cf9fb7b0a0ed5f407739e7ff6677022aba"},
+    {"path": "OpenIntelligence/Services/Document/Processing/TextLayerRepair.swift", "role": "primary", "blob": "fd84b62715dc13adf6c7c95bdba23a413fa2878d"},
     {"path": "OpenIntelligence/Services/Document/Config/VisionOCRThrottle.swift", "role": "primary", "blob": "61192976ed02638243e5edacbe8d0f41836d222f"},
     {"path": "OpenIntelligence/Services/Document/Processing/DocumentProcessor+DocumentIngestionEngine.swift", "role": "primary", "blob": "74d75ab301968e69474272d7fc0c21a312718eef"},
     {"path": "OpenIntelligence/Services/Document/Processing/DocumentProcessor.swift", "role": "primary", "blob": "a76ee87d8ca05e80d81135d038a62f744d5f6b49"},

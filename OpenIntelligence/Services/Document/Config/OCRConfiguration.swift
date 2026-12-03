@@ -627,7 +627,10 @@ enum OCRConfiguration {
         var kept: [String] = []
         var removedCount = 0
 
-        for line in lines {
+        for rawLine in lines {
+            // Unmapped glyphs are taken out before a line is judged, so the real letters beside a run of them are kept
+            // (5.9: "멸균" followed by fifteen U+FFFD read as 2 of 17 letters and the whole line was deleted).
+            let line = TextLayerRepair.repair(rawLine)
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
 
             // Keep empty lines (preserve paragraph structure)
@@ -731,11 +734,15 @@ enum OCRConfiguration {
             stripsPageNoise = false
         }
 
+        // 0. A text layer's unmapped glyphs (U+FFFD, private use) are removed and text drawn twice for bold is collapsed
+        //    (5.9, `TextLayerRepair`).
+        let repairedText = repairsExtraction ? TextLayerRepair.repair(text) : text
+
         // 1. Unicode NFKC: decomposes compatibility forms + recomposes canonical.
         //    Fixes ligatures (ﬁ→fi), fullwidth chars (Ａ→A), etc. Superscripts and subscripts are written as "^" and "_"
         //    first (5.8): NFKC turns "10³" into "103", "x10⁹/L" into "x109/L" and a footnote marker "250¹" into "2501",
         //    each a different number. A soft hyphen at a line end joins the word before it is removed.
-        var result = Self.markingScriptsAndFractions(text).precomposedStringWithCompatibilityMapping  // NFKC
+        var result = Self.markingScriptsAndFractions(repairedText).precomposedStringWithCompatibilityMapping  // NFKC
         result = result.replacingOccurrences(of: "\u{2044}", with: "/")
         result = result.replacingOccurrences(of: #"\u00AD[ \t]*\n[ \t]*"#, with: "", options: .regularExpression)
 

@@ -377,7 +377,7 @@ extension AgenticOrchestrator {
                 for (idx, wc) in windowChunks.enumerated() {
                     let content = wc.chunk.contextText
                     // Global position, matching the `labelOffset` on the extraction path above.
-                    let sourceLabel = "[S\(startIdx + idx + 1)] (\(wc.sourceDocument))"
+                    let sourceLabel = "[S\(startIdx + idx + 1)] \(SessionEvidencePlan.sourceReference(for: wc))"
                     let truncated = String(content.prefix(contextBudget / max(windowChunks.count, 1)))
                     if rawContext.count + truncated.count + sourceLabel.count + 10 < contextBudget {
                         rawContext += sourceLabel + "\n" + truncated + "\n\n---\n"

@@ -153,7 +153,8 @@ extension RAGService {
             let label: String
             if compact {
                 let filename = URL(fileURLWithPath: lead.sourceDocument).lastPathComponent
-                label = "[S\(1 + labelOffset)]\(sectionTag) (\(filename))"
+                let page = lead.pageNumber.map { ", p.\($0)" } ?? ""
+                label = "[S\(1 + labelOffset)]\(sectionTag) (\(filename)\(page))"
             } else {
                 let page = lead.pageNumber.map { " p.\($0)" } ?? ""
                 label = "[S\(1 + labelOffset)]\(sectionTag) \(lead.sourceDocument)\(page)"
@@ -616,7 +617,8 @@ extension RAGService {
                     ? labelPlaceholder(sentence.sourceIndex) : "\(sentence.sourceIndex + 1 + labelOffset)"
                 if compact {
                     let filename = URL(fileURLWithPath: sentence.sourceDoc).lastPathComponent
-                    sourceLabels[sentence.sourceIndex] = "[S\(number)]\(sectionTag) (\(filename))"
+                    let page = sentence.pageNumber.map { ", p.\($0)" } ?? ""
+                    sourceLabels[sentence.sourceIndex] = "[S\(number)]\(sectionTag) (\(filename)\(page))"
                 } else {
                     let page = sentence.pageNumber.map { " p.\($0)" } ?? ""
                     sourceLabels[sentence.sourceIndex] = "[S\(number)]\(sectionTag) \(sentence.sourceDoc)\(page)"

@@ -66,8 +66,12 @@ nonisolated enum VerificationOutcome: Equatable, Sendable {
     /// What the grounding checks in the string say, before the judge's `answers:` token is read.
     private static func groundingOutcome(_ decision: String) -> VerificationOutcome {
         // "unverified" before "verified": the first contains the second. A source-only check that
-        // made the answer abstain is a check that did not support it.
-        let failed = ["unverified", "verification_gates_failed", "missing_citations", "source_only_abstained"]
+        // made the answer abstain is a check that did not support it, and so is one that supported none of the
+        // answer's claims and kept it as written (5.9, `source_only_unsupported`).
+        let failed = [
+            "unverified", "verification_gates_failed", "missing_citations", "source_only_abstained",
+            "source_only_unsupported",
+        ]
         if failed.contains(where: { decision.contains($0) }) {
             return .notSupported
         }
@@ -126,7 +130,9 @@ nonisolated enum VerificationOutcome: Equatable, Sendable {
         guard let gatingDecision else { return false }
         let decision = gatingDecision.lowercased()
         guard decision.contains("unverified:"), !decision.contains("verification_gates_failed"),
-            !["answers:none", "missing_citations", "source_only_abstained"].contains(where: { decision.contains($0) })
+            !["answers:none", "missing_citations", "source_only_abstained", "source_only_unsupported"].contains(where: {
+                decision.contains($0)
+            })
         else { return false }
         let failed = gateNames(after: "unverified:", in: gatingDecision)
         return !failed.isEmpty && failed.allSatisfy { $0.hasPrefix("Gate E") }

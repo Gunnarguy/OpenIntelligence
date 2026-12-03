@@ -179,10 +179,26 @@ final class SessionEvidencePlanTests: XCTestCase {
         let lease = "Rent is late after 11:59 p.m. on the 5th. A late charge of $75.00 applies on the 6th."
         let rules = "Quiet hours are 10:00 p.m. to 7:00 a.m. every day."
         let chunks = [chunk(lease, "Lease.pdf"), chunk(rules, "Rules.pdf")]
-        XCTAssertEqual(SessionEvidencePlan.block(for: chunks[0], label: 5), "[S5] (Lease.pdf)\n\(lease)\n\n---\n")
+        XCTAssertEqual(SessionEvidencePlan.block(for: chunks[0], label: 5), "[S5] (Lease.pdf, p.1)\n\(lease)\n\n---\n")
         XCTAssertEqual(
             SessionEvidencePlan.wholeChunkContext(chunks, firstLabel: 5),
-            "[S5] (Lease.pdf)\n\(lease)\n\n---\n[S6] (Rules.pdf)\n\(rules)\n\n---\n")
+            "[S5] (Lease.pdf, p.1)\n\(lease)\n\n---\n[S6] (Rules.pdf, p.1)\n\(rules)\n\n---\n")
+    }
+
+    /// Deep Think's label carries the page (5.9). Without it, "What page is cleaning on?" in a many-language manual was
+    /// answered with the only page number in the evidence: a glossary page named in a table passage's own text.
+    func testTheLabelCarriesThePageAndOmitsItWhenThereIsNone() {
+        func chunk(_ page: Int?) -> RetrievedChunk {
+            let metadata = ChunkMetadata(
+                chunkIndex: 0, pageNumber: page, sectionTitle: nil, keywords: [], hasNumericData: false,
+                hasListStructure: false, wordCount: 3, characterCount: 15)
+            return RetrievedChunk(
+                chunk: DocumentChunk(documentId: UUID(), content: "Cleaning steps.", embedding: [0], metadata: metadata),
+                similarityScore: 0.9, rank: 1, sourceDocument: "Manual.pdf", pageNumber: page)
+        }
+        XCTAssertEqual(SessionEvidencePlan.sourceReference(for: chunk(16)), "(Manual.pdf, p.16)")
+        XCTAssertEqual(SessionEvidencePlan.sourceReference(for: chunk(nil)), "(Manual.pdf)")
+        XCTAssertTrue(SessionEvidencePlan.block(for: chunk(16), label: 2).hasPrefix("[S2] (Manual.pdf, p.16)\n"))
     }
 }
 

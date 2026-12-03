@@ -105,7 +105,9 @@ struct SourceFidelityStatus: View {
                         .foregroundStyle(DSColors.primaryText)
                     
                     if let score = score, score > 0 {
-                        Text(String(format: "(%.0f%% fidelity)", score * 100))
+                        // The average similarity of the passages the answer drew on (`ResponseDetailsView`), not a
+                        // check of the answer: it was labelled "fidelity" until 5.9.
+                        Text(String(format: "(%.0f%% passage match)", score * 100))
                             .scaledFont(size: 11)
                             .monospacedDigit()
                             .foregroundStyle(DSColors.secondaryText)

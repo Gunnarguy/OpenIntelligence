@@ -107,10 +107,18 @@ nonisolated enum SessionEvidencePlan {
     }
 
     /// One chunk as a session reads it, in the form the chain's raw-chunk fallback already uses: a
-    /// `[S#]` label with the source name, then the chunk's text. `label` is one-based and global,
-    /// the chunk's position among the routed chunks.
+    /// `[S#]` label with the source name and page, then the chunk's text. `label` is one-based and global,
+    /// the chunk's position among the routed chunks. The page is in the label since 5.9: without it a Deep Think
+    /// answer to "what page is cleaning on?" could name only a page some passage's own text mentioned, which in a
+    /// many-language manual was another booklet's figure caption (`Docs/ai/plans/multilingual-manual-import.md`).
     static func block(for chunk: RetrievedChunk, label: Int) -> String {
-        "[S\(label)] (\(chunk.sourceDocument))\n" + text(of: chunk) + "\n\n---\n"
+        "[S\(label)] \(sourceReference(for: chunk))\n" + text(of: chunk) + "\n\n---\n"
+    }
+
+    /// "(name.pdf, p.16)", or "(name.pdf)" for a passage with no page.
+    static func sourceReference(for chunk: RetrievedChunk) -> String {
+        let page = chunk.pageNumber.map { ", p.\($0)" } ?? ""
+        return "(\(chunk.sourceDocument)\(page))"
     }
 
     /// The text of a whole-chunk window. `firstLabel` is one-based.

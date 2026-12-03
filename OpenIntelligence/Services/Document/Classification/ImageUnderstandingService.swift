@@ -9,6 +9,7 @@
 //
 
 import CoreImage
+import CoreImage.CIFilterBuiltins
 import Foundation
 import Vision
 #if canImport(UIKit)
@@ -118,6 +119,38 @@ class ImageUnderstandingService {
     private nonisolated static let visionRenderContext = CIContext(options: [.cacheIntermediates: false])
 
     private init() {}
+
+    /// Whether every pixel of the image, inside its outer margin (`colourRange`), is within `tolerance` (of 255) of the
+    /// same colour in each channel, read with Core Image's area minimum and maximum (a 2-by-1 result: the minimum,
+    /// then the maximum). Measured 2026-12-03 on a manual's pages: its empty pages gave 255 for both, a page holding
+    /// only an address gave 0 and 255. A scan's paper grain exceeds the tolerance, so a scanned page is never skipped.
+    nonisolated static func isVisuallyBlank(_ image: CIImage, tolerance: Int = 6) -> Bool {
+        guard let range = colourRange(of: image) else { return false }
+        return (0..<3).allSatisfy { range.maximum[$0] - range.minimum[$0] <= tolerance }
+    }
+
+    /// The smallest and largest value of each colour channel (red, green, blue, 0 to 255) inside the image's outer 1%
+    /// (at least 2 pixels each side), or nil when it has no finite extent. The margin is left out because a page whose
+    /// size in points is not a whole number of pixels gets a part-drawn edge column: the manual's empty pages are
+    /// 269.972 points wide, rendered 540 pixels wide at 2x, and measured 224 to 255 over the whole image and 255 to
+    /// 255 inside (iOS 27 Simulator, 2026-12-03). Printing never reaches that close to a page's edge.
+    nonisolated static func colourRange(of image: CIImage) -> (minimum: [Int], maximum: [Int])? {
+        let extent = image.extent
+        guard !extent.isInfinite, !extent.isEmpty else { return nil }
+        let region = extent.insetBy(dx: max(2, extent.width * 0.01), dy: max(2, extent.height * 0.01)).integral
+        guard !region.isEmpty else { return nil }
+        let filter = CIFilter.areaMinMax()
+        filter.inputImage = image
+        filter.extent = region
+        guard let output = filter.outputImage else { return nil }
+        var pixels = [UInt8](repeating: 0, count: 8)
+        // The output sits at the input extent's origin, not at zero.
+        visionRenderContext.render(
+            output, toBitmap: &pixels, rowBytes: 8,
+            bounds: CGRect(x: output.extent.minX, y: output.extent.minY, width: 2, height: 1), format: .RGBA8,
+            colorSpace: nil)
+        return ((0..<3).map { Int(pixels[$0]) }, (0..<3).map { Int(pixels[4 + $0]) })
+    }
 
     // MARK: - Image Classification (iOS 18+)
 
@@ -471,6 +504,16 @@ class ImageUnderstandingService {
         images: [(image: CIImage, pageNumber: Int, bounds: CGRect)],
         textObservationsByPage: [Int: [VNRecognizedTextObservation]]
     ) async -> (images: [AnalyzedImage], metadata: VisualContentMetadata) {
+        // An image of one colour carries nothing to read (5.9): an empty page of a booklet, rendered whole because it
+        // has no text, was described as "A blank white rectangle" and stored as a figure passage. In a 246-page manual
+        // eleven such pages were searchable, and one was cited as the page of the cleaning steps.
+        let images = images.filter { entry in
+            guard Self.isVisuallyBlank(entry.image) else { return true }
+            Log.info(
+                "[ImageUnderstanding] Page \(entry.pageNumber): image is a single colour, not described or stored",
+                category: .ingestion)
+            return false
+        }
         guard !images.isEmpty else {
             return ([], VisualContentMetadata(
                 imageCount: 0,
