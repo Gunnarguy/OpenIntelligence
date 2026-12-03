@@ -1,6 +1,6 @@
 # Current State
 
-Updated: 2026-12-02 21:00 (5.9 tagged v5.9.0, staged with build 514, waiting for his Submit; every 5.9 figure measured on the final code; final build on his iPhone and Mac)
+Updated: 2026-12-03 08:40 (5.9 tagged v5.9.0, staged with build 514, waiting for his Submit; every 5.9 figure measured on the final code; the retrieval golden's open search closed; final build on his iPhone and Mac)
 Branch/worktree: `main`, primary checkout
 Last verified commit: 9c50ff59 (build 514, tag `v5.9.0`); docs since then only
 
@@ -37,7 +37,8 @@ where the row says so (app code 9dea14f0, the same answer code):
 | QASPER yes/no, 88 asks | 62 | 59 | 1 under the run's line of 60; the final's four runs 15, 14, 14, 16 against 5.8's 14 to 17: inside one build's spread (+2 / -3, p 1.00) |
 | QASPER other 59 questions, 118 asks | 51 | 49 | 2 under the line of 51; e5c0a69a sends the same prompts and got 55, so one run moves by about 6 (+8 / -10 against 5.8, p 0.81) |
 | Import page-image checks, 515 | 439 | 445, every stored passage identical to e5c0a69a (8 of 8 files) | passes |
-| Retrieval golden, 330 searches | | 329 identical to 5.8 | 1 differs: the run's first search, markdown papers only, same passages and scores reordered with 3 duplicate rows gone; no retrieval code changed after b2d121fc; open (one fresh golden settles it, about 1 h 40 min) |
+| Retrieval golden, 330 searches | | 329 identical to 5.8 (one shared library) | passes: the one that differed returns 20 rows on a fresh library on both builds; it came from the shared library (`2026-12-02-golden-fresh`, 2026-12-03) |
+| Same golden, the library imported twice | 94 of 330 identical | 298 of 330 identical | a 5.9 gain: import summaries are written the same way; the 32 left trace to 5 summaries that hit the 30-second timeout in one run |
 | Import recorder 32, parsing recorder 13 | | identical to 5.8 | passes |
 | Unit suite | | 1,963 run, 23 skipped, 0 failures | 9dea14f0 |
 

@@ -574,7 +574,10 @@ its unit tests. `[measured; one run each, one 20-question set; no phone]`
 
 Item 6 measured: every model-written import summary had the same fingerprint in all six runs of b2d121fc; the only
 differences were three 30-second-timeout fallbacks in one run, so the timeout under load is what is left (Future
-Backlog). Item 7: by the written rule 0.5 stays (all three temperatures 20 and 20, no flips; same words 3, 2, 3).
+Backlog). At full scale on the final code (2026-12-03, `2026-12-02-golden-fresh`): two fresh imports of the 71-file golden
+library gave equal summaries for 55 of 55 the model wrote, and 298 of 330 searches identical, against 94 of 330 for two
+fresh imports on 5.8; the 5 summaries that differed were timeout fallbacks in one run, and 26 of the 32 differing
+searches include their papers. `[measured; retrieval only, one pair of runs per build]` Item 7: by the written rule 0.5 stays (all three temperatures 20 and 20, no flips; same words 3, 2, 3).
 All runs of the queue are done; what remains is each row's check on the owner's iPhone, the retrieval benchmark and
 golden harnesses for rule 6, and the Future Backlog rows filed 2026-11-24.
 

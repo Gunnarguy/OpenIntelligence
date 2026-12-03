@@ -2384,3 +2384,38 @@ or a first-search race; one final-code golden on a fresh Simulator settles it (a
 **Run notes.** Two Simulators answering with Apple's model at once crashed the Simulator's services at 11:01 (swap 5 to 8 GiB) and
 Apple's model daemon several times; one Simulator at a time (run4.sh to run6.sh) ran clean. Paused 13:30 to 13:50 for the Silent
 Storm session's Simulator time; its hidden test bundle counted as a game until run6.sh left it out at that session's request.
+
+### 2026-12-02 to 12-03 Retrieval golden on fresh Simulators: the open search, and fresh imports (`2026-12-02-golden-fresh`)
+
+Owner: "Run it tonight" (the fresh golden offered in the entry above). `DeepThinkRetrievalGoldenTests`, 330 searches, window 8,192,
+iOS 27.0 Simulator, Apple's model, patched copies; each run on a new Simulator, so it imports the 71 fixtures itself. Rule in the
+folder's README, written before each step. `[evidence_level: measured, confidence: high for the counts, medium for the cause of the
+six differences not traced to a summary]`
+
+| Pair | Library | Searches that differ (of 330) | Ordinary passages reordered or rescored | Ordinary passages chosen differently | Summaries equal |
+|---|---|---|---|---|---|
+| 5.8 vs 5.9 final (`2026-12-02-59-final`) | one library, shared | 1 | 1 | 1 | all (shared) |
+| 5.8 vs 5.8 (58b) | two fresh imports | 236 | 177 | 102 | 0 of 64 |
+| 5.8 vs 5.9 final (fin2) | two fresh imports | 217 | 161 | 92 | 1 of 65 |
+| 5.9 final vs 5.9 final (fin2, fin3) | two fresh imports | 32 | 30 | 22 | 55 of 60; the 5 others timed out in fin2 |
+
+**What it settled.**
+- The open search (`device|deepThink|15|0.05|0`, 17 rows) returns 20 rows on a fresh library on both builds. The 17 came from the
+  final-code golden reusing the library the 5.8 golden had imported, after two stopped runs. Closed.
+- Comparing two fresh imports does not compare code: 5.8 against itself differs on 236 searches, more than 5.9 against 5.8 (217).
+  Each import's model-written document summary (the passage at index -1, stored and searched) is written again. The shared-library
+  comparison, 329 of 330 identical, is the valid code comparison.
+- **On 5.9, importing the same library twice gives the same search results on 298 of 330 searches; on 5.8, on 94.** This is 5.9's
+  fixed sampling for import summaries (CHANGELOG 5.9, `DocumentSummaryService`), measured at full scale for the first time: every
+  summary the model wrote in both runs is identical (55 of 55). The 5 that differ are the 30-second timeout: in fin2 the model did not
+  answer in time for 5 papers and the import stored the extractive fallback (`[DocumentSummary] ... timedOut(seconds: 30), using
+  extractive fallback`); fin3 logged no timeout. 26 of the 32 differing searches include a passage from those 5 papers; the other 6
+  differ only in the scores of passages below rank 3, the same documents, most likely through library-wide search statistics that
+  include the summaries (not traced).
+
+**What it did not settle.** The 30-second summary timeout under load stays the one source of import-to-import difference on 5.9
+(already Future Backlog, consistent-answers item 6). Retrieval only: no answer was generated.
+
+**Run notes.** golden.sh ran steps 1 to 4 (fin2 23:24 to 01:09, 58b 01:16 to 02:52); fin3.sh, step 5, was added before it ran (fin3
+06:35 to 08:22). The heartbeat fired hours late overnight (02:52 to 06:25 idle), so step 5 started at 06:27. Simulators and
+/private/tmp/oi-gf-* deleted by the scripts; 28 GiB free after.
