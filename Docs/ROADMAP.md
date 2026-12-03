@@ -18,11 +18,12 @@
   call. `Docs/USER_CHANGELOG.md` says what 5.9 holds: answers about one document no longer steered by earlier answers,
   a value counts only where the document names it, "which document" answers name the cited file, the same summary on
   every import, some PDF tables read with their columns whole, and New Library and Delete Library working on the Mac.
-- **Measured on 5.9's final code, or on an earlier 5.9 commit where nothing since touches the test** (iOS 27
-  Simulator, Apple's on-device model, one run per build, `BenchmarkRuns/LEDGER.md`):
+- **Measured on 5.9's final code** (iOS 27 Simulator, Apple's on-device model, one run per build, `BenchmarkRuns/LEDGER.md`):
   20 questions asked twice, Standard 39 of 40 (5.8 38), Standard with earlier chat kept 40 (36), Deep Think 40 (35),
-  Maximum 38 (40); 158 table questions, Standard 138 (135), Deep Think 139 (139); import page-image checks 445 of 515
-  (439), table checks 137 of 174 (131), on e5c0a69a, whose import code is the final's. Not measured on 5.9: an iPhone, Private Cloud Compute. The v5.9 rows that
+  Maximum 38 (40); 158 table questions, Standard 136 (135), Deep Think 139 (139); QASPER yes/no 59 of 88 (62) and its other 59 questions
+  49 of 118 (51), both inside one build's run-to-run spread; import page-image checks 445 of 515 (439) with every stored passage
+  identical to the commit before; retrieval golden 329 of 330 searches identical to 5.8 (the one left is open), import and parsing
+  recorders identical. Not measured on 5.9: an iPhone, Private Cloud Compute. The v5.9 rows that
   close only on a phone stay open until they are seen there.
 
 `[evidence_level: release_state_verified (App Store Connect read 2026-12-02; gh release view; git ls-remote) and measured (LEDGER.md entries "Ask twice on 5.9's final code" and "Table questions on 5.9's final code"), confidence: exact for the release state, medium for one-run figures]`

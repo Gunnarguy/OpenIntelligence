@@ -592,10 +592,11 @@ build 514, tagged `v5.9.0`, staged in App Store Connect and not submitted.
 | Deep Think | 18, 17 | 20, 20 | 20, 20 |
 | Maximum | 20, 20 | 19, 20 | 20, 18 (one refusal the rule rejects, one wrong document) |
 
-Rule 6's other sets against 5.8: 158 table questions Standard 138 against 135 (slices 0 and 1 on e5c0a69a) and Deep
-Think 139 against 139 (final); QASPER yes/no 62 against 62 of 88 (the variant applied as 830b7efe) and its other
-questions 55 against 51 of 118 (e5c0a69a; none starts with a yes/no word); retrieval and parsing goldens
-identical on b2d121fc (not re-run on the final code, whose import of PDF tables changed since). The Deep Think table drop measured on
+Rule 6's other sets against 5.8, all on the final code (`BenchmarkRuns/2026-12-02-59-final`): 158 table questions Standard 136
+against 135 and Deep Think 139 against 139; QASPER yes/no 59 against 62 of 88 and its other questions 49 against 51 of 118, both
+inside one build's spread (the same prompts gave 55 of 118 on e5c0a69a); stored passages of the 8 research PDFs identical to the
+commit before; retrieval golden 329 of 330 searches identical to 5.8 (the one left, the first search, is open); import and
+parsing recorders identical. The Deep Think table drop measured on
 b2d121fc (131) is not on the final code, and four asks of its 26 flipping questions on 09d8b464 gave 86 of 104 against
 5.8's 78, no regression. `[measured; one run per build; ledger entries of 2026-11-29 to 12-02]`
 

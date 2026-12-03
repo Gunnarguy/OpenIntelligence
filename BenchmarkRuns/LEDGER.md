@@ -2356,3 +2356,31 @@ Written 2026-12-02 from the folders' own files. Nothing was re-run. `[evidence_l
 | `2026-11-30-59-drafts` | Drafts of the 5.9 user changelog and What's New | Not a run |
 | `...-59nt`, `...-59ntk`, `...-59ntu` | Standard asked twice on the reworded named-value rule (not kept): plain, memory kept, 5.8's unlabelled tables | First asks 19, 20 and 19 of 20; both asks 39, 40 and 38 of 40, the "everyday sets" figure of the named-rule entry. The rewording failed the yes/no clause (57 of 88) and was not applied |
 | `2026-12-02-macos-27.2.1-delta` | Apple's on-device model probed on macOS 27.2.1 against the 27.0 baselines of 2026-10-09 and 11-04 | Unchanged: AFM 3, window 8,192, 24 languages, every token count and every greedy answer word for word. Changed: a prewarm sent at once before `respond` caches 0 tokens (78 after a 2 s wait); streaming arrives in larger chunks, so "ttft" on 27.2 is not comparable with 27.0; multi-turn reuse a few tokens higher |
+
+### 2026-12-02 Everything on 5.9's final code (`2026-12-02-59-final`)
+
+Owner: "make everything run the final code please. square everything off that hasnt been squared off please." 9c50ff59 (build 514's
+source) against 5.8 (ff449e9d), iOS 27.0 Simulator, Apple's model, window 8,192, patched copies; rule in the folder's README,
+written before any build; scores and readings in `SCORES.md`. `[evidence_level: measured, confidence: medium: one run per build]`
+
+| Unit | 5.8 | Final | Rule | Result |
+|---|---|---|---|---|
+| QASPER yes/no, 22 questions at 3 and 10 papers, two runs (88 asks) | 62 | 59 (runs 15, 14, 14, 16) | at least 60 | missed by 1; inside one build's spread (5.8's runs 14 to 17); +2 / -3, p 1.00 |
+| QASPER other 59 questions, 3 and 10 papers (118) | 51 | 49 (28 + 21) | at least 51 | missed by 2; e5c0a69a sends the same prompts and got 55, so one run moves by about 6; +8 / -10, p 0.81 |
+| Standard, table slices 0 and 1 (80) | 53 of the 59 both answered | 69 (e5c0a69a 71) | at least 69 | passes; Standard on all 158 is 136 (5.8 135), with slices 2 and 3 (67) from 2026-12-01 |
+| 515 page-image checks, 8 PDFs | 439 | 445, every stored passage identical to e5c0a69a | identical, 445 | passes |
+| Retrieval golden, 330 searches, one library | | 329 identical | identical, or differences in PDF-table documents | one open: the first search, markdown papers only, same passages and scores reordered without 3 duplicate rows; no retrieval code changed after b2d121fc |
+| Import recorder 32, parsing recorder 13 | | identical | identical | passes |
+| Devices | | iPhone 5.9 (1971.21213) = aab6cf6, Mac 5.9 (1962.021213) = 9c50ff59 | installed | done; aab6cf6 has 9c50ff59's app code |
+
+**What it settled.** Every 5.9 figure now comes from the final code. Two sets fall under their lines by 1 and 2 questions, and both
+gaps are inside the spread one build shows between runs, so neither is shown to be a code difference: a single run of these sets
+cannot separate 2 questions, and two runs a build would. Standard on the tables is 136, not the 138 written earlier that day from
+e5c0a69a's slices.
+
+**What it did not settle.** The golden's one differing search: whether it is the library's state after two runs stopped by a test app
+or a first-search race; one final-code golden on a fresh Simulator settles it (about 1 hour 40 minutes).
+
+**Run notes.** Two Simulators answering with Apple's model at once crashed the Simulator's services at 11:01 (swap 5 to 8 GiB) and
+Apple's model daemon several times; one Simulator at a time (run4.sh to run6.sh) ran clean. Paused 13:30 to 13:50 for the Silent
+Storm session's Simulator time; its hidden test bundle counted as a game until run6.sh left it out at that session's request.

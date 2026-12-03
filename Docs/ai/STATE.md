@@ -1,6 +1,6 @@
 # Current State
 
-Updated: 2026-12-02 (5.9 tagged v5.9.0 with a GitHub pre-release, staged in App Store Connect with build 514 and waiting for his Submit; every 5.9 measurement done and recorded)
+Updated: 2026-12-02 21:00 (5.9 tagged v5.9.0, staged with build 514, waiting for his Submit; every 5.9 figure measured on the final code; final build on his iPhone and Mac)
 Branch/worktree: `main`, primary checkout
 Last verified commit: 9c50ff59 (build 514, tag `v5.9.0`); docs since then only
 
@@ -19,26 +19,27 @@ pass first. Two standing objectives continue after it: the same documents and qu
 | 5.9 | Build 514 from 9c50ff59 attached to both records, read back 2026-12-02: iOS and macOS PREPARE_FOR_SUBMISSION, release AFTER_APPROVAL. English and seven languages on both, read back equal 2026-12-01. Submit gate 0 FAIL, 1 WARN (the tag, now made), 153 PASS |
 | Tag and release | `v5.9.0` at 9c50ff59 on origin; GitHub release "OpenIntelligence v5.9 (iOS & macOS)" is a **pre-release**, v5.8.0 stays Latest (the Latest release is the version that is live) |
 | `Docs/SHIPPED_VERSION.json` | app_store 5.8, preparing 5.9, in_review empty: correct until he submits |
-| His devices | iPhone 5.9 (1954.10534) and Mac 5.9 (1954.010400), both 8f0997fa: without 9dea14f0's Mac library prompts and the final What's New figures |
+| His devices | iPhone 5.9 (1971.21213) = aab6cf6 and Mac 5.9 (1962.021213) = 9c50ff59, installed 2026-12-02 12:13 and 12:15; aab6cf6 has 9c50ff59's app code (no diff under OpenIntelligence/ or the project) |
 
-**5.9 against 5.8, iOS 27 Simulator, Apple's model, one run per build** [measured; ledger entries "Ask twice on 5.9's
-final code", "Table questions on 5.9's final code", "5.9's named-value rule and yes/no questions", "The table import fix
-bounded to Vision's box"]. Build 514 (9c50ff59) is the app code of 9dea14f0 plus What's New and version-history text.
-"Final" is d4636355 (app code 9dea14f0); a figure from an earlier commit is named, with why it still holds:
+**5.9 against 5.8, every figure on the final code, iOS 27 Simulator, Apple's model, one run per build** [measured;
+ledger entries "Ask twice on 5.9's final code", "Table questions on 5.9's final code", "Everything on 5.9's final code"].
+Build 514 (9c50ff59) is the app code of 9dea14f0 plus What's New and version-history text; "final" is 9c50ff59, or d4636355
+where the row says so (app code 9dea14f0, the same answer code):
 
-| Test | 5.8 | 5.9 | 5.9 code |
+| Test | 5.8 | 5.9 final | Read |
 |---|---|---|---|
-| 20 questions asked twice, Standard | 38 of 40 | 39 | final |
-| Same, earlier turns kept | 36 | 40 | final |
-| Same, Deep Think | 35 | 40 | final |
-| Same, Maximum | 40 | 38 | final |
-| 158 table questions, Standard | 135 | 138 | slices 0-1 on e5c0a69a, 2-3 final; the only answer change between them is the yes/no rule, and none of the 158 is a yes/no question |
-| 158 table questions, Deep Think | 139 | 139 (about 137 by hand: two of the three wins are lenient scoring) | final |
-| QASPER yes/no, 88 asks | 62 | 62 | the variant applied as 830b7efe (gate run of `2026-11-30-named-rule`) |
-| QASPER other 59 questions, 118 asks | 51 | 55 | e5c0a69a; none of the 59 starts with a word of `RAGService.asksYesOrNo`'s list, so 830b7efe does not change their prompts |
-| Import page-image checks, 515 | 439 | 445 (Table 7 8 of 8, was 2) | e5c0a69a; no import code changed since |
-| Retrieval golden 330, parsing golden 13 | | identical | b2d121fc; not re-run since the PDF table import changed |
-| Unit suite | | 1,963 run, 23 skipped, 0 failures | 9dea14f0 (the other session's report of 2026-12-01; the same count on 8f0997fa in `2026-11-30-named-rule/findings.md`) |
+| 20 questions asked twice, Standard | 38 of 40 | 39 | d4636355 |
+| Same, earlier turns kept | 36 | 40 | d4636355 |
+| Same, Deep Think | 35 | 40 | d4636355 |
+| Same, Maximum | 40 | 38 | d4636355 |
+| 158 table questions, Standard | 135 | 136 | slices 0-1 today 69 of 80, 2-3 on 2026-12-01 67 of 78 |
+| 158 table questions, Deep Think | 139 | 139 (about 137 by hand) | d4636355 |
+| QASPER yes/no, 88 asks | 62 | 59 | 1 under the run's line of 60; the final's four runs 15, 14, 14, 16 against 5.8's 14 to 17: inside one build's spread (+2 / -3, p 1.00) |
+| QASPER other 59 questions, 118 asks | 51 | 49 | 2 under the line of 51; e5c0a69a sends the same prompts and got 55, so one run moves by about 6 (+8 / -10 against 5.8, p 0.81) |
+| Import page-image checks, 515 | 439 | 445, every stored passage identical to e5c0a69a (8 of 8 files) | passes |
+| Retrieval golden, 330 searches | | 329 identical to 5.8 | 1 differs: the run's first search, markdown papers only, same passages and scores reordered with 3 duplicate rows gone; no retrieval code changed after b2d121fc; open (one fresh golden settles it, about 1 h 40 min) |
+| Import recorder 32, parsing recorder 13 | | identical to 5.8 | passes |
+| Unit suite | | 1,963 run, 23 skipped, 0 failures | 9dea14f0 |
 
 Not measured on 5.9: an iPhone, Private Cloud Compute (the Simulator cannot reach it), any question set beyond these.
 The Deep Think table drop measured on b2d121fc in the 5.9 suite (131 against 139) is not on the final code; a
