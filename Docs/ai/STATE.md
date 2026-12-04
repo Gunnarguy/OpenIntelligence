@@ -111,8 +111,7 @@ row on the release. About 70 v5.8 rows stay open, most needing his phone (`Bench
 
 ## Blockers / Unknowns
 
-- His decision: ship ed0be306 in 5.9 (push without `[ci skip]`, a new build attached in place of 514, the tag moved)
-  or ship 514 as is and carry the fix to the next version. Nothing pushed or built in the cloud yet.
+- Decided: ed0be306 ships in 5.9 (Exact Next Action 2). Nothing pushed or built in the cloud yet.
 - Open from the fix: "What page are the sterilization instructions on?" answers 241 (Korean) not 17. Page 17's list items
   carry no section because `SemanticChunker`'s heading carrier is separate from `SectionScope`; verify by reading the
   stored passages of page 17 in `/private/tmp/oi-ifu/fin2`.
@@ -156,10 +155,14 @@ row on the release. About 70 v5.8 rows stay open, most needing his phone (`Bench
 
 1. **His:** open the app on his iPhone (build 1974.31714), re-import "Urology Hardware.pdf", ask "What page is cleaning
    on?" in Standard and Deep Think; page 16 in both is the device check for the Notion row above.
-2. **His word:** whether ed0be306 ships in 5.9. If yes: write the decision rules, re-run every benchmark set on ed0be306
-   against 9c50ff59 in a new `BenchmarkRuns/2026-12-0x-manual-fix/` folder (about a day of Mac time, `testing-routes`
-   skill), add the fix to `Docs/USER_CHANGELOG.md` and `WHATS_NEW.md`, then push and start a build at his word and attach
-   it in place of 514. If no: Submit 514 as is, and the fix waits for the next version's `CHANGELOG.md` heading.
+2. **Decided 2026-12-03, his words "Yes, new build":** ed0be306 ships in 5.9 in place of build 514. That answer was to
+   "If yes, I run the full benchmarks on it, then push and attach a new build in place of 514", so it covers the benchmark
+   re-run, pushing main, starting an Xcode Cloud build and attaching it to both 5.9 records. Order: write the decision
+   rules first in a new `BenchmarkRuns/2026-12-03-manual-fix/README.md`; re-run every set `BenchmarkRuns/2026-12-02-59-final/`
+   ran (its README and `handover4.sh` give the commands) on ed0be306, comparing with that folder's 9c50ff59 results;
+   add the fix to `Docs/USER_CHANGELOG.md` `## v5.9` and `WHATS_NEW.md`; a ledger entry; then push without `[ci skip]`,
+   attach the new build, read both records back. Moving the `v5.9.0` tag on origin is not covered: ask him. Submitting
+   stays his.
 3. **When he says he submitted:** read both records back (WAITING_FOR_REVIEW), record `in_review` in
    `Docs/SHIPPED_VERSION.json`, and ask whether he wants a release watcher like 5.8's. When live: the go-live steps
    under Active Constraints.
