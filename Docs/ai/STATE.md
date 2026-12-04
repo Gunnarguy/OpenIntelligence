@@ -1,15 +1,28 @@
 # Current State
 
-Updated: 2026-12-03 08:40 (5.9 tagged v5.9.0, staged with build 514, waiting for his Submit; every 5.9 figure measured on the final code; the retrieval golden's open search closed; final build on his iPhone and Mac)
+Updated: 2026-12-03 17:20 (the multi-language manual fix committed as ed0be306, not pushed, installed on his iPhone; build 514 at 9c50ff59 is still what is attached in App Store Connect and does not hold it)
 Branch/worktree: `main`, primary checkout
-Last verified commit: 9c50ff59 (build 514, tag `v5.9.0`); docs since then only
+Last verified commit: ed0be306
 
 ## Objective
 
-**Ship 5.9.** The code is final and measured. What is left is his: Submit in App Store Connect, and optionally his phone
-pass first. Two standing objectives continue after it: the same documents and question give the same, right answer
-(owner, 2026-11-20; plan `Docs/ai/plans/consistent-answers.md`), and releases that cost less to build than 5.8 did
-(`Docs/ai/RETRO_5.8.md`, nine of ten fixes built, the tenth, smaller releases, is his call).
+**Ship 5.9 with the multi-language manual fix.** He said the fix is for 5.9 ("Proceed, implement, and no, this is for
+5.9", 2026-12-03). It is committed on main as ed0be306 (`[ci skip]`, **not pushed**). Build 514 (9c50ff59), attached to
+both 5.9 records, does not contain it. Shipping it needs his word on two things: push, and a new Xcode Cloud build
+attached in place of 514 (the `v5.9.0` tag at 9c50ff59 would then be moved or replaced). Two standing objectives continue
+after it: the same documents and question give the same, right answer (`Docs/ai/plans/consistent-answers.md`), and
+releases that cost less to build than 5.8 did (`Docs/ai/RETRO_5.8.md`).
+
+**The fix (ed0be306), plan and results in `Docs/ai/plans/multilingual-manual-import.md`.** His Stryker manual "Urology
+Hardware.pdf" (246 pages, about 15 languages; the manufacturer's file, never commit it; copies in `/private/tmp/oi-ifu-q/fixtures/`
+and `/private/tmp/oi-ifu/`) answered "What page is cleaning on?" with page 98 (empty) in Standard and 244 (symbols glossary)
+in Deep Think on his phone. Right answer: PDF page 16 (printed 8), continuing on 17. Seven general causes fixed: headings
+in a font with no Unicode map (U+FFFD) now read by Vision; bold drawn twice stored once (`TextLayerRepair.swift`); a
+section title ends at the next heading, an empty page or a language change (`SectionScope.swift`); every evidence label
+carries the page, `(file, p.N)`, in Deep Think and Maximum too (`SessionEvidencePlan.sourceReference`); empty pages not
+stored as figures (`ImageUnderstandingService.isVisuallyBlank`, measured inside a 1% margin because a 269.972-point page's
+last pixel column renders grey); a source-only check that supports no claim is labelled `source_only_unsupported`;
+"fidelity" in the answer card renamed "passage match".
 
 ## Status
 
@@ -19,7 +32,7 @@ pass first. Two standing objectives continue after it: the same documents and qu
 | 5.9 | Build 514 from 9c50ff59 attached to both records, read back 2026-12-02: iOS and macOS PREPARE_FOR_SUBMISSION, release AFTER_APPROVAL. English and seven languages on both, read back equal 2026-12-01. Submit gate 0 FAIL, 1 WARN (the tag, now made), 153 PASS |
 | Tag and release | `v5.9.0` at 9c50ff59 on origin; GitHub release "OpenIntelligence v5.9 (iOS & macOS)" is a **pre-release**, v5.8.0 stays Latest (the Latest release is the version that is live) |
 | `Docs/SHIPPED_VERSION.json` | app_store 5.8, preparing 5.9, in_review empty: correct until he submits |
-| His devices | iPhone 5.9 (1971.21213) = aab6cf6 and Mac 5.9 (1962.021213) = 9c50ff59, installed 2026-12-02 12:13 and 12:15; aab6cf6 has 9c50ff59's app code (no diff under OpenIntelligence/ or the project) |
+| His devices | iPhone 5.9 (1974.31714) = ed0be306, installed 2026-12-03 17:14 over Wi-Fi, not yet opened. Mac 5.9 (1962.021213) = 9c50ff59, installed 2026-12-02 12:15 (no manual fix) |
 
 **5.9 against 5.8, every figure on the final code, iOS 27 Simulator, Apple's model, one run per build** [measured;
 ledger entries "Ask twice on 5.9's final code", "Table questions on 5.9's final code", "Everything on 5.9's final code"].
@@ -69,14 +82,26 @@ row on the release. About 70 v5.8 rows stay open, most needing his phone (`Bench
 
 | File | Why |
 |---|---|
-| `CHANGELOG.md` `## 5.9` | Every engineering change of 5.9 with evidence tags, including what was tried and taken out |
-| `Docs/USER_CHANGELOG.md` `## v5.9` | The user-facing notes; the GitHub pre-release carries them |
-| `BenchmarkRuns/LEDGER.md` | Every run since 5.8, one entry per folder (0 folders without one, 2026-12-02) |
-| `BenchmarkRuns/2026-12-01-59-close/` | The final table run: README rule, `run3.sh`, `out/`, `run-fin.json`, `score-deep.txt` |
-| `Docs/ai/plans/consistent-answers.md` | The 5.9 proposal, items 1 to 9, what was built and left out |
+| `Docs/ai/plans/multilingual-manual-import.md` | The manual fix: causes, results tables, "Found while measuring", open items |
+| `OpenIntelligence/Services/Document/Processing/SectionScope.swift`, `TextLayerRepair.swift` | New in ed0be306 |
+| `OpenIntelligenceTests/Services/Document/Processing/MultilingualManualImportTests.swift` | 14 tests for the fix; one opt-in through `TEST_RUNNER_OI_BLANK_PDF` |
+| `OpenIntelligence/Services/Document/Classification/ImageUnderstandingService.swift` | Empty-page filter before image description |
+| `CHANGELOG.md` `## 5.9` | Every engineering change of 5.9, the manual fix included. `Docs/USER_CHANGELOG.md` and `WHATS_NEW.md` do NOT mention the fix yet |
+| `BenchmarkRuns/LEDGER.md` | Every run since 5.8; the manual fix's measurements live in the plan and `/private/tmp/oi-ifu*`, not yet in a BenchmarkRuns folder |
 
 ## Verification
 
+- ed0be306, iOS 27 Simulator, Apple's model, six questions on the manual (`/private/tmp/oi-ifu-q/reach-finm.json` against
+  `reach-basem.json`): cleaning page 16 (Standard) and 16 and 17 (Deep Think), against no page on 9c50ff59; detergent
+  temperature, protein check, LOT symbol and first use right in both modes; sterilization answers 241 (the Korean page),
+  not 17 (2026-12-03).
+- Manual recorded on ed0be306 against 9c50ff59 (`/private/tmp/oi-ifu/{base,fin2}`): U+FFFD stored 953 to 0, doubled
+  tokens 2,287 to 0, empty-page figures 11 to 0, passages 1,168 to 1,179.
+- 223 of 223 tests in 15 affected classes passed; `MultilingualManualImportTests` 14 of 14 after the margin change;
+  `bash scripts/build_simulator_smoke.sh` -> BUILD SUCCEEDED, no warning that a from-scratch build of 9c50ff59 lacks
+  (129 sites there) (2026-12-03).
+- `python3 scripts/install_to_phone.py` -> "installed 5.9 (1974.31714) = ed0be306, not launched" (2026-12-03 17:14).
+- NOT run on ed0be306: the full benchmark sets (rule 6). Everything below is on 9c50ff59.
 - `gh release view v5.9.0` -> pre-release, tag v5.9.0; `git ls-remote --tags origin v5.9.0` -> 9c50ff59 (2026-12-02).
 - App Store Connect read (2026-12-02): both 5.9 records PREPARE_FOR_SUBMISSION, AFTER_APPROVAL, build 514.
 - `python3 scripts/evidence_reach.py answers /private/tmp/oi-tc-tables .../run-58.json .../run-59.json .../run-fin.json`
@@ -86,8 +111,15 @@ row on the release. About 70 v5.8 rows stay open, most needing his phone (`Bench
 
 ## Blockers / Unknowns
 
-- None for submitting. Left for his word: delete the Simulators "OI close A" and "OI close B" (both shut down) and
-  `/private/tmp/oi-close` and `/private/tmp/oi-tc-tables` (not done unattended).
+- His decision: ship ed0be306 in 5.9 (push without `[ci skip]`, a new build attached in place of 514, the tag moved)
+  or ship 514 as is and carry the fix to the next version. Nothing pushed or built in the cloud yet.
+- Open from the fix: "What page are the sterilization instructions on?" answers 241 (Korean) not 17. Page 17's list items
+  carry no section because `SemanticChunker`'s heading carrier is separate from `SectionScope`; verify by reading the
+  stored passages of page 17 in `/private/tmp/oi-ifu/fin2`.
+- One six-question run hung 2 hours in Vision layout analysis on page 128 while a full build ran beside it (swap 10.4 GB);
+  rerun alone it finished in 27 minutes. Environmental, not proven a defect.
+- Notion row 42b49a74d54f81c09aadea6ece199a89 (v5.9, In Progress) closes when his iPhone, after re-import, names page 16
+  in both modes AND every benchmark set is re-measured on ed0be306 with no loss beyond one build's spread.
 - The repository was out of iCloud sync on 2026-12-01 (144,448 files, 0 evicted); what removed the mark before is not
   known. Check `xattr -l . | grep ignore` first when reads stall.
 - Phone, seen 2026-12-01 by mirroring: a Deep Think answer left in the background was ended by iOS after about 35 s
@@ -122,10 +154,12 @@ row on the release. About 70 v5.8 rows stay open, most needing his phone (`Bench
 
 ## Exact Next Action
 
-1. **His:** Submit 5.9 in App Store Connect, both platforms (build 514 is attached). Optional before it: the phone pass
-   (https://claude.ai/artifact/G5EBhnCH3MfXeGmAdp9XDW), which is also what closes the 9 v5.9 rows.
-2. **When he says he submitted:** read both records back (WAITING_FOR_REVIEW), record `in_review` in
-   `Docs/SHIPPED_VERSION.json`, and ask whether he wants a release watcher like 5.8's.
-3. **When 5.9 is live:** the go-live steps under Active Constraints.
-4. After that, start from the roadmap's Future Backlog, not from what was just noticed; the next version needs a
-   `## 5.10` (or his number) heading in `CHANGELOG.md` first.
+1. **His:** open the app on his iPhone (build 1974.31714), re-import "Urology Hardware.pdf", ask "What page is cleaning
+   on?" in Standard and Deep Think; page 16 in both is the device check for the Notion row above.
+2. **His word:** whether ed0be306 ships in 5.9. If yes: write the decision rules, re-run every benchmark set on ed0be306
+   against 9c50ff59 in a new `BenchmarkRuns/2026-12-0x-manual-fix/` folder (about a day of Mac time, `testing-routes`
+   skill), add the fix to `Docs/USER_CHANGELOG.md` and `WHATS_NEW.md`, then push and start a build at his word and attach
+   it in place of 514. If no: Submit 514 as is, and the fix waits for the next version's `CHANGELOG.md` heading.
+3. **When he says he submitted:** read both records back (WAITING_FOR_REVIEW), record `in_review` in
+   `Docs/SHIPPED_VERSION.json`, and ask whether he wants a release watcher like 5.8's. When live: the go-live steps
+   under Active Constraints.
