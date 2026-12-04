@@ -1,5 +1,6 @@
 import NaturalLanguage
 import XCTest
+
 @testable import OpenIntelligenceEngine
 
 final class SemanticChunkerTests: XCTestCase {
@@ -31,6 +32,29 @@ final class SemanticChunkerTests: XCTestCase {
         XCTAssertEqual(chunks[0].metadata.totalChunks, 1)
     }
 
+    /// A text under `minSize` words becomes one passage, and it keeps the page it came from (5.9). It was always nil,
+    /// and 5.9's section scope cut buffers small often enough that a manual's table of contents lost its page.
+    func testASmallPassageKeepsItsPage() {
+        let first = "Table of Contents. Introduction 1. Your vehicle at a glance 2."
+        let second = "Safety features of your vehicle 3."
+        let text = first + "\n\n" + second
+        let secondStart = text.index(text.startIndex, offsetBy: first.count + 2)
+        let pages: [Int: Range<String.Index>] = [
+            6: text.startIndex..<text.index(text.startIndex, offsetBy: first.count),
+            7: secondStart..<text.endIndex,
+        ]
+
+        let chunks = chunker.chunkText(text, documentId: UUID(), pageNumbers: pages)
+
+        XCTAssertEqual(chunks.count, 1)
+        XCTAssertEqual(chunks[0].metadata.pageNumber, 6, "the page its first character is on")
+        XCTAssertNil(
+            chunker.chunkText(first, documentId: UUID()).first?.metadata.pageNumber, "no pages given, none invented")
+        XCTAssertEqual(
+            SemanticChunker.startPage(of: text, in: [9: secondStart..<text.endIndex]), 9,
+            "starts between pages: the lowest page given")
+    }
+
     func testChunkText_longTextChunking() {
         // Generate a text that exceeds the target/max size of a chunk
         var longText = ""
@@ -40,11 +64,11 @@ final class SemanticChunkerTests: XCTestCase {
 
         let documentId = UUID()
         var config = SemanticChunker.ChunkingConfig()
-        config.targetSize = 100 // Set a small target to ensure multiple chunks are created
+        config.targetSize = 100  // Set a small target to ensure multiple chunks are created
         config.minSize = 50
         config.maxSize = 150
         config.overlap = 20
-        config.useTopicDetection = false // Disable topic detection to simplify chunking logic for this test
+        config.useTopicDetection = false  // Disable topic detection to simplify chunking logic for this test
 
         let chunks = chunker.chunkText(longText, documentId: documentId, config: config)
 
@@ -105,8 +129,10 @@ final class SemanticChunkerTests: XCTestCase {
             XCTAssertGreaterThan(
                 last.metadata.endOffset, previous.metadata.endOffset,
                 "ending \(ending.debugDescription): the last passage lies inside the one before it")
-            let lastWords = last.content.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
-            XCTAssertTrue(lastWords.hasSuffix("by the operator"), "ending \(ending.debugDescription): the text's last words")
+            let lastWords = last.content.trimmingCharacters(
+                in: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters))
+            XCTAssertTrue(
+                lastWords.hasSuffix("by the operator"), "ending \(ending.debugDescription): the text's last words")
         }
     }
 
@@ -126,7 +152,8 @@ final class SemanticChunkerTests: XCTestCase {
             XCTAssertGreaterThan(chunks.count, 2)
             for chunk in chunks.dropLast() {
                 let end = text.index(text.startIndex, offsetBy: chunk.metadata.endOffset)
-                let cutsAWord = end < text.endIndex && end > text.startIndex
+                let cutsAWord =
+                    end < text.endIndex && end > text.startIndex
                     && !text[end].isWhitespace && !text[text.index(before: end)].isWhitespace
                 XCTAssertFalse(cutsAWord, "a passage ends inside a word: …\(chunk.content.suffix(24))")
             }
@@ -151,12 +178,16 @@ final class SemanticChunkerTests: XCTestCase {
     func testSnappingToAWordBoundary() {
         let text = "alpha bravo charlie"
         func at(_ offset: Int) -> String.Index { text.index(text.startIndex, offsetBy: offset) }
-        XCTAssertEqual(SemanticChunker.snappedToWordBoundary(at(8), in: text, within: 10), at(6), "back to bravo's start")
+        XCTAssertEqual(
+            SemanticChunker.snappedToWordBoundary(at(8), in: text, within: 10), at(6), "back to bravo's start")
         XCTAssertEqual(SemanticChunker.snappedToWordBoundary(at(5), in: text, within: 10), at(5), "already at a space")
-        XCTAssertEqual(SemanticChunker.snappedToWordBoundary(at(15), in: text, within: 10), at(12), "back to charlie's start")
+        XCTAssertEqual(
+            SemanticChunker.snappedToWordBoundary(at(15), in: text, within: 10), at(12), "back to charlie's start")
         let token = String(repeating: "x", count: 50)
         let middle = token.index(token.startIndex, offsetBy: 25)
-        XCTAssertEqual(SemanticChunker.snappedToWordBoundary(middle, in: token, within: 10), middle, "a token longer than the reach")
+        XCTAssertEqual(
+            SemanticChunker.snappedToWordBoundary(middle, in: token, within: 10), middle,
+            "a token longer than the reach")
     }
 
     /// A sentence starts at the start of the text, after a line break, or after a sentence's end, quotes allowed; not in
@@ -172,7 +203,9 @@ final class SemanticChunkerTests: XCTestCase {
 
         // A dot with no space after it is a number or an address, not a sentence's end; a CJK full stop needs no space.
         let numbers = "Pi is 3.14159 and the site is example.com today"
-        func index(in string: String, _ offset: Int) -> String.Index { string.index(string.startIndex, offsetBy: offset) }
+        func index(in string: String, _ offset: Int) -> String.Index {
+            string.index(string.startIndex, offsetBy: offset)
+        }
         XCTAssertFalse(SemanticChunker.canStartSentence(at: index(in: numbers, 8), in: numbers), "after 3.")
         XCTAssertFalse(SemanticChunker.canStartSentence(at: index(in: numbers, 38), in: numbers), "after example.")
         let japanese = "これは本です。次の文です"
@@ -181,7 +214,8 @@ final class SemanticChunkerTests: XCTestCase {
         XCTAssertTrue(SemanticChunker.canStartSentence(at: index(in: quoted, 6), in: quoted), "after 。 and 」")
         let hindi = "यह पहला वाक्य है। यह दूसरा"
         let afterDanda = hindi.index(after: hindi.firstIndex(of: "\u{0964}")!)
-        XCTAssertTrue(SemanticChunker.canStartSentence(at: hindi.index(after: afterDanda), in: hindi), "after । and a space")
+        XCTAssertTrue(
+            SemanticChunker.canStartSentence(at: hindi.index(after: afterDanda), in: hindi), "after । and a space")
     }
 
     /// Merging a small passage into the one before keeps both lists' order and leaves out repeats (5.7).
@@ -216,7 +250,9 @@ final class SemanticChunkerTests: XCTestCase {
             config: config
         )
 
-        XCTAssertTrue(chunks.isEmpty || (chunks.count == 1 && chunks.first?.content.isEmpty == true), "Chunking an empty string should return an empty array or a single empty chunk.")
+        XCTAssertTrue(
+            chunks.isEmpty || (chunks.count == 1 && chunks.first?.content.isEmpty == true),
+            "Chunking an empty string should return an empty array or a single empty chunk.")
     }
 
     func testChunkTextAsync_WithEmptyString_ReturnsEmptyArray() async {
@@ -236,7 +272,9 @@ final class SemanticChunkerTests: XCTestCase {
             config: config
         )
 
-        XCTAssertTrue(chunks.isEmpty || (chunks.count == 1 && chunks.first?.content.isEmpty == true), "Async chunking an empty string should return an empty array or a single empty chunk.")
+        XCTAssertTrue(
+            chunks.isEmpty || (chunks.count == 1 && chunks.first?.content.isEmpty == true),
+            "Async chunking an empty string should return an empty array or a single empty chunk.")
     }
 
     /// The preset values, as literals.
@@ -281,14 +319,17 @@ final class SemanticChunkerTests: XCTestCase {
         let text = "We use the SemanticChunker class with Foundation framework."
         let entities = chunker.extractEntities(text)
 
-        XCTAssertTrue(entities.contains("SemanticChunker"), "Should extract SemanticChunker as a technical term (PascalCase)")
+        XCTAssertTrue(
+            entities.contains("SemanticChunker"), "Should extract SemanticChunker as a technical term (PascalCase)")
     }
 
     func testExtractEntitiesCapitalizedNouns() {
         let text = "The Model Architecture ensures robust performance."
         let entities = chunker.extractEntities(text)
 
-        XCTAssertTrue(entities.contains("Model") || entities.contains("Architecture") || entities.contains("Model Architecture"), "Should extract Model Architecture as capitalized domain term")
+        XCTAssertTrue(
+            entities.contains("Model") || entities.contains("Architecture") || entities.contains("Model Architecture"),
+            "Should extract Model Architecture as capitalized domain term")
     }
 
     /// Words that open sentences are not names (5.7, roadmap row "Sentence-opening words like However

@@ -18,12 +18,14 @@ This document provides a chronological history of user-facing changes, highlight
 - **A value counts as found only where the document says what it is.**
 - **"Which document" answers name the file they came from.**
 - **Deep Think opens with the answer,** not the words of its own instruction.
+- **An answer the source check can't back up shows Unverified.** When the check finds none of an answer's claims in the passages it cites, the badge under the answer says Unverified, where before it could say the answer was verified.  The percentage in an answer's details, which is how close the passages were to your question, is now called passage match instead of fidelity.
 
 ### Documents
 
 - **New Library and Delete work again on the Mac.** In 5.8 they did nothing there, because the questions they ask were never shown.
 - **The same file gets the same summary every time you import it.** The exception is when your device is so busy that the summary times out, and then it's an extract from the document instead.
 - **Some PDF tables no longer come in with their columns merged.** 79% of 174 table checks on my eight test papers pass now (137), up from 75% (131).  Documents you already imported keep the old reading until you import them again.
+- **A manual printed in many languages gets the right page.** On a 246-page manual with the same instructions in about 15 languages, "What page is cleaning on?" named an empty page in Standard and the page of symbols at the back in Deep Think.  Now both name page 16, where the English cleaning section is.  The causes could turn up in any PDF, so each one is fixed for every file: a heading drawn in a font with no letters behind it is read by Vision instead of stored blank, bold text the PDF draws twice is stored once, a section's title ends at the next heading, at a blank page or at a page in another language, and a blank page isn't stored as a picture.  Deep Think and Maximum also see each passage's page number now, so they can name it.  A question about another section of the same manual still lands on that section in another language, so this isn't finished.  I measured it in the iOS 27 Simulator, and documents you already imported keep the old reading until you import them again.
 
 ### Privacy
 

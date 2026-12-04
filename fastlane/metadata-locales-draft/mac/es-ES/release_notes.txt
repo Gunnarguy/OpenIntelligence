@@ -29,6 +29,8 @@ TUS DOCUMENTOS
 
 • Algunas tablas de PDF llegaban con las columnas fusionadas, y los valores quedaban bajo los nombres equivocados. Ahora se importan enteras más tablas: el 79 % de 174 pruebas de tablas en mis ocho artículos de prueba (137), antes el 75 % (131).
 
+• Un manual impreso en muchos idiomas da la página correcta. En un manual de 246 páginas con las mismas instrucciones en unos 15 idiomas, «What page is cleaning on?» (¿en qué página está la limpieza?) señalaba una página equivocada. Ahora tanto Standard como Deep Think señalan la página 16, la sección de limpieza en inglés. Los documentos que ya has importado conservan la lectura anterior hasta que los vuelvas a importar.
+
 
 ADEMÁS
 

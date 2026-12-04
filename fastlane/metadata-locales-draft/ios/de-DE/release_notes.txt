@@ -27,6 +27,8 @@ DEINE DOKUMENTE
 
 • Bei manchen PDF-Tabellen kamen die Spalten zusammengeführt an, sodass Werte unter den falschen Bezeichnungen standen. Jetzt werden mehr davon vollständig importiert: 79 % von 174 Tabellenprüfungen bei meinen acht Test-Papers (137), zuvor 75 % (131).
 
+• Ein Handbuch, das in vielen Sprachen gedruckt ist, liefert die richtige Seite. Bei einem 246-seitigen Handbuch mit denselben Anweisungen in etwa 15 Sprachen nannte „What page is cleaning on?“ (Auf welcher Seite steht die Reinigung?) eine falsche Seite. Jetzt nennen Standard und Deep Think beide Seite 16, den englischen Abschnitt zur Reinigung. Bereits importierte Dokumente behalten die alte Lesart, bis du sie erneut importierst.
+
 
 AUSSERDEM
 

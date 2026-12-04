@@ -162,6 +162,12 @@ final class WhatsNewStore: ObservableObject {
                         "79% of 174 table checks on my eight test papers pass now (137), up from 75% (131). Documents you already imported keep the old reading until you import them again."
                 ),
                 .init(
+                    symbol: "globe",
+                    title: "A manual printed in many languages gets the right page",
+                    detail:
+                        "On a 246-page manual in about 15 languages, \"What page is cleaning on?\" named the wrong page. Now Standard and Deep Think both name page 16, the English cleaning section. Documents you already imported keep the old reading until you import them again."
+                ),
+                .init(
                     symbol: "arrow.triangle.2.circlepath",
                     title: "The same file gets the same summary",
                     detail:

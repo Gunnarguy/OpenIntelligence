@@ -5,9 +5,9 @@
 //  Part of SemanticChunker, moved from SemanticChunker.swift on 2026-11-05 (5.8 split); only access keywords changed.
 //
 
+import Accelerate
 import Foundation
 import NaturalLanguage
-import Accelerate
 
 nonisolated extension SemanticChunker {
     // MARK: - Entity Extraction (Connective Tissue for GraphRAG)
@@ -33,7 +33,7 @@ nonisolated extension SemanticChunker {
         cachedNERTagger.string = text
 
         cachedNERTagger.enumerateTags(
-            in: text.startIndex ..< text.endIndex,
+            in: text.startIndex..<text.endIndex,
             unit: .word,
             scheme: .nameType,
             options: [.omitPunctuation, .omitWhitespace, .joinNames]
@@ -62,7 +62,7 @@ nonisolated extension SemanticChunker {
         if let regex = try? NSRegularExpression(pattern: technicalPattern, options: []) {
             let nsRange = NSRange(text.startIndex..., in: text)
             let matches = regex.matches(in: text, options: [], range: nsRange)
-            for match in matches.prefix(20) { // Limit to avoid runaway in code-heavy docs
+            for match in matches.prefix(20) {  // Limit to avoid runaway in code-heavy docs
                 if let range = Range(match.range, in: text) {
                     let term = String(text[range])
                     let key = term.lowercased()
@@ -79,7 +79,7 @@ nonisolated extension SemanticChunker {
         cachedLexicalTagger.string = text
 
         cachedLexicalTagger.enumerateTags(
-            in: text.startIndex ..< text.endIndex,
+            in: text.startIndex..<text.endIndex,
             unit: .word,
             scheme: .lexicalClass,
             options: [.omitPunctuation, .omitWhitespace]
@@ -89,15 +89,18 @@ nonisolated extension SemanticChunker {
             let word = String(text[range])
             // Check if it starts with capital but isn't all caps (proper noun heuristic)
             guard let first = word.first,
-                  first.isUppercase,
-                  word.count >= 3,
-                  word.count <= 30,
-                  word != word.uppercased() // Skip ALL CAPS
+                first.isUppercase,
+                word.count >= 3,
+                word.count <= 30,
+                word != word.uppercased()  // Skip ALL CAPS
             else { return true }
 
             let key = word.lowercased()
             // Skip common English words that happen to start sentences
-            let stopWords: Set<String> = ["the", "this", "that", "these", "those", "there", "then", "when", "where", "which", "what", "who", "how", "why"]
+            let stopWords: Set<String> = [
+                "the", "this", "that", "these", "those", "there", "then", "when", "where", "which", "what", "who",
+                "how", "why",
+            ]
             if !seen.contains(key), !stopWords.contains(key) {
                 seen.insert(key)
                 entities.append(word)
@@ -315,10 +318,12 @@ nonisolated extension SemanticChunker {
 
         var counts: [String: Int] = [:]
 
-        cachedKeywordTagger.enumerateTags(in: text.startIndex..<text.endIndex,
-                             unit: .word,
-                             scheme: .lemma,
-                             options: [.omitPunctuation, .omitWhitespace, .joinNames]) { lemmaTag, range in
+        cachedKeywordTagger.enumerateTags(
+            in: text.startIndex..<text.endIndex,
+            unit: .word,
+            scheme: .lemma,
+            options: [.omitPunctuation, .omitWhitespace, .joinNames]
+        ) { lemmaTag, range in
             // Determine POS for filtering
             let pos = cachedKeywordTagger.tag(at: range.lowerBound, unit: .word, scheme: .lexicalClass).0
             guard pos == .noun || pos == .verb || pos == .adjective else {
@@ -343,7 +348,7 @@ nonisolated extension SemanticChunker {
                 if let range = Range(match.range, in: text) {
                     let phrase = String(text[range]).lowercased()
                     if phrase.count > 5, phrase.count < 40 {
-                        counts[phrase, default: 0] += 2 // Boost multi-word phrases
+                        counts[phrase, default: 0] += 2  // Boost multi-word phrases
                     }
                 }
             }
@@ -355,7 +360,7 @@ nonisolated extension SemanticChunker {
         for spec in specs {
             // Use uppercase for spec values (more recognizable)
             let specKey = spec.value.uppercased()
-            counts[specKey, default: 0] += 3 // Boost specs even higher than phrases
+            counts[specKey, default: 0] += 3  // Boost specs even higher than phrases
         }
 
         // Return more keywords for richer corpus vocabulary (up to 2x requested).
@@ -420,6 +425,13 @@ nonisolated extension SemanticChunker {
         Log.debug("[SemanticChunker] Chunks with numeric data: \(withNumeric)", category: .ingestion)
     }
 
+    /// The page whose range holds the first character of `text`, or the lowest page given when none does (the text
+    /// starts on a separator between pages); nil when no pages are given.
+    static func startPage(of text: String, in pageNumbers: [Int: Range<String.Index>]?) -> Int? {
+        guard let pageNumbers, !pageNumbers.isEmpty else { return nil }
+        return pageNumbers.filter { $0.value.contains(text.startIndex) }.keys.min() ?? pageNumbers.keys.min()
+    }
+
     /// Create a single chunk for very small documents
     func createSingleChunk(
         _ text: String,
@@ -441,13 +453,16 @@ nonisolated extension SemanticChunker {
             documentId: documentId,
             chunkIndex: 0,
             totalChunks: 1,
-            pageNumber: nil,
+            // The page the text starts on. Until 5.9 this was always nil, so any buffer under `minSize` words lost its
+            // page; 5.9's section scope cuts the buffer at every section end, which made such small buffers common (a
+            // table of contents of 2024-sportage.pdf lost p.6, BenchmarkRuns/2026-12-03-manual-fix).
+            pageNumber: Self.startPage(of: text, in: pageNumbers),
             sectionTitle: nil,
             sectionPath: [],  // No section hierarchy for single-chunk docs
             wordCount: wordCount,
             characterCount: text.count,
             topKeywords: keywords,
-            semanticDensity: 0.5, // Default for single chunk
+            semanticDensity: 0.5,  // Default for single chunk
             hasNumericData: hasNumeric,
             hasListStructure: hasList,
             startOffset: 0,
@@ -465,7 +480,7 @@ nonisolated extension SemanticChunker {
             content: text,
             parentContent: text,
             metadata: metadata,
-            embedding: nil // Will be added later by RAGService
+            embedding: nil  // Will be added later by RAGService
         )
     }
 }

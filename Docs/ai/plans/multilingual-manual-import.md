@@ -140,6 +140,8 @@ The manual recorded on the final code: 1,179 passages, 0 U+FFFD, 0 doubled token
 hours inside Vision's layout analysis on page 128 while a full build ran beside it (swap at 10.4 GB); alone, the same
 code imported the whole manual twice, in 11 and 12 minutes.
 
+8. **A small passage has no page.** Found by the parsing recorder while the full sets ran (2026-12-03 23:36, `BenchmarkRuns/2026-12-03-manual-fix`): the table of contents of `2024-sportage.pdf` (page 6) became two passages with no page. `SemanticChunker.createSingleChunk`, used for any text under the chunker's minimum words, always set the page to nil; the section scope above cuts the paragraph buffer at every section end, so such small buffers became common. It now takes the page holding the text's first character (`startPage`), tested by `testASmallPassageKeepsItsPage`. The same recording on 9c50ff59 already had 10 passages with no page in that manual. The benchmark run was stopped and started again on the commit with this change, so every set measures the code that ships.
+
 Left as found, not fixed here: Standard's LOT answer lists the batch code and then says "The excerpts do not state what
 the LOT symbol means", the wording the named-value rule in Standard's prompt asks for (`RAGService+QueryAnswer.swift:462`)
 written by the model beside the value it had found. Seen in one run and not in the final run: noted, not a 5.9 fix.

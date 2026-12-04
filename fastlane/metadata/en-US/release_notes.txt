@@ -29,6 +29,8 @@ YOUR DOCUMENTS
 
 • Some PDF tables came in with their columns merged, so values sat under the wrong names.  More of them import whole now: 79% of 174 table checks on my eight test papers (137), up from 75% (131).
 
+• A manual printed in many languages gets the right page.  On a 246-page manual with the same instructions in about 15 languages, "What page is cleaning on?" named the wrong page, and now Standard and Deep Think both name page 16, the English cleaning section.  Documents you already imported keep the old reading until you import them again.
+
 
 ALSO
 

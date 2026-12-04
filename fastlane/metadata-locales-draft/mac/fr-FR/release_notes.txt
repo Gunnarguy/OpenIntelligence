@@ -29,6 +29,8 @@ VOS DOCUMENTS
 
 • Certains tableaux PDF arrivaient avec des colonnes fusionnées, et des valeurs se retrouvaient sous les mauvais intitulés. Davantage sont maintenant importés en entier : 79 % des 174 contrôles de tableaux sur mes huit articles test (137), contre 75 % (131).
 
+• Un manuel imprimé en de nombreuses langues donne la bonne page. Sur un manuel de 246 pages qui contient les mêmes instructions dans environ 15 langues, « What page is cleaning on? » (à quelle page se trouve le nettoyage ?) renvoyait à la mauvaise page. Désormais, Standard et Deep Think indiquent tous les deux la page 16, la section anglaise sur le nettoyage. Les documents déjà importés gardent l'ancienne lecture jusqu'à ce que vous les importiez à nouveau.
+
 
 AUSSI
 

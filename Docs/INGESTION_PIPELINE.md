@@ -1689,6 +1689,10 @@ on?" with its symbols glossary on page 244, on the owner's iPhone on 2026-12-03 
   another language than the heading's page (`NLLanguageRecognizer`, 120 characters and 80% at least); the paragraph
   buffer is cut there too, so `SemanticChunker`'s own heading detection cannot carry the title past it. The import logs
   "Sections ended before the next readable heading" with the count for each reason.
+  A cut buffer can hold fewer words than `SemanticChunker`'s minimum; it then becomes one passage through
+  `createSingleChunk`, which gave every such passage no page until 2026-12-03 (`SemanticChunker.startPage`: the page
+  holding its first character now). Found by the parsing recorder: the table of contents of `2024-sportage.pdf` lost p.6
+  [measured: `BenchmarkRuns/2026-12-03-manual-fix`, evidence_level: measured, confidence: high].
 - **Empty pages.** A page with no text is rendered whole for image analysis (`extractImagesFromPDFPage`, strategy 2),
   and an empty one was described by the model as "A blank white rectangle" and stored as a figure passage: 11 of the
   manual's pages, one cited as the page of the cleaning steps. `ImageUnderstandingService.analyzeDocumentImages` now

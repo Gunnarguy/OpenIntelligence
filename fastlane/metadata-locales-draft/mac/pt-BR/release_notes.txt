@@ -29,6 +29,8 @@ SEUS DOCUMENTOS
 
 • Algumas tabelas de PDF chegavam com as colunas mescladas, e os valores ficavam sob os nomes errados. Agora mais delas são importadas inteiras: 79% de 174 checagens de tabelas nos meus oito artigos de teste (137), antes 75% (131).
 
+• Um manual impresso em muitos idiomas dá a página certa. Em um manual de 246 páginas com as mesmas instruções em cerca de 15 idiomas, “What page is cleaning on?” (em que página está a limpeza?) apontava a página errada. Agora tanto o Standard quanto o Deep Think apontam a página 16, a seção de limpeza em inglês. Os documentos que você já importou mantêm a leitura antiga até serem importados de novo.
+
 
 TAMBÉM
 

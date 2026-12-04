@@ -195,6 +195,7 @@ Private Cloud Compute is on. Questions too big for the on-device model can be wr
 - **Promotional text, 2026-12-01, both platforms:** "Tap a citation and your document opens with the exact words highlighted.  Ask about one document and only that document is read.  Needs Apple Intelligence." Two full sentences, no figures and no version number, as he chose for 5.8 ("the owner's pick", 2026-11-20); the second is 5.9's own.
 - **Description, 2026-12-01:** `MEASURED IN 5.8` is `MEASURED`: 20 test questions asked twice in Standard and Deep Think, 89% of passages highlighted (5.8's result, named so), 86% of 515 import checks (445). The numbers-kept figure is gone because it was not measured again. 3,989 characters. Every figure is in `Docs/ai/CLAIMS.json`.
 - **Languages, 2026-12-01:** de-DE, fr-FR, es-ES, pt-BR, ja, zh-Hans, zh-Hant in `fastlane/metadata-locales-draft/`, with release notes new that day; drafted by one agent and read against the English by another, not by a native speaker. Follow-up and "which document" detection match English questions only (`pointsBack`, `asksWhichDocument`), so those notes say English questions.
+- **The manual fix line, 2026-12-03:** one YOUR DOCUMENTS bullet ("A manual printed in many languages gets the right page") added to the release notes in English and the seven languages, iOS and macOS, at the owner's word ("Yes, add it everywhere"), to ship with a new build in place of 514. Written by one agent and read against the English by a second, which found two errors (pt-BR lost "both"; es-ES used the Latin American past tense) and five phrasings, all applied; not read by a native speaker. The manual is not named (his work document). Claims entry `manual-right-page-notes`. Uploaded: only if every benchmark set passes on ed0be306 (`BenchmarkRuns/2026-12-03-manual-fix`).
 
 **Release notes (`fastlane/metadata/`, the macOS copy; `fastlane/metadata-ios/` is the same without the first YOUR DOCUMENTS bullet, which is about the Mac):**
 
@@ -229,6 +230,8 @@ YOUR DOCUMENTS
 • Importing the same file twice writes the same summary.  Two imports used to get two different summaries, so two libraries with the same files didn't answer alike.
 
 • Some PDF tables came in with their columns merged, so values sat under the wrong names.  More of them import whole now: 79% of 174 table checks on my eight test papers (137), up from 75% (131).
+
+• A manual printed in many languages gets the right page.  On a 246-page manual with the same instructions in about 15 languages, "What page is cleaning on?" named the wrong page, and now Standard and Deep Think both name page 16, the English cleaning section.  Documents you already imported keep the old reading until you import them again.
 
 
 ALSO

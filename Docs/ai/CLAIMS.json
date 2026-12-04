@@ -497,6 +497,31 @@
       ],
       "derivation": "445/515 = 86.4%; 439/515 = 85.2%",
       "status": "verified"
+    },
+    {
+      "id": "manual-right-page-notes",
+      "claim": "On a 246-page manual with the same instructions in about 15 languages, \"What page is cleaning on?\" named the wrong page, and now Standard and Deep Think both name page 16, the English cleaning section",
+      "files": [
+        "fastlane/metadata/en-US/release_notes.txt",
+        "fastlane/metadata-ios/en-US/release_notes.txt"
+      ],
+      "kind": "measured",
+      "evidence": [
+        {
+          "path": "Docs/ai/plans/multilingual-manual-import.md",
+          "contains": "a 246-page instructions-for-use manual holding the"
+        },
+        {
+          "path": "Docs/ai/plans/multilingual-manual-import.md",
+          "contains": "same booklet in about 15 languages"
+        },
+        {
+          "path": "Docs/ai/plans/multilingual-manual-import.md",
+          "contains": "gets page 16 in Standard and pages 16 and 17 in Deep Think"
+        }
+      ],
+      "note": "Before: page 98 (empty) in Standard and 244 (symbols glossary) in Deep Think on his iPhone (9c50ff59's code), no page in either mode in the iOS 27 Simulator. After: ed0be306 in the iOS 27 Simulator; his iPhone check after re-import is still open. The manual is not named in public copy.",
+      "status": "verified"
     }
   ]
 }
