@@ -2419,3 +2419,41 @@ six differences not traced to a summary]`
 **Run notes.** golden.sh ran steps 1 to 4 (fin2 23:24 to 01:09, 58b 01:16 to 02:52); fin3.sh, step 5, was added before it ran (fin3
 06:35 to 08:22). The heartbeat fired hours late overnight (02:52 to 06:25 idle), so step 5 started at 06:27. Simulators and
 /private/tmp/oi-gf-* deleted by the scripts; 28 GiB free after.
+
+### 2026-12-03 to 12-05 The multi-language manual fix on every set (`2026-12-03-manual-fix`, `2026-12-04-1619-answer-modes-twice-standard-shipped-mf`, `2026-12-04-1643-answer-modes-twice-deepThink-shipped-mf`, `2026-12-04-1726-answer-modes-twice-maximum-shipped-mf`, `2026-12-04-1757-answer-modes-twice-standard-shipped-mfk`, `2026-12-05-0728-answer-modes-twice-standard-shipped-mfr`)
+
+Owner, 2026-12-03, to "If yes, I run the full benchmarks on it, then push and attach a new build in place of 514": "Yes, new build".
+fc162189 (ed0be306's manual fix plus `SemanticChunker.startPage`, which this run's own parsing recorder made necessary) against
+9c50ff59 (build 514's source), iOS 27.0 Simulator, Apple's model, window 8,192, patched copies, one Simulator answering at a time;
+rule in the folder's README, written before any build; every reading in `SCORES.md`. `[evidence_level: measured, confidence: medium:
+one run per build, except QASPER yes/no (two)]`
+
+| Set | 9c50ff59's code | fc162189 | Line | Result |
+|---|---|---|---|---|
+| 20 questions asked twice, Standard | 39 of 40 | 40 (the 12-05 rerun; 25 of 25 imported) | 36 | passes |
+| Same, memory kept | 40 | 40 | 37 | passes |
+| Same, Deep Think | 40 | 40 | 37 | passes |
+| Same, Maximum | 38 | 40 | 35 | passes |
+| 158 table questions, Standard | 136 | 142 | 131 | passes (slices 0-1: 73 against 69, +4 / -0) |
+| 158 table questions, Deep Think | 139 | 135 | 134 | passes by one (+1 / -5, p 0.22; four of the five among the 26 known to flip, the fifth a wrong row) |
+| QASPER yes/no, 88 asks | 59 | 55 | 55 | passes at the line (+3 / -7 questions, p 0.34; runs 14, 13, 15, 13 against 15, 14, 14, 16) |
+| QASPER other 59, 118 asks | 49 | 47 | 43 | passes (+6 / -6) |
+| Page-image checks, 515 | 445 | 445 | 445 | passes; 22 passages gained a page, 2 lost a bogus section label, no text changed |
+| Import and parsing recorders | | page gained, never-ending section label dropped, blank page not stored, or a date resolved on another day | read | passes; the date items differ the same way for 9c50ff59 recorded two days apart |
+| Retrieval golden, fresh import against 9c50ff59's fresh import | 32 of 330 differ (two fresh 9c50ff59 imports) | 39 differ, 34 of them include 2024-sportage.pdf, the one document whose passages changed | 40, or over it only through changed documents | passes |
+| Retrieval golden, 9c50ff59 searching fc162189's library | | 330 of 330 identical | 329 | passes |
+| Unit suite | 1,963 run, 0 failures (9dea14f0) | 1,979 run, 28 skipped, 1 failure (a timing test that fails 1 of 3 alone on 9c50ff59 too) | 0, or a flaky test | passes |
+
+**What it settled.** No set loses beyond one build's spread (ask twice 160 of 160 across the four modes, 9c50ff59's code 157); ed0be306's own parsing recorder found the one defect the fix made common (a
+passage under the chunker's minimum words got no page, now `startPage`), and fc162189 has no passage without a page in the Sportage
+manual where 9c50ff59 had 10. The fix changes what is imported, not how it is searched (shared-library golden 330 of 330).
+
+**What it did not settle.** Two sets sit at their lines (Deep Think tables 135 against 134, QASPER yes/no 55 against 55), each inside
+one build's spread but not separated from 9c50ff59 by one run. Not measured: an iPhone, Private Cloud Compute, the manual on his phone
+after re-import (the Notion row's device check).
+
+**Run notes.** run.sh on ed0be306 was stopped at 23:48 for the page defect; run2.sh, run3.sh on fc162189. Lost time: an `rm -rf` held
+the session at a permission prompt 00:15 to 07:50 (12-04), disk-floor waits about 6 h (swap at 12 to 18 GB, Kobra Kommander at 9.6 GB),
+a game 19:14 to 01:19, and two sweeps by an unidentified process that deleted the run's Simulators (16:26:50 and 19:23:35, 12-04);
+`simwatch.sh` recreates them. The first Standard ask-twice run imported 20 of 25 fixtures (embedder not yet loaded: the start-up race on
+the board) and is set aside.

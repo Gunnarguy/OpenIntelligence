@@ -116,6 +116,9 @@ Cloud traps:
   - Flaky, 1 of 3 in run 497, no message, passed in 498: `ShortcutsActionTests.testAskAboutADocumentRestsOnlyOnThatDocument`.
     Watch for it again. Also flaky: `WatchedFolderPathTests.testADocumentTwoFilesShareStaysWhenOneChanges`, 1 of 3 in
     run 499 with no message, passed in 496 to 498 (it waits on imports in the shared test host; it reads no note).
+- Flaky on the local iOS 27 Simulator under load: `SyncPassOffMainThreadTests.testASyncPassWaitingOnAHeldFileLeavesTheMainThreadFree`
+  (counts main-actor turns during a held-file wait; needs more than 4). Failed once in the full suite on fc162189 (1 turn in 6 s)
+  and 1 of 3 alone on 9c50ff59 (3 turns in 1.5 s), passed the other runs (2026-12-05, `BenchmarkRuns/2026-12-03-manual-fix`).
 - A local "Simulator 240 run" covers only the classes it names. Compare a new red run with the last one
   (`watch --against`) before calling anything a regression.
 - Printed lines come from the log bundle (about 0.5 MB). Some runs have none (497): `xcloud.py logs` then reads the

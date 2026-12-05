@@ -26,6 +26,8 @@ last pixel column renders grey); a source-only check that supports no claim is l
 
 ## Status
 
+**Benchmarks done 2026-12-05 07:38: fc162189 passes every set** (`BenchmarkRuns/2026-12-03-manual-fix/SCORES.md`, ledger "The multi-language manual fix on every set"): ask twice 160 of 160 (9c50ff59's code 157), Standard tables 142 (136), Deep Think tables 135 (139, line 134), QASPER yes/no 55 (59, line 55), QASPER other 47 (49), page-image checks 445 (445), retrieval golden 330 of 330 on a shared library, unit suite one flaky timing test (fails on 9c50ff59 too). fc162189 = ed0be306 + `SemanticChunker.startPage` (a small passage kept no page; found by this run's parsing recorder) + the user notes and the store line in eight languages. His answers 2026-12-03: move the `v5.9.0` tag to the new build's commit ("Yes, move it"); the store What's New in all eight languages ("Yes, add it everywhere").
+
 | | |
 |---|---|
 | Live on the App Store | 5.8, build 509 (8e148387, tag `v5.8.0`, GitHub Latest), the Mac since 2026-11-20, iPhone and iPad since 2026-11-21 |
