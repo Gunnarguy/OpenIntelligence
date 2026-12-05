@@ -29,7 +29,7 @@ last pixel column renders grey); a source-only check that supports no claim is l
 | 5.9 | Build 515 from 7eb595b1 attached to both records, read back 2026-12-05 07:53: iOS and macOS PREPARE_FOR_SUBMISSION, release AFTER_APPROVAL, build VALID. What's New with the manual line written in English and seven languages on both, read back 8 of 8 equal per platform. Submit gate 0 FAIL, 0 WARN, 154 PASS (07:53) |
 | Tag and release | `v5.9.0` moved to 7eb595b1 on origin 2026-12-05 at his word ("Yes, move it"; was 9c50ff59); GitHub release "OpenIntelligence v5.9 (iOS & macOS)" is still a **pre-release**, its text updated to build 515, 107 commits, the manual notes and the re-measured figures; v5.8.0 stays Latest |
 | `Docs/SHIPPED_VERSION.json` | app_store 5.8, preparing 5.9, in_review empty: correct until he submits |
-| His devices | iPhone 5.9 (1974.31714) = ed0be306 (the fix without `startPage`), installed 2026-12-03, not yet opened. Mac 5.9 (1962.021213) = 9c50ff59 (no manual fix) |
+| His devices | iPhone 5.9 (1979.50755) = da7258d3 (build 515's app code), installed 2026-12-05 07:55 over Wi-Fi, not yet opened. Mac 5.9 (1962.021213) = 9c50ff59 (no manual fix) |
 
 **5.9 against 5.8, every figure on the final code, iOS 27 Simulator, Apple's model, one run per build** [measured;
 ledger entries "Ask twice on 5.9's final code", "Table questions on 5.9's final code", "Everything on 5.9's final code"].
@@ -150,6 +150,6 @@ row on the release. About 70 v5.8 rows stay open, most needing his phone (`Bench
 
 ## Exact Next Action
 
-1. **His:** submit 5.9 in App Store Connect (build 515 on both records). The device check for Notion row 42b49a74d54f81c09aadea6ece199a89 is still his: on his iPhone, re-import "Urology Hardware.pdf" and ask "What page is cleaning on?" in Standard and Deep Think; page 16 in both closes the row (its benchmark half is met). Best with a build of 7eb595b1 installed first (`python3 scripts/install_to_phone.py`): the phone holds ed0be306, which lacks `startPage`.
+1. **His:** submit 5.9 in App Store Connect (build 515 on both records). The device check for Notion row 42b49a74d54f81c09aadea6ece199a89 is still his: on his iPhone, re-import "Urology Hardware.pdf" and ask "What page is cleaning on?" in Standard and Deep Think; page 16 in both closes the row (its benchmark half is met). The phone has build 515's app code since 07:55 (1979.50755).
 2. **When he says he submitted:** read both records back (WAITING_FOR_REVIEW), record `in_review` in `Docs/SHIPPED_VERSION.json`, and ask whether he wants a release watcher like 5.8's. When live: the go-live steps under Active Constraints (the pre-release becomes Latest).
 3. Scratch to clear at his word (a delete prompts): `/private/tmp/oi-mf` (two builds, about 7 GB) and the Simulators "OI mf A/B/C" (erased, 17 MB each). Open: the sterilization question still answers the Korean page 241; Deep Think's table answer "Flu under CV (%)" read the row above in this run (one question, not traced to the fix).
