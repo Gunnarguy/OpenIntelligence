@@ -1,8 +1,8 @@
 # Current State
 
-Updated: 2026-12-05 08:00 (the manual fix shipped to App Store Connect: every benchmark set passed on fc162189, pushed as 7eb595b1, build 515 attached to both 5.9 records and read back, store What's New in eight languages written, `v5.9.0` moved, submit gate 0 FAIL)
+Updated: 2026-12-08 09:35 (5.9 still not submitted: the submit gate reads 0 FAIL, 0 WARN, 154 PASS at 09:31; scratch and side sessions cleared; nothing in flight)
 Branch/worktree: `main`, primary checkout
-Last verified commit: 7eb595b1
+Last verified commit: 151f2206
 
 ## Objective
 
@@ -109,6 +109,7 @@ row on the release. About 70 v5.8 rows stay open, most needing his phone (`Bench
 ## Blockers / Unknowns
 
 - Done 2026-12-05: fc162189 passed every set; 7eb595b1 pushed; build 515 attached to both 5.9 records; submitting is his.
+- Answer-quality drops on fc162189 against 9c50ff59 (Deep Think tables 135 v 139, QASPER yes/no 55 v 59, other 47 v 49) are each inside 9c50ff59's own run-to-run spread (yes/no per question: 3 better, 7 worse, p 0.34); three other sets rose. Settling them takes a back-to-back rerun of both builds, about 4 hours, and it runs only in the Mac's iOS 27 Simulator: Xcode Cloud has no Apple model (run 511) and `AnswerQualityEvaluationTests` reads fixtures through `#filePath`. Offered 2026-12-05; he has not asked for it.
 - Open from the fix: "What page are the sterilization instructions on?" answers 241 (Korean) not 17. Page 17's list items
   carry no section because `SemanticChunker`'s heading carrier is separate from `SectionScope`; verify by reading the
   stored passages of page 17 in `/private/tmp/oi-ifu/fin2`.
