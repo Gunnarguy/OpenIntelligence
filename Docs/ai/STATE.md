@@ -1,10 +1,12 @@
 # Current State
 
-Updated: 2026-12-08 09:35 (5.9 still not submitted: the submit gate reads 0 FAIL, 0 WARN, 154 PASS at 09:31; scratch and side sessions cleared; nothing in flight)
+Updated: 2026-12-08 11:55 (5.9 gets build 516 at his word: the Mac quit-on-close fix abcc0a81; release-build commit pushed to start Xcode Cloud; still not submitted)
 Branch/worktree: `main`, primary checkout
-Last verified commit: 151f2206
+Last verified commit: abcc0a81
 
 ## Objective
+
+**2026-12-08: build 516 replaces 515 in 5.9, for the Mac quit-on-close fix.** He found the Mac app kept running with no window after its window closed (the menu bar icon stayed, nothing quit it: `lsappinfo` BackgroundOnly, 15 h) and said "Yep" to fixing it in 5.9 as build 516. abcc0a81: `OpenIntelligenceMacAppDelegate.applicationShouldTerminateAfterLastWindowClosed` quits unless this Mac's engine is working, then quits after ten idle seconds; `MenuBarAsk` has a Quit button. Measured on his Mac (Debug 1982.081126): idle close ends the process in 1 s; a close during a leftover summary ended it 8.7 s after the work finished; he pressed the Quit button and it quit. Notion row 43049a74d54f81a793ade36dba8ef219 (v5.9, In Progress). Build 516's app code differs from 515 only in this fix (`MacServicesProvider.swift`, `MenuBarAsk.swift`, `RAGService.isAnalysingALibrary`, the user notes), so no benchmark set is rerun: nothing on the answer path changed. The store's What's New (8 languages) does not mention it.
 
 **5.9 with the multi-language manual fix is staged and waiting for his Submit.** Build 515 (7eb595b1; app code fc162189 = ed0be306's fix + `SemanticChunker.startPage`) is attached to both 5.9 records in place of 514, read back 2026-12-05 07:53; every benchmark set passed on fc162189 with the rule written first (`BenchmarkRuns/2026-12-03-manual-fix`, ledger "The multi-language manual fix on every set"). Two standing objectives continue: the same documents and question give the same, right answer (`Docs/ai/plans/consistent-answers.md`), and releases that cost less to build than 5.8 did (`Docs/ai/RETRO_5.8.md`).
 
@@ -150,6 +152,12 @@ row on the release. About 70 v5.8 rows stay open, most needing his phone (`Bench
   "280 (9.3)" is missed whole by both.
 
 ## Exact Next Action
+
+1. **Build 516:** Xcode Cloud starts on the push of the release-build commit after abcc0a81. When both builds are `VALID`, attach 516 to both 5.9 records (`PATCH /v1/appStoreVersions/<id>/relationships/build`, runbook "Staging a release without submitting it"; not `asc_prepare_release.rb --apply`, which would overwrite the eight-language What's New), read back, and run `zsh -ic 'python3 scripts/asc_submit_gate.py 5.9'`. The gate FAILs until `v5.9.0` points at 516's commit: moving the tag needs his word again (his "Yes, move it" was for 515). Then update the GitHub pre-release text to build 516.
+2. **His:** submit 5.9 once 516 is attached and the gate passes. The Urology manual device check (row 42b49a74d54f81c09aadea6ece199a89) is unchanged.
+3. Close row 43049a74d54f81a793ade36dba8ef219 when 516 (from the store or TestFlight) shows the same on his Mac; not verified anywhere yet: an import on another device while the Mac window closes, and the menu bar panel open during the wait.
+
+Earlier list (2026-12-08 09:35):
 
 1. **His:** submit 5.9 in App Store Connect (build 515 on both records). The device check for Notion row 42b49a74d54f81c09aadea6ece199a89 is still his: on his iPhone, re-import "Urology Hardware.pdf" and ask "What page is cleaning on?" in Standard and Deep Think; page 16 in both closes the row (its benchmark half is met). The phone has build 515's app code since 07:55 (1979.50755).
 2. **When he says he submitted:** read both records back (WAITING_FOR_REVIEW), record `in_review` in `Docs/SHIPPED_VERSION.json`, and ask whether he wants a release watcher like 5.8's. When live: the go-live steps under Active Constraints (the pre-release becomes Latest).
