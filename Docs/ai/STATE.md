@@ -1,8 +1,8 @@
 # Current State
 
-Updated: 2026-12-08 11:55 (5.9 gets build 516 at his word: the Mac quit-on-close fix abcc0a81; release-build commit pushed to start Xcode Cloud; still not submitted)
+Updated: 2026-12-08 12:00 (5.9 build 516 attached to both records and read back, submit gate 0 FAIL 0 WARN 154 PASS, v5.9.0 moved to 507d7015 at his word; waiting for his Submit)
 Branch/worktree: `main`, primary checkout
-Last verified commit: abcc0a81
+Last verified commit: 507d7015
 
 ## Objective
 
@@ -153,8 +153,8 @@ row on the release. About 70 v5.8 rows stay open, most needing his phone (`Bench
 
 ## Exact Next Action
 
-1. **Build 516:** Xcode Cloud starts on the push of the release-build commit after abcc0a81. When both builds are `VALID`, attach 516 to both 5.9 records (`PATCH /v1/appStoreVersions/<id>/relationships/build`, runbook "Staging a release without submitting it"; not `asc_prepare_release.rb --apply`, which would overwrite the eight-language What's New), read back, and run `zsh -ic 'python3 scripts/asc_submit_gate.py 5.9'`. The gate FAILs until `v5.9.0` points at 516's commit: moving the tag needs his word again (his "Yes, move it" was for 515). Then update the GitHub pre-release text to build 516.
-2. **His:** submit 5.9 once 516 is attached and the gate passes. The Urology manual device check (row 42b49a74d54f81c09aadea6ece199a89) is unchanged.
+1. **Done 2026-12-08:** Xcode Cloud run 516 built 507d7015; builds VALID (macOS 11:53, iOS 11:54); attached to both 5.9 records (PATCH 204, read back 516 VALID, PREPARE_FOR_SUBMISSION, AFTER_APPROVAL); `v5.9.0` moved 7eb595b1 to 507d7015 at his word ("Yes, move it"); `zsh -ic 'python3 scripts/asc_submit_gate.py 5.9'` -> 0 FAIL, 0 WARN, 154 PASS (11:55); GitHub pre-release text now says build 516, source 507d7015, 113 commits, with the Mac line. His Mac runs Debug 5.9 (1982.081126) = abcc0a81's app code; his iPhone still has build 515's app code (no iPhone change in 516).
+2. **His:** submit 5.9 (build 516 on both records, gate passing). The Urology manual device check (row 42b49a74d54f81c09aadea6ece199a89) is unchanged.
 3. Close row 43049a74d54f81a793ade36dba8ef219 when 516 (from the store or TestFlight) shows the same on his Mac; not verified anywhere yet: an import on another device while the Mac window closes, and the menu bar panel open during the wait.
 
 Earlier list (2026-12-08 09:35):
