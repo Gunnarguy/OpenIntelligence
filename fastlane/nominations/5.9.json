@@ -1,0 +1,23 @@
+{
+  "name": "OpenIntelligence 5.9",
+  "type": "APP_ENHANCEMENTS",
+  "description": "OpenIntelligence is my on-device RAG app for iPhone, iPad and Mac, built completely around Apple Intelligence and the Foundation Models framework.  You add your own documents, ask questions, and every answer cites the passages it came from.  Search and ranking run on the device, and an answer goes to Private Cloud Compute only after you say yes.\n\n5.9 is about the answers being right, and staying right when you ask again:\n\n- I ask 20 test questions twice in each mode.  Deep Think went from 35 of 40 right to 40 of 40, and Standard from 38 to 39.\n- Ask About a Document, and a Siri or Shortcuts question about a document, only read that document now.  With an earlier chat kept, Standard went from 36 of 40 to 40 of 40.\n- A number only counts as found when the document says what that number is.\n- Importing the same file twice writes the same summary, so two libraries with the same files answer alike.\n- More PDF tables import with their columns intact.",
+  "notes": "I'm a solo developer, and the app is open source (github.com/Gunnarguy/OpenIntelligence).  Every figure in the description is in the 5.9 release notes, measured in the iOS 27 Simulator on one set of 20 questions.  Tap a citation and the document opens with the exact words highlighted.  Everything still runs on the device unless the user approves Private Cloud Compute.",
+  "deviceFamilies": [
+    "IPHONE",
+    "IPAD",
+    "MAC"
+  ],
+  "locales": [
+    "en-US"
+  ],
+  "publishStartDate": "2026-12-30T09:00:00-08:00",
+  "publishEndDate": "2027-01-27T09:00:00-08:00",
+  "hasInAppEvents": false,
+  "preOrderEnabled": false,
+  "launchInSelectMarketsFirst": false,
+  "supplementalMaterialsUris": [
+    "https://openintelligence.me",
+    "https://github.com/Gunnarguy/OpenIntelligence"
+  ]
+}
