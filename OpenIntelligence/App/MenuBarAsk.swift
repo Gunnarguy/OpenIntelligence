@@ -12,6 +12,8 @@
     /// things people most often open the app for, adding documents and searching them. A question is
     /// sent in the app's chat, which comes forward with it; with every window closed one is opened
     /// first (`MacServicesProvider.showWindowIfNoneIsOpen`). Settings, Appearance turns the item off.
+    /// The item is there while the app runs, and the app quits when its last window closes, once the
+    /// engine has finished any work (5.9, `OpenIntelligenceMacAppDelegate`); the panel's Quit button ends it.
     struct MenuBarAsk: View {
         /// The `UserDefaults` key the app and Settings share; the item shows until it is turned off.
         static let visibilityKey = "showMenuBarItem"
@@ -63,6 +65,14 @@
                     Button("Ask", action: ask)
                         .keyboardShortcut(.defaultAction)
                         .disabled(Self.question(from: question) == nil)
+                }
+                Divider()
+                HStack {
+                    Spacer()
+                    // The app quits when its last window closes (5.9); while it finishes an import
+                    // with no window open, this is the one control on screen that quits it.
+                    Button("Quit OpenIntelligence") { NSApplication.shared.terminate(nil) }
+                        .keyboardShortcut("q")
                 }
             }
             .padding(14)

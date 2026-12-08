@@ -81,8 +81,9 @@
             }
         }
 
-        /// With every window closed the app keeps running and a request would wait for a window
-        /// nobody opens. Opening one of the app's own links makes SwiftUI open a window for it.
+        /// With every window closed (the system launched the app for a request, or the app is finishing
+        /// work before it quits) a request would wait for a window nobody opens. Opening one of the
+        /// app's own links makes SwiftUI open a window for it.
         static func showWindowIfNoneIsOpen(link: URL) {
             guard !NSApplication.shared.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) else { return }
             NSWorkspace.shared.open(link)
@@ -104,9 +105,64 @@
 
     /// Hands the services to the system once the app has launched: "Service requests can arrive
     /// immediately after the service provider is set" (`NSApplication.servicesProvider`).
+    ///
+    /// Closing the last window quits the app (5.9). Before, the app kept running with no window, no
+    /// Dock icon and no app menu, so the menu bar item stayed and nothing on screen could quit it
+    /// (the owner's Mac, 2026-12-08: `lsappinfo` listed the windowless app as `BackgroundOnly`
+    /// 15 hours after its window was closed). When the last window closes while the engine is
+    /// working on this Mac (an import or rebuild, the summaries and tags written after one, a deletion,
+    /// a library's analysis), the app stays open and quits once the engine has been idle for ten
+    /// seconds, unless a window is opened again. Only closing a window arms that quit: minimising a
+    /// window or hiding the app never does.
     final class OpenIntelligenceMacAppDelegate: NSObject, NSApplicationDelegate {
+        /// The wait for the engine to finish after the last window closed, if one is running.
+        private var quitWhenIdle: Task<Void, Never>?
+
         func applicationDidFinishLaunching(_ notification: Notification) {
             NSApplication.shared.servicesProvider = MacServicesProvider.shared
+        }
+
+        func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+            guard Self.engineIsBusy else { return true }
+            Log.info("[App] Last window closed while the engine works: quitting when it is done", category: .ui)
+            quitWhenIdle?.cancel()
+            quitWhenIdle = Task { @MainActor in
+                var idleChecks = 0
+                // Five idle checks two seconds apart: the engine's flags can drop for a moment between
+                // one piece of work and the next (a removal's timer firing, a refresh a finished import
+                // asks for).
+                while idleChecks < 5 {
+                    try? await Task.sleep(for: .seconds(2))
+                    if Task.isCancelled || Self.windowIsOpen { return }
+                    // The menu bar panel pauses the wait rather than ending it, so the app still quits
+                    // after the panel closes.
+                    idleChecks = Self.engineIsBusy || Self.menuBarPanelIsOpen ? 0 : idleChecks + 1
+                }
+                Log.info("[App] Engine idle with no window open: quitting", category: .ui)
+                NSApplication.shared.terminate(nil)
+            }
+            return false
+        }
+
+        /// Work this Mac is doing that a quit would cut short: its import queue running (an import a
+        /// quit stops resumes at the next launch, but closing a window should not be what stops it), the
+        /// summaries and tags written after an import, a deletion waiting in its undo window or running,
+        /// and a library's analysis. Items in the shared queue that another device is importing are not
+        /// this Mac's work and do not count, so they are read from the runner, not from the queue.
+        private static var engineIsBusy: Bool {
+            let engine = AppServices.shared.ragService
+            return engine.isProcessing || engine.ingestionTask != nil || deferredEnrichmentIsRunning
+                || engine.hasUnfinishedRemovals || engine.isAnalysingALibrary
+        }
+
+        /// A window the person can see or bring back from the Dock.
+        private static var windowIsOpen: Bool {
+            NSApplication.shared.windows.contains { $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized) }
+        }
+
+        /// The menu bar panel, open and in use: a visible key window that cannot be a main window.
+        private static var menuBarPanelIsOpen: Bool {
+            NSApplication.shared.windows.contains { !$0.canBecomeMain && $0.isVisible && $0.isKeyWindow }
         }
     }
 #endif

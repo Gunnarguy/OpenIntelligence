@@ -261,6 +261,9 @@ class RAGService: ObservableObject {
     /// (`refreshIntelligence`).
     @MainActor private var intelligenceRefreshWorkers: [UUID: Task<Void, Never>] = [:]
     @MainActor private var intelligenceRefreshPending: [UUID: (force: Bool, selfTuning: Bool)] = [:]
+    /// Whether a library's analysis is running, which the Mac app waits for before it quits on its last
+    /// window closing (5.9, `OpenIntelligenceMacAppDelegate`).
+    @MainActor var isAnalysingALibrary: Bool { !intelligenceRefreshWorkers.isEmpty }
 
     /// The imports running per embedding provider id (`addDocument`), so ingestion mode is switched back only when
     /// the last one ends.

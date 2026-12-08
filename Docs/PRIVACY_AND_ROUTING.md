@@ -399,6 +399,7 @@ except where it says so below.
   library and counts the system shows. `[evidence_level: code_verified, confidence: high, evidence_source: VisualDocumentSearch.swift]`
 - **The Mac's menu bar.** A question typed there goes into the app's own chat, the same as one typed in the
   chat; no address carries it (`AppDestination.ask` has no link form). `[evidence_level: code_verified, confidence: high, evidence_source: MenuBarAsk.swift]`
+  The item is there only while the app runs: since 5.9 the app quits when its last window closes, and with this Mac's engine working (an import, its summaries, a deletion, a library's analysis) it quits once that work is done. `[evidence_level: measured, confidence: high, evidence_source: owner's Mac 2026-12-08, build 1982.081126: idle, the process ended 1 s after the close; with a summary being written, it ended 9 s after the work finished]`
 
 - **Shortcuts' next step.** An answer or the passages an action hands to a shortcut ("Ask My Documents" and
   the other ask actions, "Find Passages") are kept in the app's local cache folder (`handed_out_items.json`)

@@ -64,7 +64,7 @@ Mac:
    and a paragraph with the library's Paste chip; open the Atlas and turn it to three or four angles.
 5. TextEdit: Services > Ask OpenIntelligence, then Add to OpenIntelligence; Finder: right-click > Quick Actions > Add
    to OpenIntelligence.
-6. Ask from the menu bar item; Shift-Command-N, Command-O, Command-F, Command-], Command-[.
+6. Ask from the menu bar item, then press its Quit button: the app quits. Reopen it and close its window: the app quits and the menu bar item goes. Drag a PDF onto a library and close the window while it imports: the app quits about 10 seconds after the import and its summary finish. Shift-Command-N, Command-O, Command-F, Command-], Command-[.
 7. Start a conversation on the iPhone and see it on the Mac; delete it on the Mac and see it gone on the iPhone; open a
    document on the iPhone and click the Handoff icon in the Mac's Dock.
 
