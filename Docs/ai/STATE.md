@@ -1,10 +1,12 @@
 # Current State
 
-Updated: 2026-12-08 12:00 (5.9 build 516 attached to both records and read back, submit gate 0 FAIL 0 WARN 154 PASS, v5.9.0 moved to 507d7015 at his word; waiting for his Submit)
+Updated: 2026-12-09 13:35 (5.9 build 517 = 1c80961e attached to both records and read back, v5.9.0 moved to 1c80961e at his word, submit gate 0 FAIL 0 WARN 154 PASS; waiting for his Submit)
 Branch/worktree: `main`, primary checkout
-Last verified commit: 507d7015
+Last verified commit: 1c80961e
 
 ## Objective
+
+**2026-12-09: build 517 replaces 516 in 5.9, for the crash report email.** A user (Richard Hesketh) sent the app's crash email for 5.8 (509) on an iPad Air M1 (iPad13,17), iPadOS 27.3 beta 3 (24C5058a): SIGABRT during an import, five frames (libswift_Concurrency + 30853, then four Vision offsets). Two defects made it undiagnosable: the email was a `mailto:` link with no attachment, and `MetricDiagnostics.extractTopFrames` reversed a per-thread crash stack, so the frames were where the thread began, not where it stopped (proved on his Mac's saved report of 2026-11-19: `dyld` at depth 51). He said "put it in 5.9" and PROCEED: IMPLEMENT. 1c80961e: `CrashReportMail` (Mail compose with the JSON attached on iPhone/iPad, share sheet without a Mail account; Mac Mail via `NSSharingService` when Mail is the default, else `mailto:` + Finder), and per-thread trees listed from the root. CrashReportsTests 6/6 on the iOS 27 Simulator (new frame-order test fails on the old code). Decoded against Apple's 24C5058a system cryptex (on the SD card, `/Volumes/SD/Scratch/ipsw-24C5058a`, mounted at `mnt`, 6.3 GB decrypted plus the 2.48 GB `.aea` and the extracted libraries): the frames are a Swift Task Vision started (`completeTaskWithClosure`), Vision's Swift functions are unnamed in Apple's symbols, so the cause is not in the email. Rows: crash email 43149a74d54f81508b45deaf8280dc1b (v5.9, In Progress), iPad crash 43149a74d54f81c39726ccaba8566859 (Future Backlog). He had already told Richard a fix would ship; the routes left for that crash are Xcode Organizer (his approval of the Xcode MCP request, pending) or Richard's full report.
 
 **2026-12-08: build 516 replaces 515 in 5.9, for the Mac quit-on-close fix.** He found the Mac app kept running with no window after its window closed (the menu bar icon stayed, nothing quit it: `lsappinfo` BackgroundOnly, 15 h) and said "Yep" to fixing it in 5.9 as build 516. abcc0a81: `OpenIntelligenceMacAppDelegate.applicationShouldTerminateAfterLastWindowClosed` quits unless this Mac's engine is working, then quits after ten idle seconds; `MenuBarAsk` has a Quit button. Measured on his Mac (Debug 1982.081126): idle close ends the process in 1 s; a close during a leftover summary ended it 8.7 s after the work finished; he pressed the Quit button and it quit. Notion row 43049a74d54f81a793ade36dba8ef219 (v5.9, In Progress). Build 516's app code differs from 515 only in this fix (`MacServicesProvider.swift`, `MenuBarAsk.swift`, `RAGService.isAnalysingALibrary`, the user notes), so no benchmark set is rerun: nothing on the answer path changed. The store's What's New (8 languages) does not mention it.
 
@@ -152,6 +154,12 @@ row on the release. About 70 v5.8 rows stay open, most needing his phone (`Bench
   "280 (9.3)" is missed whole by both.
 
 ## Exact Next Action
+
+1. **Done 2026-12-09:** Xcode Cloud built 1c80961e as 517 (VALID: macOS 56baa9c3 13:25, iOS 2763dbf4 13:27); attached to both 5.9 records and read back (517 VALID, PREPARE_FOR_SUBMISSION, AFTER_APPROVAL); `v5.9.0` moved 507d7015 to 1c80961e at his word ("Yes, move it"); gate 0 FAIL 0 WARN 154 PASS (13:27); GitHub pre-release says 517, 1c80961e, 116 commits, with the crash email line. His Mac runs Debug 5.9 (1986.091254) = 1c80961e's app code; his iPhone has 515's code (517 not installed: the disk had 4 GiB free then).
+2. **His:** submit 5.9 (build 517). Close row 43149a74d54f81508b45deaf8280dc1b when a crash email from 517 (his Mac: Settings, About, Email the Last Crash Report; his iPhone via TestFlight) arrives with the JSON attached and the summary's first frame is where the thread stopped.
+3. Richard's crash (row 43149a74d54f81c39726ccaba8566859): approve the Xcode MCP request, then `GetTopCrashIssues`/`GetCrashIssueLogs` for 5.8 iOS; otherwise his full report. Clean up after: unmount `/Volumes/SD/Scratch/ipsw-24C5058a/mnt` and delete that folder (about 15 GB on the SD card, all re-downloadable), and the Simulator "OI crash-mail tests" this session created.
+
+Earlier list (2026-12-08 12:00):
 
 1. **Done 2026-12-08:** Xcode Cloud run 516 built 507d7015; builds VALID (macOS 11:53, iOS 11:54); attached to both 5.9 records (PATCH 204, read back 516 VALID, PREPARE_FOR_SUBMISSION, AFTER_APPROVAL); `v5.9.0` moved 7eb595b1 to 507d7015 at his word ("Yes, move it"); `zsh -ic 'python3 scripts/asc_submit_gate.py 5.9'` -> 0 FAIL, 0 WARN, 154 PASS (11:55); GitHub pre-release text now says build 516, source 507d7015, 113 commits, with the Mac line. His Mac runs Debug 5.9 (1982.081126) = abcc0a81's app code; his iPhone still has build 515's app code (no iPhone change in 516).
 2. **His:** submit 5.9 (build 516 on both records, gate passing). The Urology manual device check (row 42b49a74d54f81c09aadea6ece199a89) is unchanged.
