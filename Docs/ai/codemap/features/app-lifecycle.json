@@ -21,6 +21,7 @@
     {"path": "OpenIntelligenceTests/App/LibrarySwitchingTests.swift", "role": "test", "blob": "0c17ef7c1bbe944c7a017930d2604c9fd6326ea5"},
     {"path": "OpenIntelligence/App/MetricDiagnostics.swift", "role": "primary", "blob": "7a74446d32168a11400b487992d3033fc7c24ef1"},
     {"path": "OpenIntelligence/App/CrashReports.swift", "role": "primary", "blob": "af418c7cd69b3d708368a3ee7aaf532cf0d97e04"},
+    {"path": "OpenIntelligence/App/CrashReportMail.swift", "role": "primary", "blob": "ca8ab93e74f07643cbbcdc921df6c10922f7771e"},
     {"path": "OpenIntelligenceTests/App/CrashReportsTests.swift", "role": "test", "blob": "fff4cdaff20355469ea5dcef5cb7aba5060d95f7"},
     {"path": "OpenIntelligenceTests/App/MetricDiagnosticsTests.swift", "role": "test", "blob": "eb1bdded6f2ffc493919830f63f3f8110b65e362"},
     {"path": "OpenIntelligence/App/AppStateReporting.swift", "role": "primary", "blob": "461232473d25ef8d497824a3bf0f4388b985c885"},

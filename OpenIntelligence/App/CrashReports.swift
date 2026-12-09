@@ -12,9 +12,9 @@ import Foundation
 
 /// Crash reports the person can send (5.7). MetricKit hands the app a crash diagnostic after it
 /// closed unexpectedly (iOS 27 and macOS 27); `MetricDiagnostics` saves each one here as a file of its
-/// own, and the app offers it once. Email Report opens a message to the developer with a short
-/// summary in the person's own mail app, and Settings, About emails it the same way or shares the whole
-/// file. Nothing leaves the device unless the person sends it.
+/// own, and the app offers it once. Email Report opens a message to the developer with the summary
+/// and, since 5.9, the whole report attached (`CrashReportMail`), and Settings, About emails it the same
+/// way or shares the file. Nothing leaves the device unless the person sends it.
 ///
 /// A saved report holds the app and system versions, the device model, how the app ended (termination
 /// category and reason, exception type and code, signal), which of the app's states were running
@@ -97,20 +97,29 @@ nonisolated enum CrashReports {
         return object["summary"] as? String
     }
 
-    /// A message to `address` with the report's summary in it. A mail link can't carry a file, so the
-    /// whole report is shared from Settings, About.
+    /// The crash email's subject: the report's file name.
+    static func mailSubject(for report: URL) -> String {
+        "[OpenIntelligence Crash Report] \(report.deletingPathExtension().lastPathComponent)"
+    }
+
+    /// The crash email's text: the summary, then where the whole report is. `attached` is true when the message
+    /// carries the report's file (`CrashReportMail`, 5.9), false for the `mailto:` link, which cannot.
+    static func mailBody(for report: URL, attached: Bool) -> String {
+        (summary(of: report) ?? "")
+            + (attached
+                ? "\n\nThe whole report is attached.\n"
+                : "\n\nThe whole report can be shared from OpenIntelligence, in Settings, About, Share the Last Crash Report.\n")
+    }
+
+    /// A message to `address` with the report's summary in it. A mail link can't carry a file, so this is only the
+    /// fallback when no mail service can attach one (`CrashReportMail`); the whole report is shared from Settings, About.
     static func mailURL(for report: URL, to address: String) -> URL {
         var components = URLComponents()
         components.scheme = "mailto"
         components.path = address
         components.queryItems = [
-            URLQueryItem(
-                name: "subject",
-                value: "[OpenIntelligence Crash Report] \(report.deletingPathExtension().lastPathComponent)"),
-            URLQueryItem(
-                name: "body",
-                value: (summary(of: report) ?? "")
-                    + "\n\nThe whole report can be shared from OpenIntelligence, in Settings, About, Share the Last Crash Report.\n"),
+            URLQueryItem(name: "subject", value: mailSubject(for: report)),
+            URLQueryItem(name: "body", value: mailBody(for: report, attached: false)),
         ]
         return components.url ?? URL(string: "mailto:\(address)")!
     }

@@ -38,6 +38,8 @@ struct ContentView: View {
     @Environment(\.openURL) private var openURL
     /// A crash report saved since the app last offered one (`CrashReports`, 5.7).
     @State private var crashReportToOffer: URL?
+    /// The crash report being emailed, with its file attached (`CrashReportMail`, 5.9).
+    @State private var crashReportMail: CrashReportMail?
     /// What could not be added of what was shared from another app's share sheet, and what was (5.7).
     @State private var sharedItemsMessage: SharedItemsMessage?
     @State private var selectedTab: Tab = .chat
@@ -312,7 +314,7 @@ struct ContentView: View {
             presenting: crashReportToOffer
         ) { report in
             Button("Email Report") {
-                openURL(CrashReports.mailURL(for: report, to: OpenIntelligenceLinks.feedbackEmailAddress))
+                crashReportMail = CrashReportMail(report: report)
             }
             Button("Not Now", role: .cancel) {}
         } message: { _ in
@@ -320,6 +322,7 @@ struct ContentView: View {
                 "A report of where it stopped was saved on this device. It has the app and system versions, the device model and the app's code that was running, and none of your documents, questions or answers. You can also email or share it later from Settings, About."
             )
         }
+        .crashReportMail($crashReportMail)
         .modifier(SharedItemsAlert(message: $sharedItemsMessage))
         .onReceive(consentRelay.$request) { request in
             guard let request else {

@@ -241,7 +241,14 @@ nonisolated enum MetricDiagnostics {
             current = frame.subFrames.max(by: { ($0.sampleCount ?? 0) < ($1.sampleCount ?? 0) }) ?? frame.subFrames.first
         }
 
-        let topFrames = path.reversed().prefix(limit)
+        // A per-thread tree (a crash, a hang) starts at the frame that was running and its subframes are the callers, down
+        // to the thread's start: the top is the start of the path. Through 5.8 the path was reversed for these too, so a
+        // crash summary listed the thread's first five frames and not where it stopped. A user's iPad crash
+        // (2026-12-09) arrived as `completeTaskWithClosure` and four Vision task frames, which is where the task began;
+        // a crash saved on the owner's Mac (2026-11-19) lists `dyld` first at depth 51, its root frame at depth 0
+        // [measured: CrashReports JSON on his Mac; confidence: high]. An aggregated tree (CPU, disk writes) keeps the
+        // reversed path, which this change does not touch.
+        let topFrames = tree.callStackPerThread ? Array(path.prefix(limit)) : Array(path.reversed().prefix(limit))
         return topFrames.compactMap { frame in
             formatFrame(binary: frame.binaryName(from: tree), offset: frame.offsetIntoBinaryTextSegment)
         }

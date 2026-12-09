@@ -40,6 +40,8 @@ struct AboutView: View {
     /// The privacy policy in the app (`PrivacyPolicyView`, 5.7). Its only way in, a button on the Plans
     /// screen, became a link to the website on 2026-05-28, and nothing opened it after that.
     @State private var showingPrivacyPolicy = false
+    /// The crash report being emailed, with its file attached (`CrashReportMail`, 5.9).
+    @State private var crashReportMail: CrashReportMail?
     /// Whether Private Cloud Compute is available, from the same live snapshot the Private Cloud Compute page reads
     /// (5.8). Nil until it loads, when the compile-time check stands in, as on that page.
     @State private var pccAvailable: Bool?
@@ -179,13 +181,11 @@ struct AboutView: View {
                                 // The newest crash report, when there is one (`CrashReports`, 5.7).
                                 externalLinkRow(
                                     title: "Email the Last Crash Report",
-                                    subtitle: "A summary of where the app stopped, sent from your mail app",
+                                    subtitle: "An email to the developer with the whole report, from your mail app",
                                     icon: "exclamationmark.triangle.fill",
                                     tint: .red
                                 ) {
-                                    openURL(
-                                        CrashReports.mailURL(
-                                            for: crashReport, to: OpenIntelligenceLinks.feedbackEmailAddress))
+                                    crashReportMail = CrashReportMail(report: crashReport)
                                 }
                                 ShareLink(item: crashReport) {
                                     linkRowLabel(
@@ -252,6 +252,7 @@ struct AboutView: View {
         .sheet(isPresented: $showingPrivacyPolicy) {
             PrivacyPolicyView()
         }
+        .crashReportMail($crashReportMail)
         .task {
             #if canImport(FoundationModels)
                 if #available(iOS 26.0, macOS 26.0, *) {

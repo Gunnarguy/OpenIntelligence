@@ -27,6 +27,7 @@ Public release highlights for OpenIntelligence.
 ### Privacy
 
 - **The privacy policy describes 5.8 and 5.9,** and has a line about conversations.
+- **A crash report you email now carries the whole report.** It used to send only a short summary, and the summary listed where the app's work began instead of where it stopped, so it often wasn't enough for me to find the cause. On iPhone and iPad it opens in Mail with the report attached, or in the share sheet if Mail isn't set up. On the Mac it opens in Mail with the report attached; if your mail app is another one, the message carries the summary and Finder shows the report file to attach. It still has none of your documents, questions or answers, and it leaves only if you send it.
 
 ## 5.8
 5.8 is about answers you can trust and an app that gets out of your way. A new search model and a new reranker find the right passage more often in testing, tables come through whole, every citation opens on its exact words, and the app is steadier from launch to answer.

@@ -4,12 +4,18 @@
 //
 //  Crash reports the person can send (5.7): a report is saved as a file of its own, offered once
 //  however many windows ask, a crash delivered twice is kept once, the newest ten are kept, and the
-//  email goes to the given address with the report's summary in it.
+//  email goes to the given address with the report's summary in it. The attached email's text (5.9)
+//  says the report is attached; the mailto fallback's says where to share it from.
+//  Not covered: Mail's compose sheet and the Mac's email service themselves, which need a device.
 //  Not covered: MetricKit handing the app a crash diagnostic, which happens only on a device at the
 //  launch after a crash.
 //
 
 import XCTest
+
+#if canImport(MetricKit)
+    import MetricKit
+#endif
 
 @testable import OpenIntelligence
 
@@ -84,5 +90,39 @@ final class CrashReportsTests: XCTestCase {
         XCTAssertTrue(body.hasPrefix("It ended with: badAccess, signal 11."), body)
         let subject = try XCTUnwrap(components.queryItems?.first { $0.name == "subject" }?.value)
         XCTAssertTrue(subject.contains(report.deletingPathExtension().lastPathComponent), subject)
+    }
+
+    func testTheAttachedEmailSaysTheReportIsAttachedAndTheLinkSaysWhereItIs() throws {
+        let report = try CrashReports.save(
+            ["summary": "It ended with: abnormal, signal 6."], endedAt: Date(timeIntervalSince1970: 1_790_000_000),
+            in: folder, defaults: defaults)
+        XCTAssertEqual(
+            CrashReports.mailSubject(for: report),
+            "[OpenIntelligence Crash Report] \(report.deletingPathExtension().lastPathComponent)")
+        let attached = CrashReports.mailBody(for: report, attached: true)
+        XCTAssertTrue(attached.hasPrefix("It ended with: abnormal, signal 6."))
+        XCTAssertTrue(attached.contains("The whole report is attached."))
+        XCTAssertFalse(attached.contains("Share the Last Crash Report"))
+        let linked = CrashReports.mailBody(for: report, attached: false)
+        XCTAssertTrue(linked.contains("Share the Last Crash Report"))
+        XCTAssertFalse(linked.contains("is attached"))
+    }
+
+    /// A crash's call stack tree is per thread: the root frame is where the thread was running, its subframes are its
+    /// callers. The summary lists from the root, the shape of a report saved on the owner's Mac on 2026-11-19 (5.9).
+    func testACrashSummaryListsWhereTheThreadStoppedFirst() throws {
+        guard #available(iOS 27.0, macOS 27.0, *) else { throw XCTSkip("MetricKit's CallStackTree is iOS 27 and macOS 27") }
+        let json = """
+            {"binaryInfo": [{"name": "Running", "uuid": "11111111-1111-1111-1111-111111111111"},
+                            {"name": "Caller", "uuid": "22222222-2222-2222-2222-222222222222"},
+                            {"name": "dyld", "uuid": "33333333-3333-3333-3333-333333333333"}],
+             "callStackPerThread": true,
+             "callStackThreads": [{"threadAttributed": true, "rootFrames": [
+               {"binaryUUID": "11111111-1111-1111-1111-111111111111", "offsetIntoBinaryTextSegment": 100, "sampleCount": 1, "subFrames": [
+                 {"binaryUUID": "22222222-2222-2222-2222-222222222222", "offsetIntoBinaryTextSegment": 200, "sampleCount": 1, "subFrames": [
+                   {"binaryUUID": "33333333-3333-3333-3333-333333333333", "offsetIntoBinaryTextSegment": 300, "sampleCount": 1, "subFrames": []}]}]}]}]}
+            """
+        let tree = try JSONDecoder().decode(MetricKit.CallStackTree.self, from: Data(json.utf8))
+        XCTAssertEqual(MetricDiagnostics.extractTopFrames(from: tree, limit: 2), ["Running + 100", "Caller + 200"])
     }
 }
