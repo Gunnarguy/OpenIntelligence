@@ -74,6 +74,8 @@ actor RAGEngine {
     private var setupTask: Task<Void, Never>?
     /// The background preparation of the reranker's `.fastPrediction` form on Maximum (`prepareFastForm`, 5.8).
     private var fastFormTask: Task<Void, Never>?
+    /// The Neural Engine form's load, which runs behind the CPU form search starts on (`setupReRanker`, 5.9).
+    private var neuralEngineTask: Task<Void, Never>?
 
     init() {
         setupTask = Task { [weak self] in
@@ -85,6 +87,12 @@ actor RAGEngine {
     func prepareReranker() async {
         await setupTask?.value
         await retryRerankerIfItFailed()
+    }
+
+    /// Waits for the Neural Engine form as well (5.9): `RerankerWarmup` holds its background time for this, so leaving
+    /// the app does not suspend the compile. Search does not wait for it.
+    func prepareNeuralEngineForm() async {
+        await neuralEngineTask?.value
     }
 
     /// How many times this launch has tried to load the reranker.
@@ -118,8 +126,8 @@ actor RAGEngine {
             // not `.all`: on the M3 Pro it ran this model faster than the GPU at both lengths (10.4 against 20.8 ms
             // at 256 tokens, 31.6 against 38.8 at 512, 2026-11-09), and it leaves the GPU to the vector search.
             let modelName = "ReRankerModel"
-            // Say "Preparing search" once the load has run a second (the first load after an install compiles the
-            // model for the Neural Engine; a cached load takes about 0.2 s and never shows it).
+            // Say "Preparing search" once the load has run a few seconds. Search now starts on the CPU form, which
+            // loads in about a second, so this shows only if that load stalls.
             let loadStart = Date()
             let announce = Task { @MainActor in
                 try? await Task.sleep(nanoseconds: UInt64(RerankerSetupStatus.showAfterSeconds * 1_000_000_000))
@@ -137,44 +145,55 @@ actor RAGEngine {
                 // next launch (`RerankerModelLocation`, 5.8).
                 let location = RerankerModelLocation.loadURL(for: bundledURL)
                 let url = location.url
-                // Maximum runs the `.fastPrediction` form. The default form loads first and search is ready on it; the fast
-                // form is prepared afterwards in the background and swapped in (`prepareFastForm`), and from then on, for
-                // this install and model, loads directly from Core ML's cache (5.8, 2026-11-16). On the owner's iPhone 16
-                // Pro Max the default form's first load took 76 to 83 s that afternoon, about as long as the fast form's
-                // 70 to 128 s earlier, so this keeps a second compile out of the wait but does not shorten the first.
+                // Maximum runs the `.fastPrediction` form. The default form loads first; the fast form is prepared
+                // afterwards in the background and swapped in (`prepareFastForm`), and from then on, for this install
+                // and model, loads directly from Core ML's cache (5.8, 2026-11-16).
                 let maximum = DeviceCapabilityService.maximumProfileSelected
-                var fast = maximum && RerankerFastForm.isPrepared(for: url)
-                var result = Self.loadRerankerFunctionsReporting(at: url, fast: fast) { step in
-                    Task { @MainActor in RerankerSetupStatus.shared.setStep(step) }
+                let fastRecorded = maximum && RerankerFastForm.isPrepared(for: url)
+                let attempt = rerankerLoadAttempts
+                // Search starts on the CPU form and the Neural Engine form loads behind it (5.9). The Neural Engine
+                // form is compiled on the device, and iOS may clear that compiled copy from the app's caches: on the
+                // owner's iPhone on 2026-12-10, with no install since the last launch, the load took 47.7 s and
+                // "Getting search ready" held every question for it. The CPU form needs no such compile (0.9 s cold
+                // on the M3 Pro against 8.2 s for the Neural Engine form, 2026-12-10) and ranks the same: 30
+                // question-passage pairs over three questions in the same order, logits within 0.015
+                // (`RerankerFormTests`). It scores a pair about four times slower, so it serves only until the Neural
+                // Engine form is in; when that form was already compiled it usually arrives first and the CPU form is
+                // never used.
+                neuralEngineTask = Task.detached(priority: .userInitiated) { [weak self] in
+                    var fast = fastRecorded
+                    var result = Self.loadRerankerFunctionsReporting(at: url, fast: fast)
+                    if fast && result.loaded.count < 2 {
+                        // The recorded fast form did not load; the default form is loaded and the record is dropped.
+                        RerankerFastForm.forget()
+                        fast = false
+                        result = Self.loadRerankerFunctionsReporting(at: url, fast: false)
+                    }
+                    await self?.adoptNeuralEngineForm(
+                        result.loaded, errors: result.errors, url: url, fast: fast, maximum: maximum,
+                        seconds: Date().timeIntervalSince(loadStart), fixedPath: location.fixedPath, attempt: attempt)
                 }
-                if fast && result.loaded.count < 2 {
-                    // The recorded fast form did not load; search runs on the default form and the record is dropped.
-                    RerankerFastForm.forget()
-                    fast = false
-                    result = Self.loadRerankerFunctionsReporting(at: url, fast: false) { step in
+                let cpu = await Task.detached(priority: .userInitiated) {
+                    Self.loadRerankerFunctionsReporting(at: url, fast: false, computeUnits: .cpuOnly) { step in
                         Task { @MainActor in RerankerSetupStatus.shared.setStep(step) }
                     }
-                }
-                let loaded = result.loaded
-                self.rerankerModels = loaded
-                let loadSeconds = Date().timeIntervalSince(loadStart)
-                Log.info(
-                    "[RAGEngine] Loaded \(url.lastPathComponent) (\(location.fixedPath ? "fixed path" : "bundle")), functions "
-                        + loaded.map { "len\($0.length)" }.joined(separator: ", ")
-                        + " (\(fast ? "fastPrediction" : "default") form) in \(String(format: "%.2f", loadSeconds)) s",
-                    category: .retrieval)
-                // The first load after an install compiles for the Neural Engine; this is what the phone check reads.
-                VerificationJournal.record(
-                    "reranker.load", loaded.count == 2 ? .ok : .failed, durationMs: loadSeconds * 1000,
-                    ["functions": loaded.map { "len\($0.length)" }.joined(separator: ","),
-                        "newInstall": "\(VerificationJournal.firstLaunchOfThisInstall)",
-                        "form": fast ? "fastPrediction" : "default",
-                        "errors": result.errors.joined(separator: "; "),
-                        "attempt": "\(rerankerLoadAttempts)",
-                        "fastPrediction": "\(fast)",
-                        "fixedPath": "\(location.fixedPath)"])
-                if maximum && !fast && loaded.count == 2 {
-                    prepareFastForm(at: url)
+                }.value
+                let cpuSeconds = Date().timeIntervalSince(loadStart)
+                if rerankerModels.count < 2 {
+                    VerificationJournal.record(
+                        "reranker.cpuReady", cpu.loaded.count == 2 ? .ok : .failed, durationMs: cpuSeconds * 1000,
+                        ["functions": cpu.loaded.map { "len\($0.length)" }.joined(separator: ","),
+                            "errors": cpu.errors.joined(separator: "; ")])
+                    if cpu.loaded.count == 2 {
+                        rerankerModels = cpu.loaded
+                        Log.info(
+                            "[RAGEngine] Search ready on the CPU form in \(String(format: "%.2f", cpuSeconds)) s; "
+                                + "the Neural Engine form is loading behind it",
+                            category: .retrieval)
+                    } else {
+                        // Never rank without the cross-encoder because the CPU form failed: wait for the other one.
+                        await neuralEngineTask?.value
+                    }
                 }
             } else {
                 Log.warning(
@@ -206,7 +225,7 @@ actor RAGEngine {
         /// As `loadRerankerFunctions`, with each failed function's error as domain, code and description, for the
         /// journal (no paths: the description is cut at the first slash).
         nonisolated static func loadRerankerFunctionsReporting(
-            at url: URL, fast: Bool, onStep: ((Int) -> Void)? = nil
+            at url: URL, fast: Bool, computeUnits: MLComputeUnits = .cpuAndNeuralEngine, onStep: ((Int) -> Void)? = nil
         ) -> (loaded: [(length: Int, model: MLModel)], errors: [String]) {
             var errors: [String] = []
             var loaded: [(length: Int, model: MLModel)] = []
@@ -214,7 +233,7 @@ actor RAGEngine {
                 onStep?(index + 1)
                 do {
                     let config = MLModelConfiguration()
-                    config.computeUnits = .cpuAndNeuralEngine
+                    config.computeUnits = computeUnits
                     config.functionName = "len\(length)"
                     if fast {
                         config.optimizationHints.specializationStrategy = .fastPrediction
@@ -254,6 +273,37 @@ actor RAGEngine {
                     return
                 }
                 await self?.adoptFastForm(fast, url: url, seconds: seconds)
+            }
+        }
+
+        /// Takes the Neural Engine form in place of the CPU form search started on (5.9). A search already running
+        /// keeps the array it was handed. If this form failed, the CPU form stays, so search still uses the
+        /// cross-encoder.
+        private func adoptNeuralEngineForm(
+            _ loaded: [(length: Int, model: MLModel)], errors: [String], url: URL, fast: Bool, maximum: Bool,
+            seconds: Double, fixedPath: Bool, attempt: Int
+        ) {
+            let servedByCPU = rerankerModels.count == 2
+            if loaded.count == 2 { rerankerModels = loaded }
+            Log.info(
+                "[RAGEngine] Loaded \(url.lastPathComponent) (\(fixedPath ? "fixed path" : "bundle")), functions "
+                    + loaded.map { "len\($0.length)" }.joined(separator: ", ")
+                    + " (\(fast ? "fastPrediction" : "default") form) in \(String(format: "%.2f", seconds)) s"
+                    + (servedByCPU ? ", in place of the CPU form" : ""),
+                category: .retrieval)
+            // The first load after an install compiles for the Neural Engine; this is what the phone check reads.
+            VerificationJournal.record(
+                "reranker.load", loaded.count == 2 ? .ok : .failed, durationMs: seconds * 1000,
+                ["functions": loaded.map { "len\($0.length)" }.joined(separator: ","),
+                    "newInstall": "\(VerificationJournal.firstLaunchOfThisInstall)",
+                    "form": fast ? "fastPrediction" : "default",
+                    "errors": errors.joined(separator: "; "),
+                    "attempt": "\(attempt)",
+                    "fastPrediction": "\(fast)",
+                    "fixedPath": "\(fixedPath)",
+                    "afterCPUForm": "\(servedByCPU)"])
+            if maximum && !fast && loaded.count == 2 {
+                prepareFastForm(at: url)
             }
         }
 

@@ -15,6 +15,7 @@ Public release highlights for OpenIntelligence.
 - **"Which document" answers name the file they came from.**
 - **Deep Think opens with the answer,** not the words of its own instruction.
 - **An answer the source check can't back up shows Unverified.** When the check finds none of an answer's claims in the passages it cites, the badge under the answer says Unverified, where before it could say the answer was verified.  The percentage in an answer's details, which is how close the passages were to your question, is now called passage match instead of fidelity.
+- **Questions no longer wait on "Getting search ready".** Search now starts about a second after the app opens, on the CPU, while the faster Neural Engine version is prepared behind it, and that one takes over when it's ready.  Both rank results the same way.  Before, every question waited for the Neural Engine version, about a minute after an update and sometimes on an ordinary launch, when iOS had cleared the app's caches.
 
 ### Documents
 

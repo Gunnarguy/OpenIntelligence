@@ -153,9 +153,13 @@ nonisolated enum RerankerWarmup {
                 // asked during setup starts one, and its wait for the reranker runs inside it.
                 let backgroundTime = await RerankerSetupBackgroundTime.begin()
                 await RAGEngine.shared.prepareReranker()
+                // Search is ready on the CPU form by now; the background time also covers the Neural Engine form's
+                // compile behind it (5.9).
+                await RAGEngine.shared.prepareNeuralEngineForm()
                 await backgroundTime.end(expired: false)
             #else
                 await RAGEngine.shared.prepareReranker()
+                await RAGEngine.shared.prepareNeuralEngineForm()
             #endif
         }
     }

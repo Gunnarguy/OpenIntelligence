@@ -812,6 +812,13 @@ supposed to be agentic.
   every lookup logs its definition-lookup decision with the four tests behind it. Deep Think's synthesis treats a
   `streamCutOff` response as unfinished (`AgenticOrchestrator+ReasoningChain`, `SynthesisCutOff`). Not yet measured on
   the benchmark sets. `[evidence_level: code_verified, test_verified, confidence: medium]`
+- **Search starts on the reranker's CPU form (5.9, 2026-12-10).** `RAGEngine.setupReRanker` loads a `.cpuOnly` form
+  for search (0.91 s cold on the M3 Pro) while the Neural Engine form loads in a detached task and replaces it
+  (`adoptNeuralEngineForm`); the setup card shows only if the CPU load stalls past 3 s. iOS can clear the compiled
+  Neural Engine form, and on the owner's iPhone that load took 47.7 s on a launch with no install. Same order on 30
+  pairs, logits within 0.015 (M3 Pro). `RerankerWarmup` keeps its background time through the Neural Engine compile
+  (`prepareNeuralEngineForm`). `[evidence_level: test_verified on the Simulator, measured on the Mac, not yet on a
+  device, confidence: medium]`
 - **The reranker's setup card waits 3 seconds (5.8, 2026-11-10).** `RerankerSetupStatus.showAfterSeconds` is 3 (was 1):
   on the owner's iPhone a load from the Neural Engine's compiled cache took 0.46 s and 1.52 s, and a first load after an
   install 20.8 to 59.7 s (journal `reranker.load`, eight launches). The cache is per installed binary, so each

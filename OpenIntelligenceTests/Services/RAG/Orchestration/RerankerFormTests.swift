@@ -78,4 +78,25 @@ final class RerankerFormTests: XCTestCase {
             }
         }
     }
+
+    /// Search starts on the CPU form while the Neural Engine form compiles (5.9), so the two must rank alike. In the
+    /// Simulator both run on the CPU; on the M3 Pro (2026-12-10) 30 pairs over three questions kept their order, with
+    /// logits within 0.015.
+    func testCPUFormRanksLikeTheNeuralEngineForm() async throws {
+        let url = try XCTUnwrap(
+            OpenIntelligenceResourceBundle.url(forResource: "ReRankerModel", withExtension: "mlmodelc"),
+            "ReRankerModel.mlmodelc is not in the app")
+        let engine = RAGEngine.loadRerankerFunctions(at: url, fast: false)
+        let cpu = RAGEngine.loadRerankerFunctionsReporting(at: url, fast: false, computeUnits: .cpuOnly).loaded
+        XCTAssertEqual(engine.count, 2, "the Neural Engine form did not load both functions")
+        XCTAssertEqual(cpu.count, 2, "the CPU form did not load both functions")
+        for length in [256, 512] {
+            let a = try await scores(engine, length: length)
+            let b = try await scores(cpu, length: length)
+            XCTAssertEqual(order(a), order(b), "len\(length): the two forms rank the passages differently")
+            for (x, y) in zip(a, b) {
+                XCTAssertEqual(x, y, accuracy: 0.05, "len\(length): a logit moved between forms")
+            }
+        }
+    }
 }
