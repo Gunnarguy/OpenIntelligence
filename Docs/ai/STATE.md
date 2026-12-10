@@ -1,18 +1,27 @@
 # Current State
 
-Updated: 2026-12-10 13:20 (build 518's fix committed f7a2125a [ci skip], not pushed; 47/47 tests and smoke build pass; installed to his iPhone as 1990.101300; Xcode Cloud build 518 waits for his word)
+Updated: 2026-12-10 14:40 (build 518's code: f7a2125a, c9e65be6, 9505a184, all [ci skip], not pushed; installed to his iPhone as 1993.101424; Xcode Cloud build 518 waits for his word)
 Branch/worktree: `main`, primary checkout
-Last verified commit: f7a2125a
+Last verified commit: 9505a184
 
 ## Objective
 
-**2026-12-10: build 518 replaces 517 in 5.9, for Richard's iPad import crashes.** He sent the first full report
-(Share the Last Crash Report): a background watchdog kill (0x8BADF00D, 10 s scene update) mid-import, main thread laying
-out the import console. With his two earlier text-recognition crashes that is three endings on one scanned PDF, iPad Air
-M1, iPadOS 27.3 beta. The owner said "Proceed: implement, all 5.9" for parts A (main-thread load during an import) and
-B (Vision concurrency and page-image memory). The plan, every cited line, and the proof required are in
-`Docs/ai/plans/ipad-import-crashes.md`. Notion row 43149a74d54f81c39726ccaba8566859 is now v5.9, In Progress (test 2).
-Nothing is implemented yet.
+**2026-12-10: build 518 replaces 517 in 5.9: Richard's iPad import crashes, and "Getting search ready".** Richard
+Hesketh's full report (Share the Last Crash Report) was a background watchdog kill (0x8BADF00D, 10 s scene update)
+mid-import with the main thread laying out the import console; with his two earlier text-recognition crashes that is
+three endings on one scanned PDF, iPad Air M1 (8 GB), iPadOS 27.3 beta. Approved: "Proceed: implement, all 5.9" (plan
+`Docs/ai/plans/ipad-import-crashes.md`), then, after "Oof, SLOWER???" at the first version's fixed cap, the
+memory-aware version ("still as fast, if anything, faster ... must be absolutely accurate over anything"), then "yes put
+the getting search ready fix in 518 too". Built and committed, not pushed:
+- f7a2125a: queue saves coalesced, the import panel frozen while the scene is away, a yield after each page drawn, one
+  full-size page copy per page.
+- c9e65be6: the fixed Vision cap replaced by `VisionMemoryGate` (VisionOCRThrottle.swift): each device keeps its chip's
+  width; a job beside others waits while `os_proc_available_memory` is under 768 MB, at most 10 s. Coalescer one per
+  engine (`RAGService.queueSaveCoalescer`).
+- 9505a184: search ready about a second after launch on the reranker's CPU form while the Neural Engine form loads behind
+  it (`RAGEngine.setupReRanker`, `adoptNeuralEngineForm`). Measured on the M3 Pro: CPU 0.91 s cold against 8.24 s, 30
+  pairs in the same order, logits within 0.015. On his iPhone that day the Neural Engine load took 47.7 s with no install.
+Notion row 43149a74d54f81c39726ccaba8566859 (v5.9, In Progress) tracks the iPad crash.
 
 **2026-12-09: build 517 replaces 516 in 5.9, for the crash report email.** A user (Richard Hesketh) sent the app's crash email for 5.8 (509) on an iPad Air M1 (iPad13,17), iPadOS 27.3 beta 3 (24C5058a): SIGABRT during an import, five frames (libswift_Concurrency + 30853, then four Vision offsets). Two defects made it undiagnosable: the email was a `mailto:` link with no attachment, and `MetricDiagnostics.extractTopFrames` reversed a per-thread crash stack, so the frames were where the thread began, not where it stopped (proved on his Mac's saved report of 2026-11-19: `dyld` at depth 51). He said "put it in 5.9" and PROCEED: IMPLEMENT. 1c80961e: `CrashReportMail` (Mail compose with the JSON attached on iPhone/iPad, share sheet without a Mail account; Mac Mail via `NSSharingService` when Mail is the default, else `mailto:` + Finder), and per-thread trees listed from the root. CrashReportsTests 6/6 on the iOS 27 Simulator (new frame-order test fails on the old code). Decoded against Apple's 24C5058a system cryptex (on the SD card, `/Volumes/SD/Scratch/ipsw-24C5058a`, mounted at `mnt`, 6.3 GB decrypted plus the 2.48 GB `.aea` and the extracted libraries): the frames are a Swift Task Vision started (`completeTaskWithClosure`), Vision's Swift functions are unnamed in Apple's symbols, so the cause is not in the email. Rows: crash email 43149a74d54f81508b45deaf8280dc1b (v5.9, In Progress), iPad crash 43149a74d54f81c39726ccaba8566859 (Future Backlog). He had already told Richard a fix would ship; the routes left for that crash are Xcode Organizer (his approval of the Xcode MCP request, pending) or Richard's full report.
 
@@ -163,31 +172,17 @@ row on the release. About 70 v5.8 rows stay open, most needing his phone (`Bench
 
 ## Exact Next Action
 
-1. **Build 518 (approved 2026-12-10, "Proceed: implement, all 5.9"): code done in f7a2125a, not pushed.** Queue saves
-   coalesced (`IngestionQueueSaveCoalescer`), the import panel frozen while the scene is away, a yield after each page
-   drawn, two Vision recognitions and two pages at once under 10 GB (`smallMemoryVisionCeiling`), one full-size copy a
-   page. 47/47 tests (QueueSaveCoalescing, VisionSmallMemoryCeiling, VisionThermalLimit, PauseIngestion,
-   DocumentProcessor, SemanticChunker) and the smoke build pass; on his iPhone as 1990.101300. Not done from the plan
-   (CHANGELOG says why): drawing pages and counting tokens off main, a pixel cap. Not measured: main-thread time and peak
-   memory. Next: his iPhone check (import a long scanned PDF, leave the app partway, it finishes); on his word, push and
-   run Xcode Cloud build 518, attach to both 5.9 records in place of 517, rerun `scripts/asc_submit_gate.py 5.9`.
-2. Richard's ledger (`~/.claude/skills/reply-check/ledgers/richard-hesketh.md`, private) records everything sent to him;
-   he was told a fix is being looked at, with no date.
-
-Earlier list (2026-12-09 13:35):
-
-1. **Done 2026-12-09:** Xcode Cloud built 1c80961e as 517 (VALID: macOS 56baa9c3 13:25, iOS 2763dbf4 13:27); attached to both 5.9 records and read back (517 VALID, PREPARE_FOR_SUBMISSION, AFTER_APPROVAL); `v5.9.0` moved 507d7015 to 1c80961e at his word ("Yes, move it"); gate 0 FAIL 0 WARN 154 PASS (13:27); GitHub pre-release says 517, 1c80961e, 116 commits, with the crash email line. His Mac runs Debug 5.9 (1986.091254) = 1c80961e's app code; his iPhone has 515's code (517 not installed: the disk had 4 GiB free then).
-2. **His:** submit 5.9 (build 517). Close row 43149a74d54f81508b45deaf8280dc1b when a crash email from 517 (his Mac: Settings, About, Email the Last Crash Report; his iPhone via TestFlight) arrives with the JSON attached and the summary's first frame is where the thread stopped.
-3. Richard's crash (row 43149a74d54f81c39726ccaba8566859): approve the Xcode MCP request, then `GetTopCrashIssues`/`GetCrashIssueLogs` for 5.8 iOS; otherwise his full report. Clean up after: unmount `/Volumes/SD/Scratch/ipsw-24C5058a/mnt` and delete that folder (about 15 GB on the SD card, all re-downloadable), and the Simulator "OI crash-mail tests" this session created.
-
-Earlier list (2026-12-08 12:00):
-
-1. **Done 2026-12-08:** Xcode Cloud run 516 built 507d7015; builds VALID (macOS 11:53, iOS 11:54); attached to both 5.9 records (PATCH 204, read back 516 VALID, PREPARE_FOR_SUBMISSION, AFTER_APPROVAL); `v5.9.0` moved 7eb595b1 to 507d7015 at his word ("Yes, move it"); `zsh -ic 'python3 scripts/asc_submit_gate.py 5.9'` -> 0 FAIL, 0 WARN, 154 PASS (11:55); GitHub pre-release text now says build 516, source 507d7015, 113 commits, with the Mac line. His Mac runs Debug 5.9 (1982.081126) = abcc0a81's app code; his iPhone still has build 515's app code (no iPhone change in 516).
-2. **His:** submit 5.9 (build 516 on both records, gate passing). The Urology manual device check (row 42b49a74d54f81c09aadea6ece199a89) is unchanged.
-3. Close row 43049a74d54f81a793ade36dba8ef219 when 516 (from the store or TestFlight) shows the same on his Mac; not verified anywhere yet: an import on another device while the Mac window closes, and the menu bar panel open during the wait.
-
-Earlier list (2026-12-08 09:35):
-
-1. **His:** submit 5.9 in App Store Connect (build 515 on both records). The device check for Notion row 42b49a74d54f81c09aadea6ece199a89 is still his: on his iPhone, re-import "Urology Hardware.pdf" and ask "What page is cleaning on?" in Standard and Deep Think; page 16 in both closes the row (its benchmark half is met). The phone has build 515's app code since 07:55 (1979.50755).
-2. **When he says he submitted:** read both records back (WAITING_FOR_REVIEW), record `in_review` in `Docs/SHIPPED_VERSION.json`, and ask whether he wants a release watcher like 5.8's. When live: the go-live steps under Active Constraints (the pre-release becomes Latest).
-3. Scratch cleared 2026-12-05 at his word: `/private/tmp/oi-*` and the Simulators "OI mf A/B/C" and "OI ask twice" (15 GiB freed; every result file was already in `BenchmarkRuns/2026-12-03-manual-fix`). Open: the sterilization question still answers the Korean page 241; Deep Think's table answer "Flu under CV (%)" read the row above in this run (one question, not traced to the fix).
+1. **His iPhone check of build 518's code (5.9 1993.101424 = 9505a184, installed 14:40, not opened).** Open the app:
+   no "Getting search ready" card; the journal should show `reranker.cpuReady` about a second after launch and a later
+   `reranker.load` with `afterCPUForm` true (read it with the `phone-watch` skill). Then import a long scanned PDF, leave
+   the app partway, and see it finish; time it against the same file on 515's code if he wants a speed figure (no
+   before figure exists for a scanned PDF: the journal records whole-import times without page counts).
+2. **On his word only:** push main (f7a2125a, c9e65be6, 9505a184 and this handoff), run Xcode Cloud build 518, attach it
+   to both 5.9 records in place of 517, move `v5.9.0` only if he says so, rerun
+   `zsh -ic 'python3 scripts/asc_submit_gate.py 5.9'`. The App Store What's New (`fastlane/metadata/en-US/release_notes.txt`
+   and seven languages) mentions neither fix; the user notes (`Docs/USER_CHANGELOG.md`, `VersionHistory.md`,
+   `WHATS_NEW.md`) carry the search line only.
+3. Not measured anywhere: main-thread time and peak memory during a scanned import; the CPU form's load time and a first
+   answer's reranking time on an iPhone. The TextRecognition crashes' cause is unproven. Richard's ledger
+   (`~/.claude/skills/reply-check/ledgers/richard-hesketh.md`, private) records what he was told.
+4. Clean-up when Richard's crash is closed: unmount `/Volumes/SD/Scratch/ipsw-24C5058a/mnt` and delete that folder.
