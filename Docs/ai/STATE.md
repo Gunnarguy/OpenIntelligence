@@ -1,8 +1,8 @@
 # Current State
 
-Updated: 2026-12-10 13:00 (Richard's iPad crashes: full report decoded, fix plan approved for 5.9 build 518, not started; 5.9 build 517 stays attached until 518 replaces it; do not submit 517 for this)
+Updated: 2026-12-10 13:20 (build 518's fix committed f7a2125a [ci skip], not pushed; 47/47 tests and smoke build pass; installed to his iPhone as 1990.101300; Xcode Cloud build 518 waits for his word)
 Branch/worktree: `main`, primary checkout
-Last verified commit: 1c80961e
+Last verified commit: f7a2125a
 
 ## Objective
 
@@ -163,10 +163,14 @@ row on the release. About 70 v5.8 rows stay open, most needing his phone (`Bench
 
 ## Exact Next Action
 
-1. **Build 518 (approved 2026-12-10, "Proceed: implement, all 5.9"):** implement `Docs/ai/plans/ipad-import-crashes.md`
-   parts A and B, with that file's proof (main-thread time and peak memory before and after in the iPad Air (5th
-   generation) iOS 27 Simulator on a long scanned PDF; every benchmark set for B; smoke build with no new warnings).
-   Then Xcode Cloud build, attach 518 to both 5.9 records in place of 517, rerun the submit gate. Submitting stays his.
+1. **Build 518 (approved 2026-12-10, "Proceed: implement, all 5.9"): code done in f7a2125a, not pushed.** Queue saves
+   coalesced (`IngestionQueueSaveCoalescer`), the import panel frozen while the scene is away, a yield after each page
+   drawn, two Vision recognitions and two pages at once under 10 GB (`smallMemoryVisionCeiling`), one full-size copy a
+   page. 47/47 tests (QueueSaveCoalescing, VisionSmallMemoryCeiling, VisionThermalLimit, PauseIngestion,
+   DocumentProcessor, SemanticChunker) and the smoke build pass; on his iPhone as 1990.101300. Not done from the plan
+   (CHANGELOG says why): drawing pages and counting tokens off main, a pixel cap. Not measured: main-thread time and peak
+   memory. Next: his iPhone check (import a long scanned PDF, leave the app partway, it finishes); on his word, push and
+   run Xcode Cloud build 518, attach to both 5.9 records in place of 517, rerun `scripts/asc_submit_gate.py 5.9`.
 2. Richard's ledger (`~/.claude/skills/reply-check/ledgers/richard-hesketh.md`, private) records everything sent to him;
    he was told a fix is being looked at, with no date.
 
