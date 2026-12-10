@@ -31,3 +31,18 @@ final class VisionThermalLimitTests: XCTestCase {
         XCTAssertEqual(DeviceCapabilityService.thermallyLimitedVisionConcurrency(ceiling: 4, thermalState: .fair), 2)
     }
 }
+
+/// Pins `DeviceCapabilityService.smallMemoryVisionCeiling` (5.9): two text recognitions at once on an iPhone or iPad
+/// under 10 GB, after two crashes inside Apple's text recognition on an 8 GB iPad Air (M1) reading a scanned PDF.
+final class VisionSmallMemoryCeilingTests: XCTestCase {
+
+    func testAnEightGigabyteDeviceReadsTwoAtOnce() {
+        XCTAssertEqual(DeviceCapabilityService.smallMemoryVisionCeiling(memoryGB: 7.5), 2)
+        XCTAssertEqual(DeviceCapabilityService.smallMemoryVisionCeiling(memoryGB: 8), 2)
+    }
+
+    func testTwelveGigabytesAndUpKeepTheChipsCeiling() {
+        XCTAssertNil(DeviceCapabilityService.smallMemoryVisionCeiling(memoryGB: 11.2))
+        XCTAssertNil(DeviceCapabilityService.smallMemoryVisionCeiling(memoryGB: 16))
+    }
+}

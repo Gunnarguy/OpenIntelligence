@@ -33,9 +33,14 @@ private func shortProviderDisplay(_ provider: String) -> String {
 
 // MARK: - Console Log View
 
-struct IngestionConsoleView: View {
+struct IngestionConsoleView: View, Equatable {
     let events: [IngestionEvent]
     let isTerminal: Bool
+
+    /// Laid out again only when its lines or its end change (5.9), not on every update of the item around it.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.isTerminal == rhs.isTerminal && lhs.events == rhs.events
+    }
     
     @State private var isExpanded = true
     @State private var isFullHeight = false
@@ -336,6 +341,13 @@ struct IngestionQueueOverlay: View {
     var isAutomatic: Bool = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.scenePhase) private var scenePhase
+    /// The queue as it stood when the scene left the foreground, drawn until it is back (5.9). An import keeps sending
+    /// progress in the background, two to six updates a scanned page, and each one laid the panel and its log out
+    /// again on the main thread where nobody could see it: on 2026-12-10 iPadOS killed 5.8 mid-import on an iPad Air
+    /// for not answering a scene update within 10 s, its main thread sampled laying out this log's rows.
+    @State private var itemsWhileAway: [IngestionItem]?
+    private var shownItems: [IngestionItem] { itemsWhileAway ?? items }
     @State private var isMinimized = false
     /// The height of everything under the header, so its scroll view is no taller than that (5.7).
     @State private var panelBodyHeight: CGFloat = 560
@@ -348,7 +360,7 @@ struct IngestionQueueOverlay: View {
     @AppStorage(DeviceCapabilityService.gpuProfileDefaultsKey) private var gpuProfileRaw: String = GPUExecutionProfile.balanced.rawValue
 
     private var sortedItems: [IngestionItem] {
-        items.sorted { lhs, rhs in
+        shownItems.sorted { lhs, rhs in
             sortOrder(for: lhs) < sortOrder(for: rhs)
         }
     }
@@ -364,35 +376,35 @@ struct IngestionQueueOverlay: View {
     }
 
     private var activeCount: Int {
-        items.filter { !$0.stage.isTerminal }.count
+        shownItems.filter { !$0.stage.isTerminal }.count
     }
 
     /// Three or more files, or a file of 50 pages or 10 MB, still importing, and asked for by the person (not a
     /// watched folder's): the import the tour's Pause tip is for.
     private var isLargeImport: Bool {
         guard !isAutomatic, !hasPausedItems else { return false }
-        let running = items.filter { !$0.stage.isTerminal }
+        let running = shownItems.filter { !$0.stage.isTerminal }
         return running.count >= 3 || running.contains { $0.metrics.pageCount >= 50 || $0.metrics.fileSizeMB >= 10 }
     }
 
     private var completedCount: Int {
-        items.filter { $0.stage == .complete }.count
+        shownItems.filter { $0.stage == .complete }.count
     }
 
     private var failedCount: Int {
-        items.filter { $0.stage == .failed }.count
+        shownItems.filter { $0.stage == .failed }.count
     }
 
     private var cancelledCount: Int {
-        items.filter { $0.stage == .cancelled }.count
+        shownItems.filter { $0.stage == .cancelled }.count
     }
 
     private var hasCancelableItems: Bool {
-        items.contains { !$0.stage.isTerminal }
+        shownItems.contains { !$0.stage.isTerminal }
     }
 
     private var pausedItems: [IngestionItem] {
-        items.filter { $0.stage == .paused }
+        shownItems.filter { $0.stage == .paused }
     }
 
     private var hasPausedItems: Bool {
@@ -403,7 +415,7 @@ struct IngestionQueueOverlay: View {
 
     private var totalMetrics: AggregatedMetrics {
         var agg = AggregatedMetrics()
-        for item in items {
+        for item in shownItems {
             let m = item.metrics
             agg.totalFiles += 1
             agg.totalChunks += m.chunkCount
@@ -467,7 +479,7 @@ struct IngestionQueueOverlay: View {
     /// The panel itself, drawn only while it is visible (`body`).
     private var panel: some View {
         let visibleItems = Array(sortedItems.prefix(5))
-        let hiddenCount = max(0, items.count - visibleItems.count)
+        let hiddenCount = max(0, shownItems.count - visibleItems.count)
 
         return VStack(alignment: .leading, spacing: isMinimized ? 0 : DSSpacing.lg) {
             headerView
@@ -489,7 +501,7 @@ struct IngestionQueueOverlay: View {
                                 TotalsSummaryCard(
                                     metrics: totalMetrics,
                                     completedCount: completedCount,
-                                    totalCount: items.count
+                                    totalCount: shownItems.count
                                 )
                             }
 
@@ -533,7 +545,7 @@ struct IngestionQueueOverlay: View {
         // Floats over the tab, so regular Liquid Glass alone (5.8, 2026-11-16). It had `.ultraThinMaterial`, a tinted
         // edge, a drawn shadow and glass on top of all three.
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: DSCorners.sheet, style: .continuous))
-        .animation(DSAnimations.bubbleAppear, value: items.count)
+        .animation(DSAnimations.bubbleAppear, value: shownItems.count)
         .animation(DSAnimations.snappySpring, value: isMinimized)
         .onChange(of: isAutomatic, initial: true) { _, automatic in
             if automatic { isMinimized = true }
@@ -541,7 +553,7 @@ struct IngestionQueueOverlay: View {
     }
 
     var body: some View {
-        let isVisible = !items.isEmpty && !isDismissed
+        let isVisible = !shownItems.isEmpty && !isDismissed
 
         // Drawn only while there is something to show (5.7). The panel used to stay in the view at opacity 0 with hit
         // testing off, so on an empty library's Chat and Documents Apple's accessibility audit, and anything else
@@ -555,11 +567,14 @@ struct IngestionQueueOverlay: View {
             }
         }
         .animation(DSAnimations.bubbleAppear, value: isVisible)
+        .onChange(of: scenePhase) { _, phase in
+            itemsWhileAway = phase == .active ? nil : items
+        }
         // The tour's Pause tip shows only while an import big enough to want pausing runs (2026-11-13).
         .onChange(of: isLargeImport, initial: true) { _, large in
             if TourContext.largeImportRunning != large { TourContext.largeImportRunning = large }
         }
-        .onChange(of: items.isEmpty) { _, isEmpty in
+        .onChange(of: shownItems.isEmpty) { _, isEmpty in
             if isEmpty {
                 isDismissed = false
                 isMinimized = false
@@ -868,7 +883,7 @@ struct IngestionQueueOverlay: View {
             return count == 1 ? "1 upload waiting for a decision" : "\(count) uploads waiting for a decision"
         }
 
-        let total = items.count
+        let total = shownItems.count
         let completed = completedCount
         var segments = ["\(completed)/\(total) complete"]
         if cancelledCount > 0 {
@@ -1037,6 +1052,7 @@ private struct IngestionQueueRow: View {
 
             if !item.events.isEmpty {
                 IngestionConsoleView(events: item.events, isTerminal: item.stage.isTerminal)
+                    .equatable()
                     .padding(.top, DSSpacing.xxs)
             }
 

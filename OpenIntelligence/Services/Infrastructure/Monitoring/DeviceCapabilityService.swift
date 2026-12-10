@@ -526,16 +526,26 @@ final class DeviceCapabilityService: @unchecked Sendable {
                 floor: chipFloor, performanceCores: Self.performanceCoreCount, memoryGB: cachedMemoryGB)
         }
 
+        let chipCeiling: Int
         if chipIsAtLeast("A20") || chipIsAtLeast("M5") || chipIsAtLeast("A19") || chipIsAtLeast("M4") {
-            return 8
+            chipCeiling = 8
+        } else if chipIsAtLeast("A18") || chipIsAtLeast("M3") {
+            chipCeiling = 6
+        } else if chipIsAtLeast("A17") || chipIsAtLeast("M2") || chipIsAtLeast("M1") {
+            chipCeiling = 4
+        } else {
+            chipCeiling = 2
         }
-        if chipIsAtLeast("A18") || chipIsAtLeast("M3") {
-            return 6
-        }
-        if chipIsAtLeast("A17") || chipIsAtLeast("M2") || chipIsAtLeast("M1") {
-            return 4
-        }
-        return 2
+        return min(chipCeiling, Self.smallMemoryVisionCeiling(memoryGB: cachedMemoryGB) ?? chipCeiling)
+    }
+
+    /// At most two text recognitions at once on an iPhone or iPad with under 10 GB (5.9). Each scanned page runs
+    /// Vision's document and text requests on a full-size 432 DPI image, and Vision holds its own buffers beside the
+    /// app's; four at once on an 8 GB iPad Air (M1) crashed twice inside Apple's text recognition on 2026-12-09
+    /// (SIGABRT, then SIGBUS), on a long scanned PDF. That the width caused it is not proven; it is the part the app
+    /// controls. Answers are unchanged: the same requests run on the same images, fewer at a time.
+    nonisolated static func smallMemoryVisionCeiling(memoryGB: Double) -> Int? {
+        memoryGB < 10 ? 2 : nil
     }
 
     /// Pages a Mac reads at once, from its hardware rather than a chip list (5.8). The chip list stopped at 8 from M4
@@ -825,12 +835,15 @@ final class DeviceCapabilityService: @unchecked Sendable {
             return min(64, maxPagesByRam)
         }
         
+        // Pages drawn and held at once follow the text-recognition width on a small-memory iPhone or iPad (5.9,
+        // `smallMemoryVisionCeiling`): a page drawn ahead of its recognition only waits, holding its full-size image.
+        let pagesByMemory = Self.smallMemoryVisionCeiling(memoryGB: cachedMemoryGB).map { min($0, maxPagesByRam) } ?? maxPagesByRam
         switch cachedTier {
         case .unsupported: return 1
-        case .baseline: return min(3, maxPagesByRam)   // A17 Pro
-        case .enhanced: return min(4, maxPagesByRam)   // A18 Pro
-        case .advanced: return min(5, maxPagesByRam)   // A19 Pro
-        case .ultraAdvanced: return min(16, maxPagesByRam) // M-series iPad
+        case .baseline: return min(3, pagesByMemory)   // A17 Pro
+        case .enhanced: return min(4, pagesByMemory)   // A18 Pro
+        case .advanced: return min(5, pagesByMemory)   // A19 Pro
+        case .ultraAdvanced: return min(16, pagesByMemory) // M-series iPad
         }
     }
 

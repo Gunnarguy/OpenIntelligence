@@ -1704,3 +1704,24 @@ Libraries imported before keep their passages until the file is imported again.
 `[evidence_level: code_verified, measured (PDFKit on the manual, 2026-12-03), test_verified (MultilingualManualImportTests),
 confidence: high for the rules; the manual's re-import is checked on device]`
 
+
+## A scanned import on a small-memory iPad: main-thread load and Vision width (added 2026-12-10, for 5.9)
+
+An 8 GB iPad Air (M1) on iPadOS 27.3 beta ended three times on one long scanned PDF in 5.8: twice inside Apple's
+TextRecognition, once killed by the scene-update watchdog in the background with its main thread laying out the import
+log. Plan, evidence and cited lines: `Docs/ai/plans/ipad-import-crashes.md`. What changed:
+
+- **Queue saves.** `RAGService.updateIngestionItem` saves the persisted queue at once on a change of stage, an end, a
+  pause or a requeue, and coalesces progress within a stage to one save every two seconds (`IngestionQueueSaveCoalescer`).
+  A stopped file still resumes from its page checkpoints, which are written separately.
+- **The panel in the background.** `IngestionQueueOverlay` keeps drawing the queue as it was when the scene left the
+  foreground; `IngestionConsoleView` is `Equatable` and is laid out again only when its lines change.
+- **Page drawing.** `parseSubBatch` yields the main actor after each page it draws. Drawing itself is still on the main
+  actor `[code_verified]`.
+- **Vision width.** `DeviceCapabilityService.smallMemoryVisionCeiling`: two text recognitions, and two pages held, at
+  once on an iPhone or iPad under 10 GB. Same requests and pixels, fewer at a time.
+- **One full-size copy a page.** `StructuredDocumentParser.parsePageImage` draws the full-size image once and reuses it
+  for the tiled pass and both fallbacks.
+
+`[evidence_level: code_verified, test_verified (QueueSaveCoalescingTests, VisionSmallMemoryCeilingTests); confidence:
+medium for the watchdog, low for the TextRecognition crashes; not measured on a device]`

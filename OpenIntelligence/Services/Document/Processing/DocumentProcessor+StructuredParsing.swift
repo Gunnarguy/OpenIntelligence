@@ -241,6 +241,9 @@ extension DocumentProcessor {
             }
 
             renderPageForParsing(pageIndex: pageIndex, pdfDocument: pdfDocument, batchRenderData: &batchRenderData, pageComplexity: pageComplexity, documentTextLayerGarbled: documentTextLayerGarbled)
+            // Each page is drawn on the main actor; between pages it gives the main thread back, so a scene update the
+            // system is waiting on is not held behind the whole sub-batch (5.9, after a watchdog kill on an iPad).
+            await Task.yield()
         }
 
         await detectSubBatchLayouts(batchRenderData: &batchRenderData, useHybridMode: useHybridMode, batchStart: batchStart, pageCount: pageCount, subBatchIndices: subBatchIndices, layoutExtractor: layoutExtractor, batchEnd: batchEnd)

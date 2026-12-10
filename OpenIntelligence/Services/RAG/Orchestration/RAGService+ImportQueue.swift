@@ -756,8 +756,18 @@ extension RAGService {
         // file coordination on the main actor. A caller that reports progress every few seconds
         // (the passages of a piece as they are embedded) leaves the file alone; what it reports
         // is not needed to continue.
+        //
+        // A change of stage, an end, or a pause is saved at once. Progress within a stage is saved at most once every
+        // two seconds (5.9): on a scanned PDF it came two to six times a page, and each save encoded the whole queue,
+        // every item with up to 100 log lines, and wrote it with file coordination on the main thread. A file stopped
+        // between two saves resumes from its page checkpoints, which are written on their own.
         if savesQueue {
-            savePersistedIngestionQueueState()
+            if oldStage != stage || stage.isTerminal || stage == .paused || stage == .queued {
+                IngestionQueueSaveCoalescer.cancel()
+                savePersistedIngestionQueueState()
+            } else {
+                IngestionQueueSaveCoalescer.schedule { [weak self] in self?.savePersistedIngestionQueueState() }
+            }
         }
         let importFraction = ImportProgress.fraction(of: currentImportItems)
         IngestionRuntimeBridge.shared.updateContinuedIngestionProgress(
@@ -945,4 +955,29 @@ extension RAGService {
 @MainActor
 enum ImportProgressJournal {
     static var lastPercent = -1
+}
+
+/// Gathers the progress updates of an import into one save of the queue every two seconds (5.9,
+/// `RAGService.updateIngestionItem`). A save that a change of stage makes at once cancels the one waiting.
+@MainActor
+enum IngestionQueueSaveCoalescer {
+    static let interval: Duration = .seconds(2)
+    private static var pending: Task<Void, Never>?
+
+    static var isPending: Bool { pending != nil }
+
+    static func schedule(_ save: @escaping @MainActor () -> Void) {
+        guard pending == nil else { return }
+        pending = Task { @MainActor in
+            try? await Task.sleep(for: interval)
+            guard !Task.isCancelled else { return }
+            pending = nil
+            save()
+        }
+    }
+
+    static func cancel() {
+        pending?.cancel()
+        pending = nil
+    }
 }

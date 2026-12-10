@@ -693,12 +693,20 @@ actor StructuredDocumentParser {
         }
         // Lazily produce full-res CGImage only if the OCR fallback path is actually needed.
         // Avoids the memory cost on the happy path (structure found).
-        let fullResImageCG = {
-            renderLock.withLock {
-                let img = sharedGPUContext.createCGImage(image, from: image.extent)
-                _ = img?.dataProvider?.data
-                return img
+        // Drawn once and reused (5.9): each call drew a fresh full-size copy, up to three a page (the tiled pass and
+        // two fallbacks), about 70 MB each at 432 DPI on a letter page, with four pages at once on an 8 GB iPad.
+        var fullResCache: CGImage?
+        var fullResDrawn = false
+        func fullResImageCG() -> CGImage? {
+            if !fullResDrawn {
+                fullResDrawn = true
+                fullResCache = renderLock.withLock {
+                    let img = sharedGPUContext.createCGImage(image, from: image.extent)
+                    _ = img?.dataProvider?.data
+                    return img
+                }
             }
+            return fullResCache
         }
 
         if preferFullResolution {
