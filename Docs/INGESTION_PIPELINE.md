@@ -1712,16 +1712,17 @@ TextRecognition, once killed by the scene-update watchdog in the background with
 log. Plan, evidence and cited lines: `Docs/ai/plans/ipad-import-crashes.md`. What changed:
 
 - **Queue saves.** `RAGService.updateIngestionItem` saves the persisted queue at once on a change of stage, an end, a
-  pause or a requeue, and coalesces progress within a stage to one save every two seconds (`IngestionQueueSaveCoalescer`).
+  pause or a requeue, and coalesces progress within a stage to one save every two seconds (`IngestionQueueSaveCoalescer`, one per engine).
   A stopped file still resumes from its page checkpoints, which are written separately.
 - **The panel in the background.** `IngestionQueueOverlay` keeps drawing the queue as it was when the scene left the
   foreground; `IngestionConsoleView` is `Equatable` and is laid out again only when its lines change.
 - **Page drawing.** `parseSubBatch` yields the main actor after each page it draws. Drawing itself is still on the main
   actor `[code_verified]`.
-- **Vision width.** `DeviceCapabilityService.smallMemoryVisionCeiling`: two text recognitions, and two pages held, at
-  once on an iPhone or iPad under 10 GB. Same requests and pixels, fewer at a time.
+- **Vision memory gate.** `VisionMemoryGate` (VisionOCRThrottle.swift): the chip's width stays, and a job that would
+  start beside another waits while the memory left to the app is under 768 MB (at most 10 s). A job alone always
+  starts; the Simulator and the Mac never wait. Same requests and pixels.
 - **One full-size copy a page.** `StructuredDocumentParser.parsePageImage` draws the full-size image once and reuses it
   for the tiled pass and both fallbacks.
 
-`[evidence_level: code_verified, test_verified (QueueSaveCoalescingTests, VisionSmallMemoryCeilingTests); confidence:
+`[evidence_level: code_verified, test_verified (QueueSaveCoalescingTests, VisionMemoryGateTests); confidence:
 medium for the watchdog, low for the TextRecognition crashes; not measured on a device]`

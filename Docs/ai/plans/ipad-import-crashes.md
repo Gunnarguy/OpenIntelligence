@@ -75,3 +75,10 @@ Not changed: recognition level, languages, language correction, `minimumTextHeig
 ## Not in scope
 
 The `mailto` summary and frame order are already fixed in 517 (1c80961e). Recognition settings stay as they are.
+
+## What was built (2026-12-10)
+
+Commit f7a2125a, then the same day: the fixed cap of two Vision jobs under 10 GB was replaced by `VisionMemoryGate`
+(each device keeps its width; a job beside others waits while the app has under 768 MB left, at most 10 s), at the
+owner's word after he saw it made 8 GB devices slower. The queue-save coalescer is one per engine. Not built: page
+drawing and token counting off main (a yield after each page instead), the pixel cap, a change to `synchronizeGPU`.

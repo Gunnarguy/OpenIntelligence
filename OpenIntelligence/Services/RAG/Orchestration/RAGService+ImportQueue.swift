@@ -763,10 +763,10 @@ extension RAGService {
         // between two saves resumes from its page checkpoints, which are written on their own.
         if savesQueue {
             if oldStage != stage || stage.isTerminal || stage == .paused || stage == .queued {
-                IngestionQueueSaveCoalescer.cancel()
+                queueSaveCoalescer.cancel()
                 savePersistedIngestionQueueState()
             } else {
-                IngestionQueueSaveCoalescer.schedule { [weak self] in self?.savePersistedIngestionQueueState() }
+                queueSaveCoalescer.schedule { [weak self] in self?.savePersistedIngestionQueueState() }
             }
         }
         let importFraction = ImportProgress.fraction(of: currentImportItems)
@@ -958,26 +958,35 @@ enum ImportProgressJournal {
 }
 
 /// Gathers the progress updates of an import into one save of the queue every two seconds (5.9,
-/// `RAGService.updateIngestionItem`). A save that a change of stage makes at once cancels the one waiting.
+/// `RAGService.updateIngestionItem`). A save that a change of stage makes at once cancels the one waiting. One per
+/// engine, so one engine's change of stage never cancels another's waiting save.
 @MainActor
-enum IngestionQueueSaveCoalescer {
-    static let interval: Duration = .seconds(2)
-    private static var pending: Task<Void, Never>?
+final class IngestionQueueSaveCoalescer {
+    nonisolated static let interval: Duration = .seconds(2)
+    private var pending: Task<Void, Never>?
+    /// The save the waiting task runs: always the latest one asked for.
+    private var latestSave: (@MainActor () -> Void)?
 
-    static var isPending: Bool { pending != nil }
+    nonisolated init() {}
 
-    static func schedule(_ save: @escaping @MainActor () -> Void) {
+    var isPending: Bool { pending != nil }
+
+    func schedule(_ save: @escaping @MainActor () -> Void) {
+        latestSave = save
         guard pending == nil else { return }
-        pending = Task { @MainActor in
-            try? await Task.sleep(for: interval)
-            guard !Task.isCancelled else { return }
-            pending = nil
-            save()
+        pending = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.interval)
+            guard !Task.isCancelled, let self else { return }
+            self.pending = nil
+            let save = self.latestSave
+            self.latestSave = nil
+            save?()
         }
     }
 
-    static func cancel() {
+    func cancel() {
         pending?.cancel()
         pending = nil
+        latestSave = nil
     }
 }

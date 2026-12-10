@@ -27,6 +27,7 @@
 
 import Foundation
 import Metal
+import os
 
 // MARK: - Metal GPU Synchronization
 
@@ -260,6 +261,7 @@ enum VisionOCRThrottle {
     nonisolated static func performAsync<T: Sendable>(_ operation: @Sendable @escaping () async throws -> T) async throws -> T {
         // Acquire slot via actor - Swift Concurrency propagates priority automatically
         await asyncVisionSemaphore.acquire()
+        await VisionMemoryGate.shared.enter()
 
         // Capture cooldown value locally
         let cooldown = gpuCooldownSeconds
@@ -269,11 +271,13 @@ enum VisionOCRThrottle {
             // Force GPU completion before releasing slot
             synchronizeGPU()
             try? await Task.sleep(for: .seconds(cooldown))
+            await VisionMemoryGate.shared.leave()
             await asyncVisionSemaphore.release()
             return result
         } catch {
             synchronizeGPU()
             try? await Task.sleep(for: .seconds(cooldown))
+            await VisionMemoryGate.shared.leave()
             await asyncVisionSemaphore.release()
             throw error
         }
@@ -286,6 +290,7 @@ enum VisionOCRThrottle {
     nonisolated static func performAsync<T: Sendable>(_ operation: @Sendable @escaping () async -> T) async -> T {
         // Acquire slot via actor - Swift Concurrency propagates priority automatically
         await asyncVisionSemaphore.acquire()
+        await VisionMemoryGate.shared.enter()
 
         // Capture cooldown value locally
         let cooldown = gpuCooldownSeconds
@@ -294,6 +299,7 @@ enum VisionOCRThrottle {
         // Force GPU completion before releasing slot
         synchronizeGPU()
         try? await Task.sleep(for: .seconds(cooldown))
+        await VisionMemoryGate.shared.leave()
         await asyncVisionSemaphore.release()
         return result
     }
@@ -313,6 +319,7 @@ enum VisionOCRThrottle {
     @concurrent nonisolated static func perform<T: Sendable>(_ operation: @Sendable @escaping () throws -> T) async throws -> T {
         // Acquire slot via actor - Swift Concurrency propagates priority automatically
         await asyncVisionSemaphore.acquire()
+        await VisionMemoryGate.shared.enter()
 
         // Capture cooldown value locally
         let cooldown = gpuCooldownSeconds
@@ -325,13 +332,74 @@ enum VisionOCRThrottle {
             // Force GPU completion before releasing slot
             synchronizeGPU()
             try? await Task.sleep(for: .seconds(cooldown))
+            await VisionMemoryGate.shared.leave()
             await asyncVisionSemaphore.release()
             return result
         } catch {
             synchronizeGPU()
             try? await Task.sleep(for: .seconds(cooldown))
+            await VisionMemoryGate.shared.leave()
             await asyncVisionSemaphore.release()
             throw error
         }
+    }
+}
+
+// MARK: - Memory gate (5.9)
+
+/// Holds a Vision job back while this app is short of memory, instead of a fixed lower width (5.9).
+///
+/// On 2026-12-09 an 8 GB iPad Air (M1) on iPadOS 27.3 beta crashed twice inside Apple's text recognition (SIGABRT, then
+/// SIGBUS) importing a long scanned PDF, four recognitions at once on 432 DPI pages. A fixed cap of two slowed every
+/// small-memory device whether its memory was short or not, so the width stays the chip's
+/// (`DeviceCapabilityService.visionOperationConcurrency`) and a job that would start beside another waits while the
+/// memory left to the app (`os_proc_available_memory`) is under `headroomBytes`. A job with none beside it always
+/// starts, and none waits longer than `longestWait`, so the import cannot stall. The Simulator and the Mac report no
+/// limit (0, or the call is unavailable) and never wait. That memory caused those crashes is not proven; it is the
+/// part the app controls. The requests and their images are unchanged, so answers are too.
+actor VisionMemoryGate {
+    static let shared = VisionMemoryGate()
+
+    /// Memory a recognition needs free before it starts beside another: a 432 DPI letter page is about 70 MB, its
+    /// half-scale copy 17 MB, and Vision's own buffers come on top [inferred; not measured on a device].
+    static let headroomBytes: UInt64 = 768 * 1024 * 1024
+    static let longestWait: Duration = .seconds(10)
+    private static let pollInterval: Duration = .milliseconds(100)
+
+    private var active = 0
+    private(set) var waitsSinceLaunch = 0
+
+    func enter() async {
+        let clock = ContinuousClock()
+        let start = clock.now
+        var waited = false
+        while !Self.mayStart(active: active, available: Self.availableBytes()), !Task.isCancelled,
+            clock.now - start < Self.longestWait
+        {
+            waited = true
+            try? await Task.sleep(for: Self.pollInterval)
+        }
+        if waited { waitsSinceLaunch += 1 }
+        active += 1
+    }
+
+    func leave() {
+        active = max(0, active - 1)
+    }
+
+    /// The memory left to this app before the system ends it, or nil where there is no such limit to read.
+    nonisolated static func availableBytes() -> UInt64? {
+        #if os(iOS)
+            let bytes = os_proc_available_memory()
+            return bytes == 0 ? nil : UInt64(bytes)
+        #else
+            return nil
+        #endif
+    }
+
+    /// Whether a job beside `active` others may start with `available` bytes free (nil: no limit known).
+    nonisolated static func mayStart(active: Int, available: UInt64?) -> Bool {
+        guard active > 0, let available else { return true }
+        return available >= headroomBytes
     }
 }

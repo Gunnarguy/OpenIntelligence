@@ -32,17 +32,26 @@ final class VisionThermalLimitTests: XCTestCase {
     }
 }
 
-/// Pins `DeviceCapabilityService.smallMemoryVisionCeiling` (5.9): two text recognitions at once on an iPhone or iPad
-/// under 10 GB, after two crashes inside Apple's text recognition on an 8 GB iPad Air (M1) reading a scanned PDF.
-final class VisionSmallMemoryCeilingTests: XCTestCase {
+/// Pins `VisionMemoryGate.mayStart` (5.9): a recognition beside others waits while the app is short of memory, one with
+/// none beside it always starts, and where no limit can be read (the Simulator, the Mac) nothing waits.
+final class VisionMemoryGateTests: XCTestCase {
+    private let mb: UInt64 = 1024 * 1024
 
-    func testAnEightGigabyteDeviceReadsTwoAtOnce() {
-        XCTAssertEqual(DeviceCapabilityService.smallMemoryVisionCeiling(memoryGB: 7.5), 2)
-        XCTAssertEqual(DeviceCapabilityService.smallMemoryVisionCeiling(memoryGB: 8), 2)
+    func testAJobAloneAlwaysStarts() {
+        XCTAssertTrue(VisionMemoryGate.mayStart(active: 0, available: 10 * mb))
     }
 
-    func testTwelveGigabytesAndUpKeepTheChipsCeiling() {
-        XCTAssertNil(DeviceCapabilityService.smallMemoryVisionCeiling(memoryGB: 11.2))
-        XCTAssertNil(DeviceCapabilityService.smallMemoryVisionCeiling(memoryGB: 16))
+    func testAJobBesideOthersWaitsWhileMemoryIsShort() {
+        XCTAssertFalse(VisionMemoryGate.mayStart(active: 1, available: 500 * mb))
+        XCTAssertFalse(VisionMemoryGate.mayStart(active: 3, available: VisionMemoryGate.headroomBytes - 1))
+    }
+
+    func testAJobBesideOthersStartsWithHeadroom() {
+        XCTAssertTrue(VisionMemoryGate.mayStart(active: 3, available: VisionMemoryGate.headroomBytes))
+        XCTAssertTrue(VisionMemoryGate.mayStart(active: 3, available: 4096 * mb))
+    }
+
+    func testNoReadableLimitNeverWaits() {
+        XCTAssertTrue(VisionMemoryGate.mayStart(active: 7, available: nil))
     }
 }

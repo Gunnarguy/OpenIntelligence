@@ -18,27 +18,35 @@ private final class SaveCount {
 
 @MainActor
 final class QueueSaveCoalescingTests: XCTestCase {
-    override func tearDown() async throws {
-        IngestionQueueSaveCoalescer.cancel()
-        try await super.tearDown()
-    }
+    private let coalescer = IngestionQueueSaveCoalescer()
 
     func testManyProgressUpdatesMakeOneSave() async throws {
         let saves = SaveCount()
         for _ in 0..<20 {
-            IngestionQueueSaveCoalescer.schedule { saves.value += 1 }
+            coalescer.schedule { saves.value += 1 }
         }
         XCTAssertEqual(saves.value, 0, "nothing is written until the interval passes")
-        XCTAssertTrue(IngestionQueueSaveCoalescer.isPending)
-        try await Task.sleep(for: .milliseconds(2600))
+        XCTAssertTrue(coalescer.isPending)
+        // The interval is 2 s; allow up to 6 s on a busy main actor.
+        for _ in 0..<60 where saves.value == 0 { try await Task.sleep(for: .milliseconds(100)) }
         XCTAssertEqual(saves.value, 1)
-        XCTAssertFalse(IngestionQueueSaveCoalescer.isPending)
+        XCTAssertFalse(coalescer.isPending)
+    }
+
+    func testTheLatestRequestIsTheOneSaved() async throws {
+        let first = SaveCount()
+        let latest = SaveCount()
+        coalescer.schedule { first.value += 1 }
+        coalescer.schedule { latest.value += 1 }
+        for _ in 0..<60 where latest.value == 0 { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertEqual(latest.value, 1)
+        XCTAssertEqual(first.value, 0)
     }
 
     func testASaveMadeAtOnceCancelsTheWaitingOne() async throws {
         let saves = SaveCount()
-        IngestionQueueSaveCoalescer.schedule { saves.value += 1 }
-        IngestionQueueSaveCoalescer.cancel()
+        coalescer.schedule { saves.value += 1 }
+        coalescer.cancel()
         try await Task.sleep(for: .milliseconds(2600))
         XCTAssertEqual(saves.value, 0)
     }

@@ -744,6 +744,8 @@ class RAGService: ObservableObject {
     @MainActor @Published var lastError: String? = nil  // User-facing error message
     @MainActor @Published var lastProcessingSummary: ProcessingSummary? = nil  // Detailed completion stats
     @MainActor @Published var ingestionItems: [IngestionItem] = []
+    /// Gathers this engine's progress saves of the queue into one every two seconds (5.9, `updateIngestionItem`).
+    @MainActor let queueSaveCoalescer = IngestionQueueSaveCoalescer()
     @MainActor @Published var retrievalHistory: [RetrievalLogEntry] = []
     @MainActor @Published var pendingCloudConsent: CloudTransmissionRecord?
     @MainActor @Published var lastCloudTransmission: CloudTransmissionRecord?
