@@ -1,10 +1,18 @@
 # Current State
 
-Updated: 2026-12-09 13:35 (5.9 build 517 = 1c80961e attached to both records and read back, v5.9.0 moved to 1c80961e at his word, submit gate 0 FAIL 0 WARN 154 PASS; waiting for his Submit)
+Updated: 2026-12-10 13:00 (Richard's iPad crashes: full report decoded, fix plan approved for 5.9 build 518, not started; 5.9 build 517 stays attached until 518 replaces it; do not submit 517 for this)
 Branch/worktree: `main`, primary checkout
 Last verified commit: 1c80961e
 
 ## Objective
+
+**2026-12-10: build 518 replaces 517 in 5.9, for Richard's iPad import crashes.** He sent the first full report
+(Share the Last Crash Report): a background watchdog kill (0x8BADF00D, 10 s scene update) mid-import, main thread laying
+out the import console. With his two earlier text-recognition crashes that is three endings on one scanned PDF, iPad Air
+M1, iPadOS 27.3 beta. The owner said "Proceed: implement, all 5.9" for parts A (main-thread load during an import) and
+B (Vision concurrency and page-image memory). The plan, every cited line, and the proof required are in
+`Docs/ai/plans/ipad-import-crashes.md`. Notion row 43149a74d54f81c39726ccaba8566859 is now v5.9, In Progress (test 2).
+Nothing is implemented yet.
 
 **2026-12-09: build 517 replaces 516 in 5.9, for the crash report email.** A user (Richard Hesketh) sent the app's crash email for 5.8 (509) on an iPad Air M1 (iPad13,17), iPadOS 27.3 beta 3 (24C5058a): SIGABRT during an import, five frames (libswift_Concurrency + 30853, then four Vision offsets). Two defects made it undiagnosable: the email was a `mailto:` link with no attachment, and `MetricDiagnostics.extractTopFrames` reversed a per-thread crash stack, so the frames were where the thread began, not where it stopped (proved on his Mac's saved report of 2026-11-19: `dyld` at depth 51). He said "put it in 5.9" and PROCEED: IMPLEMENT. 1c80961e: `CrashReportMail` (Mail compose with the JSON attached on iPhone/iPad, share sheet without a Mail account; Mac Mail via `NSSharingService` when Mail is the default, else `mailto:` + Finder), and per-thread trees listed from the root. CrashReportsTests 6/6 on the iOS 27 Simulator (new frame-order test fails on the old code). Decoded against Apple's 24C5058a system cryptex (on the SD card, `/Volumes/SD/Scratch/ipsw-24C5058a`, mounted at `mnt`, 6.3 GB decrypted plus the 2.48 GB `.aea` and the extracted libraries): the frames are a Swift Task Vision started (`completeTaskWithClosure`), Vision's Swift functions are unnamed in Apple's symbols, so the cause is not in the email. Rows: crash email 43149a74d54f81508b45deaf8280dc1b (v5.9, In Progress), iPad crash 43149a74d54f81c39726ccaba8566859 (Future Backlog). He had already told Richard a fix would ship; the routes left for that crash are Xcode Organizer (his approval of the Xcode MCP request, pending) or Richard's full report.
 
@@ -154,6 +162,15 @@ row on the release. About 70 v5.8 rows stay open, most needing his phone (`Bench
   "280 (9.3)" is missed whole by both.
 
 ## Exact Next Action
+
+1. **Build 518 (approved 2026-12-10, "Proceed: implement, all 5.9"):** implement `Docs/ai/plans/ipad-import-crashes.md`
+   parts A and B, with that file's proof (main-thread time and peak memory before and after in the iPad Air (5th
+   generation) iOS 27 Simulator on a long scanned PDF; every benchmark set for B; smoke build with no new warnings).
+   Then Xcode Cloud build, attach 518 to both 5.9 records in place of 517, rerun the submit gate. Submitting stays his.
+2. Richard's ledger (`~/.claude/skills/reply-check/ledgers/richard-hesketh.md`, private) records everything sent to him;
+   he was told a fix is being looked at, with no date.
+
+Earlier list (2026-12-09 13:35):
 
 1. **Done 2026-12-09:** Xcode Cloud built 1c80961e as 517 (VALID: macOS 56baa9c3 13:25, iOS 2763dbf4 13:27); attached to both 5.9 records and read back (517 VALID, PREPARE_FOR_SUBMISSION, AFTER_APPROVAL); `v5.9.0` moved 507d7015 to 1c80961e at his word ("Yes, move it"); gate 0 FAIL 0 WARN 154 PASS (13:27); GitHub pre-release says 517, 1c80961e, 116 commits, with the crash email line. His Mac runs Debug 5.9 (1986.091254) = 1c80961e's app code; his iPhone has 515's code (517 not installed: the disk had 4 GiB free then).
 2. **His:** submit 5.9 (build 517). Close row 43149a74d54f81508b45deaf8280dc1b when a crash email from 517 (his Mac: Settings, About, Email the Last Crash Report; his iPhone via TestFlight) arrives with the JSON attached and the summary's first frame is where the thread stopped.
