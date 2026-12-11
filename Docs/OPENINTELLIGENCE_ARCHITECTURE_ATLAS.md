@@ -813,8 +813,8 @@ supposed to be agentic.
   `streamCutOff` response as unfinished (`AgenticOrchestrator+ReasoningChain`, `SynthesisCutOff`). Not yet measured on
   the benchmark sets. `[evidence_level: code_verified, test_verified, confidence: medium]`
 - **Search starts on the reranker's CPU form (5.9, 2026-12-10).** `RAGEngine.setupReRanker` loads a `.cpuOnly` form
-  for search (0.91 s cold on the M3 Pro) while the Neural Engine form loads in a detached task and replaces it
-  (`adoptNeuralEngineForm`); the setup card shows only if the CPU load stalls past 3 s. iOS can clear the compiled
+  first, for search (2.0 to 2.7 s cold for both functions on the M3 Pro), then the Neural Engine form in a detached task,
+  which replaces it (`adoptNeuralEngineForm`); Core ML compiles one model at a time, so they are never started together; the setup card shows only if the CPU load stalls past 3 s. iOS can clear the compiled
   Neural Engine form, and on the owner's iPhone that load took 47.7 s on a launch with no install. Same order on 30
   pairs, logits within 0.015 (M3 Pro). `RerankerWarmup` keeps its background time through the Neural Engine compile
   (`prepareNeuralEngineForm`). `[evidence_level: test_verified on the Simulator, measured on the Mac, not yet on a

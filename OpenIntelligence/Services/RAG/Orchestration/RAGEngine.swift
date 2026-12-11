@@ -151,15 +151,22 @@ actor RAGEngine {
                 let maximum = DeviceCapabilityService.maximumProfileSelected
                 let fastRecorded = maximum && RerankerFastForm.isPrepared(for: url)
                 let attempt = rerankerLoadAttempts
-                // Search starts on the CPU form and the Neural Engine form loads behind it (5.9). The Neural Engine
-                // form is compiled on the device, and iOS may clear that compiled copy from the app's caches: on the
-                // owner's iPhone on 2026-12-10, with no install since the last launch, the load took 47.7 s and
-                // "Getting search ready" held every question for it. The CPU form needs no such compile (0.9 s cold
-                // on the M3 Pro against 8.2 s for the Neural Engine form, 2026-12-10) and ranks the same: 30
-                // question-passage pairs over three questions in the same order, logits within 0.015
-                // (`RerankerFormTests`). It scores a pair about four times slower, so it serves only until the Neural
-                // Engine form is in; when that form was already compiled it usually arrives first and the CPU form is
-                // never used.
+                // Search starts on the CPU form, loaded first, and the Neural Engine form loads after it (5.9). The
+                // Neural Engine form is compiled on the device, and iOS may clear that compiled copy from the app's
+                // caches: on the owner's iPhone on 2026-12-10, with no install since the last launch, its load took
+                // 47.7 s and "Getting search ready" held every question for it. The CPU form's compile is short (1.0
+                // to 1.5 s a function cold on the M3 Pro, against 7 to 9 s on the Neural Engine, 2026-12-10) and it
+                // ranks the same: 30 question-passage pairs over three questions in the same order, logits within
+                // 0.015 (`RerankerFormTests`). It scores a pair about four times slower, so it serves only until the
+                // Neural Engine form is in, which takes about a second when that form is still compiled.
+                let cpu = await Task.detached(priority: .userInitiated) {
+                    Self.loadRerankerFunctionsReporting(at: url, fast: false, computeUnits: .cpuOnly) { step in
+                        Task { @MainActor in RerankerSetupStatus.shared.setStep(step) }
+                    }
+                }.value
+                // Only then the Neural Engine form: Core ML loads one model at a time within a process, so started
+                // together the CPU form waited behind the compile (M3 Pro, one process, 2026-12-10: 7.9 and 9.5 s
+                // against 1.0 and 1.5 s alone; on the owner's iPhone it had not finished 12 s after launch).
                 neuralEngineTask = Task.detached(priority: .userInitiated) { [weak self] in
                     var fast = fastRecorded
                     var result = Self.loadRerankerFunctionsReporting(at: url, fast: fast)
@@ -173,27 +180,20 @@ actor RAGEngine {
                         result.loaded, errors: result.errors, url: url, fast: fast, maximum: maximum,
                         seconds: Date().timeIntervalSince(loadStart), fixedPath: location.fixedPath, attempt: attempt)
                 }
-                let cpu = await Task.detached(priority: .userInitiated) {
-                    Self.loadRerankerFunctionsReporting(at: url, fast: false, computeUnits: .cpuOnly) { step in
-                        Task { @MainActor in RerankerSetupStatus.shared.setStep(step) }
-                    }
-                }.value
                 let cpuSeconds = Date().timeIntervalSince(loadStart)
-                if rerankerModels.count < 2 {
-                    VerificationJournal.record(
-                        "reranker.cpuReady", cpu.loaded.count == 2 ? .ok : .failed, durationMs: cpuSeconds * 1000,
-                        ["functions": cpu.loaded.map { "len\($0.length)" }.joined(separator: ","),
-                            "errors": cpu.errors.joined(separator: "; ")])
-                    if cpu.loaded.count == 2 {
-                        rerankerModels = cpu.loaded
-                        Log.info(
-                            "[RAGEngine] Search ready on the CPU form in \(String(format: "%.2f", cpuSeconds)) s; "
-                                + "the Neural Engine form is loading behind it",
-                            category: .retrieval)
-                    } else {
-                        // Never rank without the cross-encoder because the CPU form failed: wait for the other one.
-                        await neuralEngineTask?.value
-                    }
+                VerificationJournal.record(
+                    "reranker.cpuReady", cpu.loaded.count == 2 ? .ok : .failed, durationMs: cpuSeconds * 1000,
+                    ["functions": cpu.loaded.map { "len\($0.length)" }.joined(separator: ","),
+                        "errors": cpu.errors.joined(separator: "; ")])
+                if cpu.loaded.count == 2 {
+                    rerankerModels = cpu.loaded
+                    Log.info(
+                        "[RAGEngine] Search ready on the CPU form in \(String(format: "%.2f", cpuSeconds)) s; "
+                            + "the Neural Engine form is loading behind it",
+                        category: .retrieval)
+                } else {
+                    // Never rank without the cross-encoder because the CPU form failed: wait for the other one.
+                    await neuralEngineTask?.value
                 }
             } else {
                 Log.warning(
