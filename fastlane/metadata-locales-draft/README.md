@@ -21,3 +21,8 @@ local language scored the floor of 5, so the offline claim sells in the subtitle
 pt-BR took `buscar` (70) for `internet`. Each locale has its word for "free" (owner, 2026-11-24: "use the free words in the keywords"): kostenlos, gratuit,
 gratis, grátis, 無料, 免费, 免費. Apple names no rule against "free" in keywords; guideline 2.3.7 bars "pricing information"
 used to game search, and the app is free to download. Brand names stay out.
+
+**es-MX added 2026-12-14** at the owner's "Add Spanish (Mexico)": `mac/es-MX` and `ios/es-MX` are byte copies of es-ES,
+because Spanish (Mexico) is one of the US storefront's extra languages (Apple, "App Store localizations") and es-ES is not.
+`scripts/asc_push_copy.rb 5.9 --apply` created it on both platforms and read back 9 of 9 equal. Edit es-ES and es-MX
+together; the script pushes each folder on its own.
