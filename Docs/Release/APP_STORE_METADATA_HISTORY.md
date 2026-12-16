@@ -196,11 +196,12 @@ Private Cloud Compute is on. Questions too big for the on-device model can be wr
 - **Description, 2026-12-01:** `MEASURED IN 5.8` is `MEASURED`: 20 test questions asked twice in Standard and Deep Think, 89% of passages highlighted (5.8's result, named so), 86% of 515 import checks (445). The numbers-kept figure is gone because it was not measured again. 3,989 characters. Every figure is in `Docs/ai/CLAIMS.json`.
 - **Languages, 2026-12-01:** de-DE, fr-FR, es-ES, pt-BR, ja, zh-Hans, zh-Hant in `fastlane/metadata-locales-draft/`, with release notes new that day; drafted by one agent and read against the English by another, not by a native speaker. Follow-up and "which document" detection match English questions only (`pointsBack`, `asksWhichDocument`), so those notes say English questions.
 - **The manual fix line, 2026-12-03:** one YOUR DOCUMENTS bullet ("A manual printed in many languages gets the right page") added to the release notes in English and the seven languages, iOS and macOS, at the owner's word ("Yes, add it everywhere"), to ship with a new build in place of 514. Written by one agent and read against the English by a second, which found two errors (pt-BR lost "both"; es-ES used the Latin American past tense) and five phrasings, all applied; not read by a native speaker. The manual is not named (his work document). Claims entry `manual-right-page-notes`. Uploaded 2026-12-05 07:5x with `asc_push_copy.rb 5.9 --apply`, after every set passed on fc162189 (`BenchmarkRuns/2026-12-03-manual-fix`): read back 8 of 8 equal on each platform; build 515 attached the same morning.
+- **Build 518's lines, 2026-12-16:** at the owner's "Ensure all update notes are good, what's new, release notes, etc", before 5.9 was submitted. Xcode Cloud run 518 was started before these lines existed, so the build submitted is the next run, whose What's New carries them. The release notes in English and the eight languages (es-MX included), iOS and macOS, gained four lines each: questions no longer wait on "Getting search ready" and an answer the source check can't back up shows Unverified (ANSWERS), the 8 GB iPad scanned-PDF import (YOUR DOCUMENTS, iOS) or closing the window quits the app (YOUR DOCUMENTS, macOS), and a crash report carries the whole report (ALSO). The opening line's "all of it is about the answers" became "most of it", since three of the new lines are not about answers. The iPad line says it was not tried on an 8 GB iPad, because it was not. Translations by the agent, read against the English by a second agent (it caught es and pt-BR quote marks, two Japanese lines missing "now" and a past tense lost in Chinese), not by a native speaker. Every locale is under 4,000 characters (the longest, fr-FR macOS, 3,846). The Unverified line names Deep Think and Maximum, and the macOS crash-report line says a mail app other than Mail gets the file shown in Finder. The in-app What's New gained the same four items, and the user changelog the iPad item.
 
-**Release notes (`fastlane/metadata/`, the macOS copy; `fastlane/metadata-ios/` is the same without the first YOUR DOCUMENTS bullet, which is about the Mac):**
+**Release notes (`fastlane/metadata/`, the macOS copy, as of 2026-12-16; `fastlane/metadata-ios/` lacks the two Mac-only YOUR DOCUMENTS bullets (New Library and Delete, closing the window) and the crash line's Finder sentence, and has the 8 GB iPad bullet instead):**
 
 ```text
-5.9 is a smaller update, and all of it is about the answers being right, and staying right when you ask again.
+5.9 is a smaller update, and most of it is about the answers being right, and staying right when you ask again.
 
 
 THE SHORT VERSION
@@ -222,6 +223,10 @@ ANSWERS
 
 • Deep Think no longer opens with the words of its own instruction.  4% of answers did (13 of 360).
 
+• Questions no longer wait a minute on "Getting search ready".  A first version of search is ready within a few seconds of opening the app, while the faster Neural Engine version gets ready behind it.
+
+• A Deep Think or Maximum answer the source check backs none of now shows Unverified.
+
 
 YOUR DOCUMENTS
 
@@ -233,10 +238,14 @@ YOUR DOCUMENTS
 
 • A manual printed in many languages gets the right page.  On a 246-page manual with the same instructions in about 15 languages, "What page is cleaning on?" named the wrong page, and now Standard and Deep Think both name page 16, the English cleaning section.  Documents you already imported keep the old reading until you import them again.
 
+• Closing the window quits the app, once anything it's still importing or writing is done.  It used to keep running in the menu bar with nothing that could quit it.  The menu bar panel has a Quit button now.
+
 
 ALSO
 
 • The privacy policy in the app and on my site covers 5.8 and 5.9, with a line about conversations.
+
+• A crash report you email now has the whole report attached, and still none of your documents, questions or answers.  If your mail app isn't Mail, Finder shows you the file to attach.
 
 
 Everything still runs on your device, unless you approve Apple's Private Cloud Compute.

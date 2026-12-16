@@ -1,4 +1,4 @@
-5.9 ist ein kleineres Update, und es geht nur darum, dass die Antworten richtig sind und richtig bleiben, wenn du noch einmal fragst.
+5.9 ist ein kleineres Update, und es geht vor allem darum, dass die Antworten richtig sind und richtig bleiben, wenn du noch einmal fragst.
 
 
 DIE KURZFASSUNG
@@ -20,6 +20,10 @@ ANTWORTEN
 
 • Deep Think beginnt nicht mehr mit den Worten seiner eigenen Anweisung. Bei 4 % der Antworten (13 von 360) war das so.
 
+• Fragen warten nicht mehr eine Minute auf „Getting search ready“. Eine erste Version der Suche ist wenige Sekunden nach dem Öffnen der App bereit, während die schnellere Neural-Engine-Version im Hintergrund vorbereitet wird.
+
+• Eine Antwort in Deep Think oder Maximum, von der die Quellenprüfung nichts belegt, zeigt jetzt „Unverified“.
+
 
 DEINE DOKUMENTE
 
@@ -31,10 +35,14 @@ DEINE DOKUMENTE
 
 • Ein Handbuch, das in vielen Sprachen gedruckt ist, liefert die richtige Seite. Bei einem 246-seitigen Handbuch mit denselben Anweisungen in etwa 15 Sprachen nannte „What page is cleaning on?“ (Auf welcher Seite steht die Reinigung?) eine falsche Seite. Jetzt nennen Standard und Deep Think beide Seite 16, den englischen Abschnitt zur Reinigung. Bereits importierte Dokumente behalten die alte Lesart, bis du sie erneut importierst.
 
+• Das Schließen des Fensters beendet die App, sobald sie fertig importiert und geschrieben hat. Vorher lief sie in der Menüleiste weiter, ohne dass man sie beenden konnte. Das Menüleisten-Feld hat jetzt eine Taste „Quit“.
+
 
 AUSSERDEM
 
 • Die Datenschutzerklärung in der App und auf meiner Website deckt 5.8 und 5.9 ab, mit einer Zeile zu Gesprächen.
+
+• Ein Absturzbericht, den du per E-Mail schickst, hat jetzt den ganzen Bericht angehängt und enthält weiterhin nichts von deinen Dokumenten, Fragen oder Antworten. Wenn dein Mail-Programm nicht Mail ist, zeigt dir der Finder die Datei zum Anhängen.
 
 
 Alles läuft weiterhin auf deinem Gerät, es sei denn, du erlaubst Apples Private Cloud Compute.

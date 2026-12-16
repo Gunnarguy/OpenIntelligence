@@ -1,4 +1,4 @@
-5.9 is a smaller update, and all of it is about the answers being right, and staying right when you ask again.
+5.9 is a smaller update, and most of it is about the answers being right, and staying right when you ask again.
 
 
 THE SHORT VERSION
@@ -20,6 +20,10 @@ ANSWERS
 
 • Deep Think no longer opens with the words of its own instruction.  4% of answers did (13 of 360).
 
+• Questions no longer wait a minute on "Getting search ready".  A first version of search is ready within a few seconds of opening the app, while the faster Neural Engine version gets ready behind it.
+
+• A Deep Think or Maximum answer the source check backs none of now shows Unverified.
+
 
 YOUR DOCUMENTS
 
@@ -31,10 +35,14 @@ YOUR DOCUMENTS
 
 • A manual printed in many languages gets the right page.  On a 246-page manual with the same instructions in about 15 languages, "What page is cleaning on?" named the wrong page, and now Standard and Deep Think both name page 16, the English cleaning section.  Documents you already imported keep the old reading until you import them again.
 
+• Closing the window quits the app, once anything it's still importing or writing is done.  It used to keep running in the menu bar with nothing that could quit it.  The menu bar panel has a Quit button now.
+
 
 ALSO
 
 • The privacy policy in the app and on my site covers 5.8 and 5.9, with a line about conversations.
+
+• A crash report you email now has the whole report attached, and still none of your documents, questions or answers.  If your mail app isn't Mail, Finder shows you the file to attach.
 
 
 Everything still runs on your device, unless you approve Apple's Private Cloud Compute.

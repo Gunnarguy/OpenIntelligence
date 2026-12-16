@@ -137,6 +137,12 @@ final class WhatsNewStore: ObservableObject {
                         "Ask About a Document, and a Siri or Shortcuts question about a document, no longer use the chat's earlier answers. With an earlier chat kept, Standard went from 90% right (36 of 40) to 100% (40 of 40)."
                 ),
                 .init(
+                    symbol: "bolt",
+                    title: "Questions no longer wait a minute on \"Getting search ready\"",
+                    detail:
+                        "A first version of search is ready within a few seconds of opening the app, on the CPU, while the faster Neural Engine version gets ready behind it and then takes over. In my tests both put passages in the same order. Before, every question waited for the Neural Engine version, about a minute after an update and sometimes on an ordinary launch."
+                ),
+                .init(
                     symbol: "number",
                     title: "A number counts only when the document says what it is",
                     detail:
@@ -172,6 +178,25 @@ final class WhatsNewStore: ObservableObject {
                     title: "The same file gets the same summary",
                     detail:
                         "Importing a file twice used to write two different summaries, so two libraries with the same files didn't answer alike."
+                ),
+                .init(
+                    symbol: "doc.viewfinder",
+                    title: "A long scanned PDF should no longer end the app on an 8 GB iPad",
+                    detail:
+                        "In 5.8 iPadOS could end the app partway through one. The import now saves its progress less often, stops redrawing its panel in the background, and draws each page's image once. Text recognition keeps its full speed and waits only while the app is short of memory. I haven't tried it on an 8 GB iPad myself yet."
+                ),
+                .init(
+                    symbol: "xmark.rectangle",
+                    title: "Closing the window quits the app",
+                    detail:
+                        "It used to keep running in the menu bar with no window and nothing that could quit it. The menu bar panel has a Quit button now, and an import that's running finishes before the app quits.",
+                    macOnly: true
+                ),
+                .init(
+                    symbol: "envelope",
+                    title: "A crash report you email has the whole report attached",
+                    detail:
+                        "It used to send only a short summary, which often wasn't enough for me to find the cause. On a Mac whose mail app isn't Mail, Finder shows the file to attach. It still has none of your documents, questions or answers, and it leaves only if you send it."
                 ),
             ]
         ),

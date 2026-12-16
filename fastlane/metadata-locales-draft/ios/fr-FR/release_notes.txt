@@ -1,4 +1,4 @@
-La 5.9 est une mise à jour plus petite, et elle ne porte que sur une chose : que les réponses soient justes, et le restent quand vous reposez la question.
+La 5.9 est une mise à jour plus petite, et elle porte surtout sur une chose : que les réponses soient justes, et le restent quand vous reposez la question.
 
 
 EN BREF
@@ -20,6 +20,10 @@ RÉPONSES
 
 • Deep Think ne commence plus par les mots de sa propre consigne. C'était le cas de 4 % des réponses (13 sur 360).
 
+• Les questions n'attendent plus une minute « Getting search ready ». Une première version de la recherche est prête quelques secondes après l'ouverture de l'app, pendant que la version plus rapide pour le Neural Engine se prépare en arrière-plan.
+
+• Une réponse Deep Think ou Maximum dont la vérification des sources n'étaye rien affiche maintenant « Unverified ».
+
 
 VOS DOCUMENTS
 
@@ -29,10 +33,14 @@ VOS DOCUMENTS
 
 • Un manuel imprimé en de nombreuses langues donne la bonne page. Sur un manuel de 246 pages qui contient les mêmes instructions dans environ 15 langues, « What page is cleaning on? » (à quelle page se trouve le nettoyage ?) renvoyait à la mauvaise page. Désormais, Standard et Deep Think indiquent tous les deux la page 16, la section anglaise sur le nettoyage. Les documents déjà importés gardent l'ancienne lecture jusqu'à ce que vous les importiez à nouveau.
 
+• Un long PDF numérisé pouvait fermer l'app en pleine importation sur un iPad doté de 8 Go de mémoire. L'importation utilise désormais moins de mémoire et travaille moins en arrière-plan. Je ne l'ai pas encore essayé moi-même sur un tel iPad.
+
 
 AUSSI
 
 • La politique de confidentialité, dans l'app et sur mon site, couvre la 5.8 et la 5.9, avec une ligne sur les conversations.
+
+• Un rapport de plantage que vous envoyez par e-mail contient maintenant le rapport complet en pièce jointe, et toujours rien de vos documents, questions ou réponses.
 
 
 Tout s'exécute toujours sur votre appareil, sauf si vous approuvez Private Cloud Compute d'Apple.

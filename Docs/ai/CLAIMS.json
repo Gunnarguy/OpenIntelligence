@@ -9,6 +9,10 @@
     {
       "pattern": "\\bLibrary 1\\b",
       "reason": "The name of a person's first library (ContainerService.firstLibraryName); the 1 is part of the name, not a quantity."
+    },
+    {
+      "pattern": "on an iPad with 8 GB of memory",
+      "reason": "The memory size that names which iPads the 5.9 import fix is for (the reporter's iPad Air (M1) has 8 GB; CHANGELOG 5.9, 2026-12-10), not a figure about what the app does. Added 2026-12-16, narrowed to this one phrase so another \"8 GB\" in the copy still needs evidence."
     }
   ],
   "claims": [

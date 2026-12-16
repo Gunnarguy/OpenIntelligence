@@ -1,4 +1,4 @@
-La 5.9 es una actualización más pequeña, y se centra solo en que las respuestas sean correctas y lo sigan siendo cuando vuelves a preguntar.
+La 5.9 es una actualización más pequeña, y se centra sobre todo en que las respuestas sean correctas y lo sigan siendo cuando vuelves a preguntar.
 
 
 EN RESUMEN
@@ -20,6 +20,10 @@ RESPUESTAS
 
 • Deep Think ya no empieza con las palabras de su propia instrucción. Pasaba en el 4 % de las respuestas (13 de 360).
 
+• Las preguntas ya no esperan un minuto a «Getting search ready». Una primera versión de la búsqueda está lista a los pocos segundos de abrir la app, mientras la versión más rápida para el Neural Engine se prepara en segundo plano.
+
+• Una respuesta de Deep Think o Maximum que la comprobación de fuentes no respalda en nada ahora muestra «Unverified».
+
 
 TUS DOCUMENTOS
 
@@ -29,10 +33,14 @@ TUS DOCUMENTOS
 
 • Un manual impreso en muchos idiomas da la página correcta. En un manual de 246 páginas con las mismas instrucciones en unos 15 idiomas, «What page is cleaning on?» (¿en qué página está la limpieza?) señalaba una página equivocada. Ahora tanto Standard como Deep Think señalan la página 16, la sección de limpieza en inglés. Los documentos que ya has importado conservan la lectura anterior hasta que los vuelvas a importar.
 
+• Un PDF escaneado largo podía cerrar la app a mitad de la importación en un iPad con 8 GB de memoria. Ahora la importación usa menos memoria y hace menos en segundo plano. Todavía no lo he probado yo mismo en un iPad así.
+
 
 ADEMÁS
 
 • La política de privacidad de la app y de mi web cubre la 5.8 y la 5.9, con una línea sobre las conversaciones.
+
+• Un informe de fallo que envías por correo ahora lleva adjunto el informe completo, y sigue sin incluir tus documentos, preguntas ni respuestas.
 
 
 Todo sigue funcionando en tu dispositivo, salvo que apruebes Private Cloud Compute de Apple.
