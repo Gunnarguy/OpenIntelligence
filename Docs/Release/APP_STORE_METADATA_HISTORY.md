@@ -189,8 +189,8 @@ Private Cloud Compute is on. Questions too big for the on-device model can be wr
 ### 5.9
 
 - **Platforms:** iOS, macOS
-- **Live:** not yet; records in PREPARE_FOR_SUBMISSION on both platforms, release AFTER_APPROVAL (read through the API 2026-11-30)
-- **Final release notes commit:** not yet; the text below is the first copy for 5.9 (2026-12-01), from the drafts of 2026-11-30, in the repository at the owner's word ("Put drafts in the repo"). Nothing is uploaded to App Store Connect and the owner has not read it.
+- **Live:** not yet; submitted for review 2026-12-16 with build 519 (23c4815b) on both platforms, release AFTER_APPROVAL: iOS submission a2742278-6783-4c8b-9ac0-7fc51b681bce, macOS 85fa42a4-2ca0-42ca-8f8c-073a274ee34f, both WAITING_FOR_REVIEW (read back through the API)
+- **Final release notes commit:** 23c4815b (2026-12-16), the text submitted with build 519. Before that, the text below is the first copy for 5.9 (2026-12-01), from the drafts of 2026-11-30, in the repository at the owner's word ("Put drafts in the repo"). Nothing is uploaded to App Store Connect and the owner has not read it.
 - **Notes:** every figure is in `BenchmarkRuns/LEDGER.md` (the ask-twice runs of 2026-11-23 and 24, the import run of 2026-11-30). Promotional text and description rewritten the same day (below), at the owner's word ("square all of those things off"; upload approved, with seven languages, when the checks pass).
 - **Promotional text, 2026-12-01, both platforms:** "Tap a citation and your document opens with the exact words highlighted.  Ask about one document and only that document is read.  Needs Apple Intelligence." Two full sentences, no figures and no version number, as he chose for 5.8 ("the owner's pick", 2026-11-20); the second is 5.9's own.
 - **Description, 2026-12-01:** `MEASURED IN 5.8` is `MEASURED`: 20 test questions asked twice in Standard and Deep Think, 89% of passages highlighted (5.8's result, named so), 86% of 515 import checks (445). The numbers-kept figure is gone because it was not measured again. 3,989 characters. Every figure is in `Docs/ai/CLAIMS.json`.

@@ -1,96 +1,42 @@
 # Current State
 
-Updated: 2026-12-10 14:40 (build 518's code: f7a2125a, c9e65be6, 9505a184, all [ci skip], not pushed; installed to his iPhone as 1993.101424; Xcode Cloud build 518 waits for his word)
+Updated: 2026-12-16 (5.9 submitted for review with build 519 on both platforms)
 Branch/worktree: `main`, primary checkout
-Last verified commit: 9505a184
+Last verified commit: 23c4815b
 
 ## Objective
 
-**2026-12-10: build 518 replaces 517 in 5.9: Richard's iPad import crashes, and "Getting search ready".** Richard
-Hesketh's full report (Share the Last Crash Report) was a background watchdog kill (0x8BADF00D, 10 s scene update)
-mid-import with the main thread laying out the import console; with his two earlier text-recognition crashes that is
-three endings on one scanned PDF, iPad Air M1 (8 GB), iPadOS 27.3 beta. Approved: "Proceed: implement, all 5.9" (plan
-`Docs/ai/plans/ipad-import-crashes.md`), then, after "Oof, SLOWER???" at the first version's fixed cap, the
-memory-aware version ("still as fast, if anything, faster ... must be absolutely accurate over anything"), then "yes put
-the getting search ready fix in 518 too". Built and committed, not pushed:
-- f7a2125a: queue saves coalesced, the import panel frozen while the scene is away, a yield after each page drawn, one
-  full-size page copy per page.
-- c9e65be6: the fixed Vision cap replaced by `VisionMemoryGate` (VisionOCRThrottle.swift): each device keeps its chip's
-  width; a job beside others waits while `os_proc_available_memory` is under 768 MB, at most 10 s. Coalescer one per
-  engine (`RAGService.queueSaveCoalescer`).
-- 9505a184: search ready about a second after launch on the reranker's CPU form while the Neural Engine form loads behind
-  it (`RAGEngine.setupReRanker`, `adoptNeuralEngineForm`). Measured on the M3 Pro: CPU 0.91 s cold against 8.24 s, 30
-  pairs in the same order, logits within 0.015. On his iPhone that day the Neural Engine load took 47.7 s with no install.
-Notion row 43149a74d54f81c39726ccaba8566859 (v5.9, In Progress) tracks the iPad crash.
-
-**2026-12-09: build 517 replaces 516 in 5.9, for the crash report email.** A user (Richard Hesketh) sent the app's crash email for 5.8 (509) on an iPad Air M1 (iPad13,17), iPadOS 27.3 beta 3 (24C5058a): SIGABRT during an import, five frames (libswift_Concurrency + 30853, then four Vision offsets). Two defects made it undiagnosable: the email was a `mailto:` link with no attachment, and `MetricDiagnostics.extractTopFrames` reversed a per-thread crash stack, so the frames were where the thread began, not where it stopped (proved on his Mac's saved report of 2026-11-19: `dyld` at depth 51). He said "put it in 5.9" and PROCEED: IMPLEMENT. 1c80961e: `CrashReportMail` (Mail compose with the JSON attached on iPhone/iPad, share sheet without a Mail account; Mac Mail via `NSSharingService` when Mail is the default, else `mailto:` + Finder), and per-thread trees listed from the root. CrashReportsTests 6/6 on the iOS 27 Simulator (new frame-order test fails on the old code). Decoded against Apple's 24C5058a system cryptex (on the SD card, `/Volumes/SD/Scratch/ipsw-24C5058a`, mounted at `mnt`, 6.3 GB decrypted plus the 2.48 GB `.aea` and the extracted libraries): the frames are a Swift Task Vision started (`completeTaskWithClosure`), Vision's Swift functions are unnamed in Apple's symbols, so the cause is not in the email. Rows: crash email 43149a74d54f81508b45deaf8280dc1b (v5.9, In Progress), iPad crash 43149a74d54f81c39726ccaba8566859 (Future Backlog). He had already told Richard a fix would ship; the routes left for that crash are Xcode Organizer (his approval of the Xcode MCP request, pending) or Richard's full report.
-
-**2026-12-08: build 516 replaces 515 in 5.9, for the Mac quit-on-close fix.** He found the Mac app kept running with no window after its window closed (the menu bar icon stayed, nothing quit it: `lsappinfo` BackgroundOnly, 15 h) and said "Yep" to fixing it in 5.9 as build 516. abcc0a81: `OpenIntelligenceMacAppDelegate.applicationShouldTerminateAfterLastWindowClosed` quits unless this Mac's engine is working, then quits after ten idle seconds; `MenuBarAsk` has a Quit button. Measured on his Mac (Debug 1982.081126): idle close ends the process in 1 s; a close during a leftover summary ended it 8.7 s after the work finished; he pressed the Quit button and it quit. Notion row 43049a74d54f81a793ade36dba8ef219 (v5.9, In Progress). Build 516's app code differs from 515 only in this fix (`MacServicesProvider.swift`, `MenuBarAsk.swift`, `RAGService.isAnalysingALibrary`, the user notes), so no benchmark set is rerun: nothing on the answer path changed. The store's What's New (8 languages) does not mention it.
-
-**5.9 with the multi-language manual fix is staged and waiting for his Submit.** Build 515 (7eb595b1; app code fc162189 = ed0be306's fix + `SemanticChunker.startPage`) is attached to both 5.9 records in place of 514, read back 2026-12-05 07:53; every benchmark set passed on fc162189 with the rule written first (`BenchmarkRuns/2026-12-03-manual-fix`, ledger "The multi-language manual fix on every set"). Two standing objectives continue: the same documents and question give the same, right answer (`Docs/ai/plans/consistent-answers.md`), and releases that cost less to build than 5.8 did (`Docs/ai/RETRO_5.8.md`).
-
-**The fix (ed0be306), plan and results in `Docs/ai/plans/multilingual-manual-import.md`.** His Stryker manual "Urology
-Hardware.pdf" (246 pages, about 15 languages; the manufacturer's file, never commit it; the original is in `~/Documents/Work/Medical IFUs (2024)/Stryker/Urology & GYN/` (the `/private/tmp/oi-ifu-q` copies were cleared 2026-12-05)
-and `/private/tmp/oi-ifu/`) answered "What page is cleaning on?" with page 98 (empty) in Standard and 244 (symbols glossary)
-in Deep Think on his phone. Right answer: PDF page 16 (printed 8), continuing on 17. Seven general causes fixed: headings
-in a font with no Unicode map (U+FFFD) now read by Vision; bold drawn twice stored once (`TextLayerRepair.swift`); a
-section title ends at the next heading, an empty page or a language change (`SectionScope.swift`); every evidence label
-carries the page, `(file, p.N)`, in Deep Think and Maximum too (`SessionEvidencePlan.sourceReference`); empty pages not
-stored as figures (`ImageUnderstandingService.isVisuallyBlank`, measured inside a 1% margin because a 269.972-point page's
-last pixel column renders grey); a source-only check that supports no claim is labelled `source_only_unsupported`;
-"fidelity" in the answer card renamed "passage match".
+5.9 is in App Review on iPhone/iPad and Mac with build 519 (Xcode Cloud #519 from 23c4815b), release AFTER_APPROVAL.
+Get it live, then do the release-day steps under Exact Next Action.
 
 ## Status
 
-**Benchmarks done 2026-12-05 07:38: fc162189 passes every set** (`BenchmarkRuns/2026-12-03-manual-fix/SCORES.md`, ledger "The multi-language manual fix on every set"): ask twice 160 of 160 (9c50ff59's code 157), Standard tables 142 (136), Deep Think tables 135 (139, line 134), QASPER yes/no 55 (59, line 55), QASPER other 47 (49), page-image checks 445 (445), retrieval golden 330 of 330 on a shared library, unit suite one flaky timing test (fails on 9c50ff59 too). fc162189 = ed0be306 + `SemanticChunker.startPage` (a small passage kept no page; found by this run's parsing recorder) + the user notes and the store line in eight languages. His answers 2026-12-03: move the `v5.9.0` tag to the new build's commit ("Yes, move it"); the store What's New in all eight languages ("Yes, add it everywhere").
-
-| | |
-|---|---|
-| Live on the App Store | 5.8, build 509 (8e148387, tag `v5.8.0`, GitHub Latest), the Mac since 2026-11-20, iPhone and iPad since 2026-11-21 |
-| 5.9 | Build 515 from 7eb595b1 attached to both records, read back 2026-12-05 07:53: iOS and macOS PREPARE_FOR_SUBMISSION, release AFTER_APPROVAL, build VALID. What's New with the manual line written in English and seven languages on both, read back 8 of 8 equal per platform. Submit gate 0 FAIL, 0 WARN, 154 PASS (07:53) |
-| Tag and release | `v5.9.0` moved to 7eb595b1 on origin 2026-12-05 at his word ("Yes, move it"; was 9c50ff59); GitHub release "OpenIntelligence v5.9 (iOS & macOS)" is still a **pre-release**, its text updated to build 515, 107 commits, the manual notes and the re-measured figures; v5.8.0 stays Latest |
-| `Docs/SHIPPED_VERSION.json` | app_store 5.8, preparing 5.9, in_review empty: correct until he submits |
-| His devices | iPhone 5.9 (1979.50755) = da7258d3 (build 515's app code), installed 2026-12-05 07:55 over Wi-Fi, not yet opened. Mac 5.9 (1962.021213) = 9c50ff59 (no manual fix) |
-
-**5.9 against 5.8, every figure on the final code, iOS 27 Simulator, Apple's model, one run per build** [measured;
-ledger entries "Ask twice on 5.9's final code", "Table questions on 5.9's final code", "Everything on 5.9's final code"].
-Build 514 (9c50ff59) is the app code of 9dea14f0 plus What's New and version-history text; "final" is 9c50ff59, or d4636355
-where the row says so (app code 9dea14f0, the same answer code):
-
-| Test | 5.8 | 5.9 final | Read |
-|---|---|---|---|
-| 20 questions asked twice, Standard | 38 of 40 | 39 | d4636355 |
-| Same, earlier turns kept | 36 | 40 | d4636355 |
-| Same, Deep Think | 35 | 40 | d4636355 |
-| Same, Maximum | 40 | 38 | d4636355 |
-| 158 table questions, Standard | 135 | 136 | slices 0-1 today 69 of 80, 2-3 on 2026-12-01 67 of 78 |
-| 158 table questions, Deep Think | 139 | 139 (about 137 by hand) | d4636355 |
-| QASPER yes/no, 88 asks | 62 | 59 | 1 under the run's line of 60; the final's four runs 15, 14, 14, 16 against 5.8's 14 to 17: inside one build's spread (+2 / -3, p 1.00) |
-| QASPER other 59 questions, 118 asks | 51 | 49 | 2 under the line of 51; e5c0a69a sends the same prompts and got 55, so one run moves by about 6 (+8 / -10 against 5.8, p 0.81) |
-| Import page-image checks, 515 | 439 | 445, every stored passage identical to e5c0a69a (8 of 8 files) | passes |
-| Retrieval golden, 330 searches | | 329 identical to 5.8 (one shared library) | passes: the one that differed returns 20 rows on a fresh library on both builds; it came from the shared library (`2026-12-02-golden-fresh`, 2026-12-03) |
-| Same golden, the library imported twice | 94 of 330 identical | 298 of 330 identical | a 5.9 gain: import summaries are written the same way; the 32 left trace to 5 summaries that hit the 30-second timeout in one run |
-| Import recorder 32, parsing recorder 13 | | identical to 5.8 | passes |
-| Unit suite | | 1,963 run, 23 skipped, 0 failures | 9dea14f0 |
-
-Not measured on 5.9: an iPhone, Private Cloud Compute (the Simulator cannot reach it), any question set beyond these.
-The Deep Think table drop measured on b2d121fc in the 5.9 suite (131 against 139) is not on the final code; a
-four-ask repeat of its 26 flipping questions on 09d8b464 found no regression (86 of 104 against 5.8's 78). Lesson kept in memory
-(`measure-the-spread-before-chasing-a-drop`): run one build twice on a set before calling a drop a regression.
-
-**Roadmap (Notion, v5.9, read 2026-12-02):** 12 rows. 1 Completed (Mac New Library and Delete Library). 11 In Progress,
-each with a dated 2026-12-02 note: 9 wait only on his iPhone check (the 5.9 checklist,
-https://claude.ai/artifact/G5EBhnCH3MfXeGmAdp9XDW), the store-languages row waits on the live listing, the dead-paths
-row on the release. About 70 v5.8 rows stay open, most needing his phone (`BenchmarkRuns/2026-11-29-row-triage`).
+- Submitted 2026-12-16 through the API at the owner's word ("Build 518, submit", then "ok go ahead and submit when it's
+  done"): iOS reviewSubmission a2742278-6783-4c8b-9ac0-7fc51b681bce, macOS 85fa42a4-2ca0-42ca-8f8c-073a274ee34f, both
+  records read WAITING_FOR_REVIEW. Recorded in `Docs/SHIPPED_VERSION.json` (`in_review`), CHANGELOG 5.9 and
+  `Docs/Release/APP_STORE_METADATA_HISTORY.md` 5.9.
+- Build 519 carries everything since 515/517: Richard's 8 GB iPad scanned-PDF crash work (f7a2125a, c9e65be6:
+  `IngestionQueueSaveCoalescer`, `VisionMemoryGate`, one page image per page), search ready before the Neural Engine
+  reranker loads (9505a184, bfaf08b6: CPU form first), and the notes for those (23c4815b). Run #518 (d2cb3ace) was
+  superseded because the in-app What's New was written after it started.
+- Notes, 23c4815b: App Store release notes in English and eight languages on both platforms (pushed with
+  `scripts/asc_push_copy.rb 5.9 --apply`, read back 9 of 9 equal), the in-app What's New (`WhatsNewStore` 5.9, four new
+  items), the user changelog (iPad item). A refuting reviewer caught five overstatements in the first wording; all fixed.
+  Translations were read by a second agent, not a native speaker.
+- Tag `v5.9.0` moved from 61c1cd27 to 23c4815b and pushed. The GitHub v5.9.0 release is a DRAFT (hidden so releaseszn
+  could list v5.8.0); the `releaseszn-listing` memory says how to republish it and list 5.9 there.
+- Ratings (asked 2026-12-16): 5 ratings, average 4, all in the US store; 0 in GB, CA, AU, DE. OpenIntelligence had 77
+  first downloads from 2026-11-21 to 12-15 (29 US). `ReviewPromptService` asks once per version, so 5.9 reopens it.
 
 ## Active Constraints
 
-- Submitting to Apple is his word each time. When 5.9 goes live: move `Docs/SHIPPED_VERSION.json` (app_store per
-  platform, then both), date `## v5.9` in `Docs/USER_CHANGELOG.md` and `OpenIntelligence/Resources/VersionHistory.md`,
-  make the v5.9.0 GitHub release Latest (not a pre-release) and rewrite its first line, and follow the `site-release`
-  skill. No 5.9 release watcher exists (5.8's unloaded itself); set one up only at his word.
-- No source edit under `OpenIntelligence/` without his `PROCEED: IMPLEMENT`. Build 514 is frozen: any copy change
-  that the app shows (What's New, version history) now differs from what ships.
+- Releasing is automatic on approval. When a platform goes live: move `Docs/SHIPPED_VERSION.json` (app_store per
+  platform, then both; clear in_review), date `## v5.9` in `Docs/USER_CHANGELOG.md`, `OpenIntelligence/Resources/VersionHistory.md`
+  (byte-identical) and `WHATS_NEW.md`, date `## 5.9` in CHANGELOG.md and open `## 6.0`/next only at his word, make the
+  v5.9.0 GitHub release final and Latest, follow the `site-release` skill. No release watcher exists; set one up only
+  at his word.
+- No source edit under `OpenIntelligence/` without his `PROCEED: IMPLEMENT`. Build 519 is frozen: any copy change the app
+  shows now differs from what ships. Store text can still change while WAITING_FOR_REVIEW (`asc_push_copy.rb`).
 - Commits carry `[ci skip]` and no co-author line; push only at his word in the conversation.
 - `.agents/skills/`, `.codex/config.toml`, `.codex/hooks.json`, `.codex/hooks/` are other agents' machine-local mirrors:
   neither committed nor deleted.
@@ -98,38 +44,26 @@ row on the release. About 70 v5.8 rows stay open, most needing his phone (`Bench
 
 ## Working Set
 
-| File | Why |
-|---|---|
-| `Docs/ai/plans/multilingual-manual-import.md` | The manual fix: causes, results tables, "Found while measuring", open items |
-| `OpenIntelligence/Services/Document/Processing/SectionScope.swift`, `TextLayerRepair.swift` | New in ed0be306 |
-| `OpenIntelligenceTests/Services/Document/Processing/MultilingualManualImportTests.swift` | 14 tests for the fix; one opt-in through `TEST_RUNNER_OI_BLANK_PDF` |
-| `OpenIntelligence/Services/Document/Classification/ImageUnderstandingService.swift` | Empty-page filter before image description |
-| `CHANGELOG.md` `## 5.9` | Every engineering change of 5.9, the manual fix included. `Docs/USER_CHANGELOG.md` and `WHATS_NEW.md` do NOT mention the fix yet |
-| `BenchmarkRuns/LEDGER.md` | Every run since 5.8; the manual fix's measurements live in the plan and `/private/tmp/oi-ifu*`, not yet in a BenchmarkRuns folder |
+- `Docs/SHIPPED_VERSION.json`: in_review 5.9 (build 519) on both; move on release.
+- `Docs/Release/APP_STORE_METADATA_HISTORY.md` 5.9 entry: what was submitted, the submission ids.
+- `fastlane/metadata/en-US/release_notes.txt` (Mac), `fastlane/metadata-ios/en-US/release_notes.txt`,
+  `fastlane/metadata-locales-draft/{ios,mac}/<locale>/release_notes.txt`: the submitted notes (es-ES and es-MX edited together).
+- `OpenIntelligence/Features/Onboarding/WhatsNewStore.swift` (5.9 entry), `Docs/USER_CHANGELOG.md`, `VersionHistory.md`.
+- `Docs/ai/CLAIMS.json`: not_claims gained "on an iPad with 8 GB of memory".
 
 ## Verification
 
-- ed0be306, iOS 27 Simulator, Apple's model, six questions on the manual (`/private/tmp/oi-ifu-q/reach-finm.json` against
-  `reach-basem.json`): cleaning page 16 (Standard) and 16 and 17 (Deep Think), against no page on 9c50ff59; detergent
-  temperature, protein check, LOT symbol and first use right in both modes; sterilization answers 241 (the Korean page),
-  not 17 (2026-12-03).
-- Manual recorded on ed0be306 against 9c50ff59 (`/private/tmp/oi-ifu/{base,fin2}`): U+FFFD stored 953 to 0, doubled
-  tokens 2,287 to 0, empty-page figures 11 to 0, passages 1,168 to 1,179.
-- 223 of 223 tests in 15 affected classes passed; `MultilingualManualImportTests` 14 of 14 after the margin change;
-  `bash scripts/build_simulator_smoke.sh` -> BUILD SUCCEEDED, no warning that a from-scratch build of 9c50ff59 lacks
-  (129 sites there) (2026-12-03).
-- `python3 scripts/install_to_phone.py` -> "installed 5.9 (1974.31714) = ed0be306, not launched" (2026-12-03 17:14).
-- NOT run on ed0be306: the full benchmark sets (rule 6). Everything below is on 9c50ff59.
-- `gh release view v5.9.0` -> pre-release, tag v5.9.0; `git ls-remote --tags origin v5.9.0` -> 9c50ff59 (2026-12-02).
-- App Store Connect read (2026-12-02): both 5.9 records PREPARE_FOR_SUBMISSION, AFTER_APPROVAL, build 514.
-- `python3 scripts/evidence_reach.py answers /private/tmp/oi-tc-tables .../run-58.json .../run-59.json .../run-fin.json`
-  -> run-fin 139 of 158, 0 errors, median 178 s, +3 / -3 against 5.8 (2026-12-02 04:4x).
-- Unit suite on 9dea14f0: 1,963 run, 23 skipped, 0 failures; `WhatsNewCoverageTests` and `VersionHistoryTests` on
-  9c50ff59: 7 tests, 0 failures (2026-12-01).
+- `~/.agents/bin/buildlock -- bash scripts/build_simulator_smoke.sh` on the notes change -> succeeded twice, no warning in
+  `WhatsNewStore.swift`.
+- `python3 scripts/check_claims.py` -> 0 FAIL, 0 WARN, 0 uncovered.
+- Xcode Cloud #519 -> SUCCEEDED (Archive iOS, Archive macOS, TestFlight internal both), commit 23c4815b.
+- `zsh -ic 'python3 scripts/asc_submit_gate.py 5.9'` after attaching 519 -> 0 FAIL, 0 WARN, 172 PASS; tag and build both 23c4815b.
+- API read-back after submitting -> both 5.9 records WAITING_FOR_REVIEW, releaseType AFTER_APPROVAL.
+- Not verified: 519 on any device. Its app code equals bfaf08b6, installed on his iPhone 2026-12-10 (reranker CPU form
+  ready on launch there); the iPad fix has never run on an 8 GB iPad.
 
 ## Blockers / Unknowns
 
-- Done 2026-12-05: fc162189 passed every set; 7eb595b1 pushed; build 515 attached to both 5.9 records; submitting is his.
 - Answer-quality drops on fc162189 against 9c50ff59 (Deep Think tables 135 v 139, QASPER yes/no 55 v 59, other 47 v 49) are each inside 9c50ff59's own run-to-run spread (yes/no per question: 3 better, 7 worse, p 0.34); three other sets rose. Settling them takes a back-to-back rerun of both builds, about 4 hours, and it runs only in the Mac's iOS 27 Simulator: Xcode Cloud has no Apple model (run 511) and `AnswerQualityEvaluationTests` reads fixtures through `#filePath`. Offered 2026-12-05; he has not asked for it.
 - Open from the fix: "What page are the sterilization instructions on?" answers 241 (Korean) not 17. Page 17's list items
   carry no section because `SemanticChunker`'s heading carrier is separate from `SectionScope`; verify by reading the
@@ -172,17 +106,11 @@ row on the release. About 70 v5.8 rows stay open, most needing his phone (`Bench
 
 ## Exact Next Action
 
-1. **His iPhone check of build 518's code (5.9 1993.101424 = 9505a184, installed 14:40, not opened).** Open the app:
-   no "Getting search ready" card; the journal should show `reranker.cpuReady` about a second after launch and a later
-   `reranker.load` with `afterCPUForm` true (read it with the `phone-watch` skill). Then import a long scanned PDF, leave
-   the app partway, and see it finish; time it against the same file on 515's code if he wants a speed figure (no
-   before figure exists for a scanned PDF: the journal records whole-import times without page counts).
-2. **On his word only:** push main (f7a2125a, c9e65be6, 9505a184 and this handoff), run Xcode Cloud build 518, attach it
-   to both 5.9 records in place of 517, move `v5.9.0` only if he says so, rerun
-   `zsh -ic 'python3 scripts/asc_submit_gate.py 5.9'`. The App Store What's New (`fastlane/metadata/en-US/release_notes.txt`
-   and seven languages) mentions neither fix; the user notes (`Docs/USER_CHANGELOG.md`, `VersionHistory.md`,
-   `WHATS_NEW.md`) carry the search line only.
-3. Not measured anywhere: main-thread time and peak memory during a scanned import; the CPU form's load time and a first
-   answer's reranking time on an iPhone. The TextRecognition crashes' cause is unproven. Richard's ledger
-   (`~/.claude/skills/reply-check/ledgers/richard-hesketh.md`, private) records what he was told.
-4. Clean-up when Richard's crash is closed: unmount `/Volumes/SD/Scratch/ipsw-24C5058a/mnt` and delete that folder.
+1. Wait for App Review. Check with `python3 scripts/release_status.py` and the API (`GET /v1/apps/6756559175/appStoreVersions?filter[versionString]=5.9`,
+   via `zsh -ic`). On approval each platform releases itself; then do the Active Constraints release list, and ask him
+   before publishing 5.9 on releaseszn (memory `releaseszn-listing`).
+2. If rejected: read the rejection in App Store Connect (the API shows only the state), and cancel or fix per
+   `Docs/ai/RUNBOOK.md` "Submitting for review through the API".
+3. Richard's iPad fix closes only when a long scanned PDF on an 8 GB iPad finishes after leaving the app partway and no new
+   report comes (Notion row 43149a74d54f81c39726ccaba8566859). Ledger: `~/.claude/skills/reply-check/ledgers/richard-hesketh.md`
+   (private). Clean-up after it closes: unmount `/Volumes/SD/Scratch/ipsw-24C5058a/mnt` and delete that folder.
