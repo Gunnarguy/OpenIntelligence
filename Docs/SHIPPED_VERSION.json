@@ -1,6 +1,7 @@
 {
   "_comment": [
-    "2026-12-16 (latest): 5.9 IS IN REVIEW ON BOTH PLATFORMS WITH BUILD 519. At the owner's word (\"Build 518, submit\", then \"ok go ahead and submit when it's done\") it was submitted through the API, one reviewSubmission per platform, with build 519 from 23c4815b (Xcode Cloud #519; #518 from d2cb3ace was superseded because the notes for build 518's fixes were written after it started). iOS submission a2742278-6783-4c8b-9ac0-7fc51b681bce and macOS submission 85fa42a4-2ca0-42ca-8f8c-073a274ee34f; both records read WAITING_FOR_REVIEW, release AFTER_APPROVAL, so each platform goes live as soon as Apple approves it; move app_store per platform then. Submit gate 0 FAIL, 0 WARN, 172 PASS beforehand; release notes in nine languages read back equal on both platforms; tag v5.9.0 moved to 23c4815b. app_store stays 5.8 until 5.9 is released.",
+    "2026-12-17 (latest): 5.9 IS LIVE ON BOTH PLATFORMS. Apple approved both records (release AFTER_APPROVAL, build 519 from 23c4815b): iPhone and iPad went live 2026-12-16 at 11:49 PT (App Store lookup currentVersionReleaseDate 2026-12-16T19:49:36Z), the Mac on 2026-12-17 (the owner saw it approved that day). Read back from App Store Connect 2026-12-17: iOS 5.9 and macOS 5.9 both READY_FOR_SALE (READY_FOR_DISTRIBUTION). app_store and both per-platform values move to 5.9 and in_review is empty. preparing stays 5.9 because no next version is open; the next source change needs a new heading in CHANGELOG.md first, at the owner's word.",
+    "2026-12-16: 5.9 IS IN REVIEW ON BOTH PLATFORMS WITH BUILD 519. At the owner's word (\"Build 518, submit\", then \"ok go ahead and submit when it's done\") it was submitted through the API, one reviewSubmission per platform, with build 519 from 23c4815b (Xcode Cloud #519; #518 from d2cb3ace was superseded because the notes for build 518's fixes were written after it started). iOS submission a2742278-6783-4c8b-9ac0-7fc51b681bce and macOS submission 85fa42a4-2ca0-42ca-8f8c-073a274ee34f; both records read WAITING_FOR_REVIEW, release AFTER_APPROVAL, so each platform goes live as soon as Apple approves it; move app_store per platform then. Submit gate 0 FAIL, 0 WARN, 172 PASS beforehand; release notes in nine languages read back equal on both platforms; tag v5.9.0 moved to 23c4815b. app_store stays 5.8 until 5.9 is released.",
     "2026-12-02: 5.9 IS STAGED, NOT SUBMITTED. Both 5.9 records exist in App Store Connect with build 514 from 9c50ff59 attached, read back 2026-12-02 as PREPARE_FOR_SUBMISSION, release AFTER_APPROVAL. Tag v5.9.0 at 9c50ff59 and a GitHub pre-release were made at the owner's word; v5.8.0 stays the Latest release. app_store stays 5.8 on both platforms and in_review stays empty until he submits.",
     "2026-11-23: preparing MOVES TO 5.9. At the owner's word (\"Proceed: implement until this is all said and done\") CHANGELOG.md now carries '## 5.9 <!-- unreleased -->' and 5.8's heading is dated November 21, 2026. No 5.9 record exists in App Store Connect yet (the owner creates it) and no Xcode Cloud build has run. app_store stays 5.8 on both platforms and in_review stays empty.",
     "2026-11-21: 5.8 IS LIVE ON BOTH PLATFORMS (the Mac since 2026-11-20, iPhone and iPad since 2026-11-21, as first seen by the release watcher ~/.agents/bin/oi_release_watch.py, which reads App Store Connect every 30 minutes). Both records were set to release automatically on approval (AFTER_APPROVAL) with build 509 from 8e14838. app_store and both per-platform values are 5.8 and in_review is empty. preparing stays 5.8 because no next version is open; the next source change needs a 5.9 heading in CHANGELOG.md first.",
@@ -81,16 +82,13 @@
     "at 4.9 on purpose: it is the value that does not overclaim to an iOS visitor, and",
     "understating is the safe direction for the exact failure this file was created to stop."
   ],
-  "app_store": "5.8",
+  "app_store": "5.9",
   "app_store_by_platform": {
-    "ios": "5.8",
-    "macos": "5.8"
+    "ios": "5.9",
+    "macos": "5.9"
   },
   "preparing": "5.9",
-  "in_review": {
-    "ios": "5.9 (build 519)",
-    "macos": "5.9 (build 519)"
-  },
-  "updated": "2026-12-16",
-  "verified_against": "Read from App Store Connect 2026-11-21 via the API by the release watcher: iOS 5.8 READY_FOR_SALE (READY_FOR_DISTRIBUTION), macOS 5.8 READY_FOR_SALE (READY_FOR_DISTRIBUTION), build 509, release AFTER_APPROVAL."
+  "in_review": {},
+  "updated": "2026-12-17",
+  "verified_against": "Read from App Store Connect 2026-12-17 via the API: iOS 5.9 READY_FOR_SALE (READY_FOR_DISTRIBUTION), macOS 5.9 READY_FOR_SALE (READY_FOR_DISTRIBUTION), build 519, release AFTER_APPROVAL."
 }

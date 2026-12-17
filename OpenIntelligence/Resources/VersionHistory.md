@@ -1,4 +1,4 @@
-> **Documentation status (5.9 section added 2026-12-01, the release in preparation; 5.8 section added 2026-11-02; 5.8 is live on the Mac since 2026-11-20 and on iPhone and iPad since 2026-11-21):** Source-verified for OpenIntelligence v5.0 on August 25, 2026. Entries added or revised this pass are checked against the code and commit that implements them; the vector-loss and self-heal fixes are additionally confirmed by real device console traces captured the same day, not simulator or code reading alone. Anything device-only that has *not* been traced, including Private Cloud Compute behaviour, is build-verified rather than device-verified and is called out where it matters.
+> **Documentation status (5.9 section added 2026-12-01; 5.9 is live on iPhone and iPad since 2026-12-16 and on the Mac since 2026-12-17; 5.8 section added 2026-11-02, live on the Mac since 2026-11-20 and on iPhone and iPad since 2026-11-21):** Source-verified for OpenIntelligence v5.0 on August 25, 2026. Entries added or revised this pass are checked against the code and commit that implements them; the vector-loss and self-heal fixes are additionally confirmed by real device console traces captured the same day, not simulator or code reading alone. Anything device-only that has *not* been traced, including Private Cloud Compute behaviour, is build-verified rather than device-verified and is called out where it matters.
 
 
 # OpenIntelligence User-Facing Changelog
@@ -7,7 +7,7 @@ This document provides a chronological history of user-facing changes, highlight
 
 ---
 
-## v5.9 - December 2026
+## v5.9 - December 17, 2026
 
 5.9 is about getting the same right answer from the same documents.  An answer about one document no longer picks up an earlier answer about another, a number counts only when the document says what it is, and importing a file twice gives the same summary.
 

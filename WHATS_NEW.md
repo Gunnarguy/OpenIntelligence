@@ -1,4 +1,4 @@
-> **Documentation status:** Current through OpenIntelligence v5.8, live on the Mac since November 20, 2026 and on iPhone and iPad since November 21, 2026. The 5.9 section is the release in preparation (added 2026-12-03). Entries are drawn from `Docs/USER_CHANGELOG.md`, which is the source this file follows.
+> **Documentation status:** Current through OpenIntelligence v5.9, live on iPhone and iPad since December 16, 2026 and on the Mac since December 17, 2026. Entries are drawn from `Docs/USER_CHANGELOG.md`, which is the source this file follows.
 
 # What's New
 
