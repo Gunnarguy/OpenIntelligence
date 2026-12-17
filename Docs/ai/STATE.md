@@ -1,13 +1,14 @@
 # Current State
 
-Updated: 2026-12-16 (5.9 submitted for review with build 519 on both platforms)
+Updated: 2026-12-17 (5.9 live on both platforms; release-day steps done except the releaseszn hero)
 Branch/worktree: `main`, primary checkout
-Last verified commit: 23c4815b
+Last verified commit: 4801f4a3
 
 ## Objective
 
-5.9 is in App Review on iPhone/iPad and Mac with build 519 (Xcode Cloud #519 from 23c4815b), release AFTER_APPROVAL.
-Get it live, then do the release-day steps under Exact Next Action.
+5.9 is live with build 519: iPhone and iPad since 2026-12-16 (11:49 PT), the Mac since 2026-12-17 (App Store Connect
+READY_FOR_SALE on both, read 2026-12-17). The release-day steps are done (4801f4a3, pushed; GitHub v5.9.0 final and
+Latest), except the releaseszn listing, which waits only on a new hero screenshot.
 
 ## Status
 
@@ -23,8 +24,11 @@ Get it live, then do the release-day steps under Exact Next Action.
   `scripts/asc_push_copy.rb 5.9 --apply`, read back 9 of 9 equal), the in-app What's New (`WhatsNewStore` 5.9, four new
   items), the user changelog (iPad item). A refuting reviewer caught five overstatements in the first wording; all fixed.
   Translations were read by a second agent, not a native speaker.
-- Tag `v5.9.0` moved from 61c1cd27 to 23c4815b and pushed. The GitHub v5.9.0 release is a DRAFT (hidden so releaseszn
-  could list v5.8.0); the `releaseszn-listing` memory says how to republish it and list 5.9 there.
+- Tag `v5.9.0` at 23c4815b. The GitHub v5.9.0 release was published 2026-12-17 as final and Latest, its notes the user
+  changelog's 5.9 section plus the measured table. releaseszn: synced, v5.9.0 is a draft there (kind minor), changelog
+  PATCHed from the store notes (both platforms merged), every check passes except the hero. The owner said "yes do all
+  of it, push and publish releaseszn" (2026-12-17).
+- The A/B test note is in `~/ASC/EXPERIMENTS-2026-11.md` row 1: 5.9's iOS en-US screenshots are byte-identical to 5.8's.
 - Ratings (asked 2026-12-16): 5 ratings, average 4, all in the US store; 0 in GB, CA, AU, DE. OpenIntelligence had 77
   first downloads from 2026-11-21 to 12-15 (29 US). `ReviewPromptService` asks once per version, so 5.9 reopens it.
 
@@ -106,11 +110,13 @@ Get it live, then do the release-day steps under Exact Next Action.
 
 ## Exact Next Action
 
-1. Wait for App Review. Check with `python3 scripts/release_status.py` and the API (`GET /v1/apps/6756559175/appStoreVersions?filter[versionString]=5.9`,
-   via `zsh -ic`). On approval each platform releases itself; then do the Active Constraints release list, and ask him
-   before publishing 5.9 on releaseszn (memory `releaseszn-listing`).
-2. If rejected: read the rejection in App Store Connect (the API shows only the state), and cancel or fix per
-   `Docs/ai/RUNBOOK.md` "Submitting for review through the API".
+1. releaseszn hero: a real screenshot of 5.9, at least 1200x630, aspect 4:5 to 1.91:1, different from 5.8's
+   (`~/ASC/releaseszn-hero-raw.png`, the Guide library answer). The App Store screenshots are composited marketing art,
+   not raw captures. Capturing one means opening the Mac app on his screen, so ask him right before. Then POST it as
+   media (role hero, release_tag v5.9.0), poll until hero_ok, run `/check`, and POST `/publish` (he already said publish).
+   Steps and token: memory `releaseszn-listing`.
+2. Then the larger follow-ups, each in a fresh session: website copy beyond the version number (`site-release` skill)
+   and release posts (`post-desk`).
 3. Richard's iPad fix closes only when a long scanned PDF on an 8 GB iPad finishes after leaving the app partway and no new
    report comes (Notion row 43149a74d54f81c39726ccaba8566859). Ledger: `~/.claude/skills/reply-check/ledgers/richard-hesketh.md`
    (private). Clean-up after it closes: unmount `/Volumes/SD/Scratch/ipsw-24C5058a/mnt` and delete that folder.
