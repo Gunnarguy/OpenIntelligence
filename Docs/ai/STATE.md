@@ -2,7 +2,7 @@
 
 Updated: 2026-12-17 (5.9 live on both platforms; README rewritten for 5.9, committed and not pushed; releaseszn hero still open)
 Branch/worktree: `main`, primary checkout
-Last verified commit: 656fffc3
+Last verified commit: 8d9f6115
 
 ## Objective
 
@@ -43,8 +43,17 @@ Latest), except the releaseszn listing, which waits only on a new hero screensho
   (`OpenIntelligence/UI/Components/Glossary.swift:352`) says Mac libraries embed with Core AI, and three Settings
   strings (`ComputeProfileCard.swift:144,159`, `SettingsView+Device.swift:239,245`) carry a "Core AI on the GPU"
   branch. `EmbeddingProviderDefaults.preferredSentenceProviderId` returns Core ML on every platform
-  (`EmbeddingService.swift:615`), so the Settings branches never show, but the Glossary sentence does. Needs a source
-  edit (PROCEED gate) and a Future Backlog row.
+  (`EmbeddingService.swift:615`), so the Settings branches never show. The Glossary sentence was fixed at the owner's
+  word ("fix the glossary line too", 2026-12-17) and `Docs/HOW_IT_WORKS.md` line 261 corrected the same way; smoke build
+  succeeded, GlossaryTests 14 of 14 passed. No CHANGELOG entry yet: pre-commit refuses `[Unreleased]` entries while no
+  numbered heading is open, so add a `[UI]` line for it when the next version's heading is opened. The owner said no new version yet ("5.9 JUST CAME OUT", 2026-12-17), so `Glossary.swift` stays
+  uncommitted in the working tree; the doc half (`HOW_IT_WORKS.md`) is committed.
+
+- GitHub sweep 2026-12-17, every non-archived repo of his (28): every open Dependabot alert and code-scanning warning
+  fixed and pushed. Gunzino 80d70ad and Gunnarguy-Portfolio d198404 (css-what 8.1.0 override, semver 7.8.6), GCDC
+  1fecc99 (lxml >=6.1) and f619a6c (3 stale tests fixed, 44 of 44 pass), MissionToAutonomy 30eb862 (job-scout-os
+  pillow 13.0.0, pypdf 6.21.4, certifi 2026.11.20, 76 alerts; 373 of 373 invariants in a fresh venv; not deployed),
+  OpenCone 8c4d04d and OpenResponses b8d59c8 (CI `permissions: contents: read`).
 
 ## Active Constraints
 
