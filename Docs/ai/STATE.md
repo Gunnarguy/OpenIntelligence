@@ -1,8 +1,8 @@
 # Current State
 
-Updated: 2026-12-17 (5.9 live on both platforms; release-day steps done except the releaseszn hero)
+Updated: 2026-12-17 (5.9 live on both platforms; README rewritten for 5.9, committed and not pushed; releaseszn hero still open)
 Branch/worktree: `main`, primary checkout
-Last verified commit: 4801f4a3
+Last verified commit: 656fffc3
 
 ## Objective
 
@@ -31,6 +31,20 @@ Latest), except the releaseszn listing, which waits only on a new hero screensho
 - The A/B test note is in `~/ASC/EXPERIMENTS-2026-11.md` row 1: 5.9's iOS en-US screenshots are byte-identical to 5.8's.
 - Ratings (asked 2026-12-16): 5 ratings, average 4, all in the US store; 0 in GB, CA, AU, DE. OpenIntelligence had 77
   first downloads from 2026-11-21 to 12-15 (29 US). `ReviewPromptService` asks once per version, so 5.9 reopens it.
+
+- README rewritten for 5.9 (656fffc3, NOT pushed): per-mode tables for 5.8, build 514's code and build 515's code,
+  a 5.8 before/after table, a dated speed table, a limits list, and five App Store screenshots with their headlines
+  cropped off (`.github/assets/screenshots/openintelligence-{iphone-answer,iphone-no-guessing,iphone-sources,
+  iphone-consent,mac-answer}.png`). Two refuting reviews (31 findings, then 14) were each fixed; `verify_doc_claims.py`
+  passes. `Docs/LIMITATIONS.md` got dated corrections to its two "only Standard has a figure" lines. The owner asked
+  for the rewrite ("as accurate as possible towards the reality and current state of the app"); he has not said to push.
+  The old June screenshots in that folder are now unreferenced and were left in place.
+- Found during the README review, in the app, not fixed: the in-app Glossary's Neural Engine entry
+  (`OpenIntelligence/UI/Components/Glossary.swift:352`) says Mac libraries embed with Core AI, and three Settings
+  strings (`ComputeProfileCard.swift:144,159`, `SettingsView+Device.swift:239,245`) carry a "Core AI on the GPU"
+  branch. `EmbeddingProviderDefaults.preferredSentenceProviderId` returns Core ML on every platform
+  (`EmbeddingService.swift:615`), so the Settings branches never show, but the Glossary sentence does. Needs a source
+  edit (PROCEED gate) and a Future Backlog row.
 
 ## Active Constraints
 
@@ -110,6 +124,7 @@ Latest), except the releaseszn listing, which waits only on a new hero screensho
 
 ## Exact Next Action
 
+0. Ask the owner whether to push 656fffc3 (the README is public and gunnarguy.me mirrors repository pages).
 1. releaseszn hero: a real screenshot of 5.9, at least 1200x630, aspect 4:5 to 1.91:1, different from 5.8's
    (`~/ASC/releaseszn-hero-raw.png`, the Guide library answer). The App Store screenshots are composited marketing art,
    not raw captures. Capturing one means opening the Mac app on his screen, so ask him right before. Then POST it as
