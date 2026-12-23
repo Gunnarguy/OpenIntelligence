@@ -94,9 +94,10 @@ You pick a mode per question.  The quoted descriptions are the ones the app show
 | **Deep Think** | "Up to 5 searches first, then more as needed, and after a strong or good search a chain of up to 8 reasoning sessions." It searches with several rewordings of the question, reasons over the results in steps, and writes from the passages those steps cited, opening with the answer. A numeric lookup with a clear source match is answered from that passage directly. | Questions that need several passages or documents | Unlimited |
 | **Maximum** | "After its strongest searches, a wider one and up to 50 reasoning sessions, until its findings settle." It reads the top source passages themselves in its final step, not only its notes. | Questions across a whole library | 3 a day |
 
-Deep Think and Maximum don't run Standard's nine gates.  Their source-only check runs after the answer is written.  It
-can still replace an answer, and from 5.9, when it finds none of an answer's claims supported, it keeps the answer and
-labels it **Unverified**.
+Deep Think and Maximum never refuse an answer on Standard's gates.  Their source-only check runs after the answer is
+written, and it can still replace an answer.  When it keeps the answer, the gates run once and only set the label.  From
+5.9, when the source-only check finds none of an answer's claims supported, it keeps the answer and labels it
+**Unverified**.
 
 ## What 5.9 measured, mode by mode
 

@@ -1,8 +1,8 @@
 # Current State
 
-Updated: 2026-12-17 (5.9 live on both platforms; README rewritten for 5.9, committed and not pushed; releaseszn hero still open)
+Updated: 2026-12-22 (5.9 live on both platforms; first crash report from a user on 5.9 read and answered; releaseszn hero still open)
 Branch/worktree: `main`, primary checkout
-Last verified commit: 8d9f6115
+Last verified commit: 9f7b756f
 
 ## Objective
 
@@ -32,12 +32,12 @@ Latest), except the releaseszn listing, which waits only on a new hero screensho
 - Ratings (asked 2026-12-16): 5 ratings, average 4, all in the US store; 0 in GB, CA, AU, DE. OpenIntelligence had 77
   first downloads from 2026-11-21 to 12-15 (29 US). `ReviewPromptService` asks once per version, so 5.9 reopens it.
 
-- README rewritten for 5.9 (656fffc3, NOT pushed): per-mode tables for 5.8, build 514's code and build 515's code,
+- README rewritten for 5.9 (656fffc3, pushed at his word): per-mode tables for 5.8, build 514's code and build 515's code,
   a 5.8 before/after table, a dated speed table, a limits list, and five App Store screenshots with their headlines
   cropped off (`.github/assets/screenshots/openintelligence-{iphone-answer,iphone-no-guessing,iphone-sources,
   iphone-consent,mac-answer}.png`). Two refuting reviews (31 findings, then 14) were each fixed; `verify_doc_claims.py`
   passes. `Docs/LIMITATIONS.md` got dated corrections to its two "only Standard has a figure" lines. The owner asked
-  for the rewrite ("as accurate as possible towards the reality and current state of the app"); he has not said to push.
+  for the rewrite ("as accurate as possible towards the reality and current state of the app").
   The old June screenshots in that folder are now unreferenced and were left in place.
 - Found during the README review, in the app, not fixed: the in-app Glossary's Neural Engine entry
   (`OpenIntelligence/UI/Components/Glossary.swift:352`) says Mac libraries embed with Core AI, and three Settings
@@ -55,15 +55,20 @@ Latest), except the releaseszn listing, which waits only on a new hero screensho
   pillow 13.0.0, pypdf 6.21.4, certifi 2026.11.20, 76 alerts; 373 of 373 invariants in a fresh venv; not deployed),
   OpenCone 8c4d04d and OpenResponses b8d59c8 (CI `permissions: contents: read`).
 
+- Crash report from a user on 5.9 (519), 2026-12-22, answered by email the same day. iPhone 11 Pro, iOS 27.2 beta 2, no
+  Apple Intelligence: `0x8BADF00D` scene-update watchdog, 10 s, in the background, thermal state serious, the app at 5% of
+  the CPU, no import or answer running. Read from the report: SwiftUI and UIKit layout on the main thread. Inferred, not
+  proven: the app had just started, either opened and left or started by iOS for a background task. Notion row
+  43e49a74d54f816b8debc2d04f061160 (Future Backlog) has the evidence, the next step and the closing condition. The same
+  report came a second time, byte-identical: one crash, not two. The private ledger is in the `reply-check` skill.
+- README, how Deep Think and Maximum use the gates: corrected 2026-12-22 against `RAGService+AgenticQuery.swift` (the
+  `verifyAgenticAnswer` call and its comment). The gates do run on a kept answer and only label it; the README had said
+  they don't run.
+
 ## Active Constraints
 
-- Releasing is automatic on approval. When a platform goes live: move `Docs/SHIPPED_VERSION.json` (app_store per
-  platform, then both; clear in_review), date `## v5.9` in `Docs/USER_CHANGELOG.md`, `OpenIntelligence/Resources/VersionHistory.md`
-  (byte-identical) and `WHATS_NEW.md`, date `## 5.9` in CHANGELOG.md and open `## 6.0`/next only at his word, make the
-  v5.9.0 GitHub release final and Latest, follow the `site-release` skill. No release watcher exists; set one up only
-  at his word.
-- No source edit under `OpenIntelligence/` without his `PROCEED: IMPLEMENT`. Build 519 is frozen: any copy change the app
-  shows now differs from what ships. Store text can still change while WAITING_FOR_REVIEW (`asc_push_copy.rb`).
+- No source edit under `OpenIntelligence/` without his `PROCEED: IMPLEMENT`. No new version
+  heading until he names one ("5.9 JUST CAME OUT", 2026-12-17).
 - Commits carry `[ci skip]` and no co-author line; push only at his word in the conversation.
 - `.agents/skills/`, `.codex/config.toml`, `.codex/hooks.json`, `.codex/hooks/` are other agents' machine-local mirrors:
   neither committed nor deleted.
@@ -71,7 +76,8 @@ Latest), except the releaseszn listing, which waits only on a new hero screensho
 
 ## Working Set
 
-- `Docs/SHIPPED_VERSION.json`: in_review 5.9 (build 519) on both; move on release.
+- `Docs/SHIPPED_VERSION.json`: 5.9 live on both platforms (4801f4a3).
+- `OpenIntelligence/UI/Components/Glossary.swift`: uncommitted on purpose, see Status.
 - `Docs/Release/APP_STORE_METADATA_HISTORY.md` 5.9 entry: what was submitted, the submission ids.
 - `fastlane/metadata/en-US/release_notes.txt` (Mac), `fastlane/metadata-ios/en-US/release_notes.txt`,
   `fastlane/metadata-locales-draft/{ios,mac}/<locale>/release_notes.txt`: the submitted notes (es-ES and es-MX edited together).
@@ -133,7 +139,6 @@ Latest), except the releaseszn listing, which waits only on a new hero screensho
 
 ## Exact Next Action
 
-0. Ask the owner whether to push 656fffc3 (the README is public and gunnarguy.me mirrors repository pages).
 1. releaseszn hero: a real screenshot of 5.9, at least 1200x630, aspect 4:5 to 1.91:1, different from 5.8's
    (`~/ASC/releaseszn-hero-raw.png`, the Guide library answer). The App Store screenshots are composited marketing art,
    not raw captures. Capturing one means opening the Mac app on his screen, so ask him right before. Then POST it as
