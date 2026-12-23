@@ -1,14 +1,14 @@
 # Current State
 
-Updated: 2026-12-22 (5.9 live on both platforms; first crash report from a user on 5.9 read and answered; releaseszn hero still open)
+Updated: 2026-12-22 (5.9 live on both platforms; first crash report from a user on 5.9 read and answered; releaseszn 5.9 published)
 Branch/worktree: `main`, primary checkout
-Last verified commit: 9f7b756f
+Last verified commit: b4231b80
 
 ## Objective
 
 5.9 is live with build 519: iPhone and iPad since 2026-12-16 (11:49 PT), the Mac since 2026-12-17 (App Store Connect
 READY_FOR_SALE on both, read 2026-12-17). The release-day steps are done (4801f4a3, pushed; GitHub v5.9.0 final and
-Latest), except the releaseszn listing, which waits only on a new hero screenshot.
+Latest), and the releaseszn listing was published 2026-12-22 (https://releaseszn.com/p/openintelligence/v5.9.0).
 
 ## Status
 
@@ -25,8 +25,8 @@ Latest), except the releaseszn listing, which waits only on a new hero screensho
   items), the user changelog (iPad item). A refuting reviewer caught five overstatements in the first wording; all fixed.
   Translations were read by a second agent, not a native speaker.
 - Tag `v5.9.0` at 23c4815b. The GitHub v5.9.0 release was published 2026-12-17 as final and Latest, its notes the user
-  changelog's 5.9 section plus the measured table. releaseszn: synced, v5.9.0 is a draft there (kind minor), changelog
-  PATCHed from the store notes (both platforms merged), every check passes except the hero. The owner said "yes do all
+  changelog's 5.9 section plus the measured table. releaseszn: v5.9.0 published 2026-12-22 (kind minor,
+  eligible), changelog from the store notes, hero the Atlas on the Guide library (`~/ASC/releaseszn-hero-v5.9.0.png`). The owner said "yes do all
   of it, push and publish releaseszn" (2026-12-17).
 - The A/B test note is in `~/ASC/EXPERIMENTS-2026-11.md` row 1: 5.9's iOS en-US screenshots are byte-identical to 5.8's.
 - Ratings (asked 2026-12-16): 5 ratings, average 4, all in the US store; 0 in GB, CA, AU, DE. OpenIntelligence had 77
@@ -139,13 +139,8 @@ Latest), except the releaseszn listing, which waits only on a new hero screensho
 
 ## Exact Next Action
 
-1. releaseszn hero: a real screenshot of 5.9, at least 1200x630, aspect 4:5 to 1.91:1, different from 5.8's
-   (`~/ASC/releaseszn-hero-raw.png`, the Guide library answer). The App Store screenshots are composited marketing art,
-   not raw captures. Capturing one means opening the Mac app on his screen, so ask him right before. Then POST it as
-   media (role hero, release_tag v5.9.0), poll until hero_ok, run `/check`, and POST `/publish` (he already said publish).
-   Steps and token: memory `releaseszn-listing`.
-2. Then the larger follow-ups, each in a fresh session: website copy beyond the version number (`site-release` skill)
+1. The larger follow-ups, each in a fresh session: website copy beyond the version number (`site-release` skill)
    and release posts (`post-desk`).
-3. Richard's iPad fix closes only when a long scanned PDF on an 8 GB iPad finishes after leaving the app partway and no new
+2. Richard's iPad fix closes only when a long scanned PDF on an 8 GB iPad finishes after leaving the app partway and no new
    report comes (Notion row 43149a74d54f81c39726ccaba8566859). Ledger: `~/.claude/skills/reply-check/ledgers/richard-hesketh.md`
    (private). Clean-up after it closes: unmount `/Volumes/SD/Scratch/ipsw-24C5058a/mnt` and delete that folder.
