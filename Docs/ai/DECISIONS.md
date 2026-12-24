@@ -2312,6 +2312,8 @@ items (`macAreaIsActive`), because rebuilding Chat on every switch would end an 
 did; the Atlas is rebuilt each time so its 3D map stops drawing when hidden. Requests between sidebar, menu bar and
 screens go through a per-window `MacShellCommands`, cleared on the next main-loop turn. Settings is a `Settings` scene;
 screens that push a page on iPhone open an inspector on the Mac.
+*(Corrected 2026-12-24: since 2026-11-19 a document's details are a split pane and an answer's details a sheet, not an
+inspector.)*
 
 **Consequence.** A screen that adds toolbar items, a `navigationSubtitle`, an inspector or `onAppear` work must gate
 them on `macAreaIsActive` on the Mac, or a hidden area shows them, and sets its title with `areaNavigationTitle`. `.searchable` cannot be gated, so no Mac area uses it.

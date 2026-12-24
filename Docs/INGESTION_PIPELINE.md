@@ -7,6 +7,7 @@
 > **Known drift as of 2026-08-05** — in the changelog under 4.9 (now `Docs/Archive/CHANGELOG_2.0_to_5.2.md`) but not yet described below: all five workspace metadata writes are now atomic read-modify-writes through `coordinatedMergeData(at:transform:)`, closing the race where an ingestion completing mid-sync-pass left a fully intact document on disk with no metadata row pointing at it. `WorkspaceSyncService` also no longer deletes an index for a library that still has documents.
 > **Source of truth:** The code. The codebase audit this line cited, in `Docs/AUDIT/`, is not in the repository (`Docs/AUDIT/` is gitignored). For history, see `Docs/Archive/CHANGELOG_2.0_to_5.2.md` 4.8–4.9 for ingestion and sync (moved out of `CHANGELOG.md` on 2026-09-24).
 > **Scope:** Describes shipped behavior unless explicitly labeled experimental, developer-only, or scaffolded.
+> **The embedder, corrected 2026-12-24:** since 5.8 the bundled embedder is IBM's `granite-embedding-small-english-r2`, through Core ML on every platform. Where a section below says MiniLM, a Core AI copy or a WordPiece tokenizer without a date, it describes 5.7 and earlier (the 5.8 note in section 4 has the detail).
 
 This document describes the design and implementation of the import-time document ingestion pipeline, as audited at v4.6 and corrected in place since. Dated section notes carry the later changes. The tree carries work for the release being prepared as well as what shipped; `Docs/SHIPPED_VERSION.json` records what is live.
 
@@ -162,8 +163,11 @@ Not done at import, on any path: clustering or topic grouping of the passages (k
 
 ## 1.5 Import entry points *(added 2026-08-27)*
 
-Everything above starts at `A[Import File]`. Three surfaces reach it, and all three stage files the
-same way.
+Everything above starts at `A[Import File]`. The three surfaces in the table reach it, and all three stage files the
+same way. **Added 2026-12-24:** files also arrive from the Share extension (`SharedInboxImport`), watched folders
+(`WatchedFolderService`), a dropped folder, paste (`PastedContentStaging`), the document scanner, files attached in
+Chat, a saved web page, the Mac's Services menu, and the Siri and Shortcuts action (`AddToLibraryIntent`), so a change
+to the import path has to be tried from those too. `[evidence_level: code_verified, confidence: high]`
 
 | Surface | Platform | Mechanism |
 |---|---|---|

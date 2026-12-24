@@ -41,7 +41,7 @@ The retrieval pipeline is the core engineering idea in OpenIntelligence: answers
 ```mermaid
 flowchart TD
     UserQuery[User Query Input] --> QueryPlan[Query Analysis: heuristic intent, lookups kept literal, no expansion or HyDE in Standard]
-    QueryPlan --> EmbeddingGen[Generate Query Vector - Core ML or Core AI]
+    QueryPlan --> EmbeddingGen[Generate Query Vector - Core ML]
     GPUProfile[GPU Execution Profile] --> EmbeddingGen
     EmbeddingGen --> HybridSearch[Hybrid Search: FTS5 Lexical + Vector Similarity]
     GPUProfile --> HybridSearch

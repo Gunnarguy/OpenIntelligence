@@ -21,10 +21,12 @@ and its lines were re-pinned to the file as it stood at 22:27 PDT. Each note car
 
 ## Targets, and why it matters
 
-Two build targets share the tree:
+The project has seven targets *(list completed 2026-12-24)*: the app, `OpenIntelligenceEngine`,
+`OpenIntelligenceLiveActivities`, `OpenIntelligenceShare`, `OpenIntelligenceCapture`, `OpenIntelligenceTests` and
+`OpenIntelligenceUITests`. Two of them share the main tree:
 
 - **`OpenIntelligence`**, the app.
-- **`OpenIntelligenceEngine`**, a SwiftPM target whose synchronized root groups include
+- **`OpenIntelligenceEngine`**, an Xcode framework target (`Package.swift` is a separate manifest) whose synchronized root groups include
   `Services/RAG` but not `Services/Evaluation`.
 
 That is not trivia. A type referenced by a file in the Engine target must live in a folder the
@@ -139,7 +141,8 @@ The privacy claim is the product, so these are the invariants worth checking on 
   (the routing row above). `[evidence_level: code_verified, confidence: high, evidence_source:
   CloudConsentPromptView.swift:7, 45-71, 172-196, 204-263, RAGService+StandardRetrieval.swift:873-927, RAGService+QueryAnswer.swift:66-166,
   ModelExecutionPlanner.swift:36-103, RAGService+Agentic.swift:208-220]`
-- From 5.7 the app makes one other kind of request, and it carries nothing from the library: it downloads
+- From 5.7 the app makes other requests that carry nothing from the library (all of them are in
+  `Docs/PRIVACY_AND_ROUTING.md`, such as the App Store rating on the plans screen). The main one: it downloads
   a web page when the person gives it the address ("Save a Web Page", the Link parameter of "Add to
   Library", and a web address pasted on the Documents screen), through `WebPageFetchService`.
   `Docs/PRIVACY_AND_ROUTING.md` has the detail.

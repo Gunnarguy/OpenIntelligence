@@ -40,7 +40,7 @@ developers, and product copy is read by people who will not check the source.
   detected. For best results, export as PDF before importing." `[evidence_level: code_verified,
   confidence: high, evidence_source: DocumentProcessor+MediaAndOffice.swift:133-231, DocumentProcessor.swift:796-801, DocumentProcessor.swift:899-900]`
 - On-device indexing: dense vectors plus a SQLite FTS5 keyword index.
-  Corrected 2026-10-20: the vectors are 384 numbers a passage from MiniLM-L6-v2 (512 from `NLEmbedding`
+  Corrected 2026-10-20: the vectors are 384 numbers a passage from the bundled embedder, IBM's Granite since 5.8 (512 from `NLEmbedding`
   when it stands in), kept in one flat file per library in arrival order, rewritten whole at each save, and
   searched by comparing the question with every vector, not through an approximate index such as HNSW. The keyword index stems words
   (porter) and weights section titles. `Docs/INGESTION_PIPELINE.md` §4 has the detail. `[evidence_level:

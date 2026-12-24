@@ -312,7 +312,7 @@ If the file is an iCloud placeholder, ingestion waits up to 20 seconds for it to
 | RFC 4180 CSV parsing | Core | Parsing comma-separated data with proper quoting, escaped quotes, embedded separators, and row boundaries. Naively splitting on commas corrupts valid cells and destroys table relationships. |
 | Segmented transcription | Conditional | Dividing media longer than the single-recognition limit into temporary time slices, transcribing each, and offsetting segment timestamps back into the full recording. Long recordings exceed one recognition task's practical… |
 | SpatialDocumentAnalyzer | Conditional | The analyzer that derives spatial relationships, page regions, and layout-informed document signals. Position often carries meaning in forms, diagrams, tables, and multi-column documents. |
-| StreamingXMLProcessor | Conditional | A bounded-memory XML parser for large packaged document formats. Loading an entire XML document object model can create unnecessary memory spikes for large Office files. |
+| StreamingXMLProcessor | Conditional | A bounded-memory XML parser for plain `.xml` files over 50 MB (corrected 2026-12-24; Office files are read by `extractTextFromOfficeXML`). Loading an entire XML document object model can create unnecessary memory spikes. |
 | Structured Office parser | Core | Format-specific extraction of DOCX, PPTX, and related Office package contents by unzipping the container and parsing XML relationships and text nodes. Office documents contain native structure that should not be flattened through… |
 | StructuredElement | Conditional | A typed paragraph, title, list, table, or figure recovered from a page. Typed structure lets the chunker keep tables atomic, boost headings, and present figures differently from prose. |
 | Table row record | Conditional | A labeled representation such as Row 2: Model=A100; Reference=A100-020-122. It preserves cross-cell relationships and makes a row independently retrievable. |
@@ -1506,7 +1506,7 @@ No. There is no public API for it. The HUD shows a synthetic activity pulse and 
 
 **Why it exists.** Retrieval quality claims are unfalsifiable without a harness, which is why the benchmark harness came first in the retrieval plan. Two lessons dominate. First, **chunk-level retrieval scored against document-level ground truth** produces nonsense: it reported an nDCG of 2.131. Second, **retrieval is nondeterministic**: two runs of one build return different evidence for one question, so no A/B is trustworthy until that is fixed. And twice now, one real document on real hardware has beaten the whole synthetic suite at finding a defect.
 
-**Where it runs.** `RAGEvalRunner` and the evaluation services on the macOS Debug build. Runs live under `BenchmarkRuns/` and are archived, never deleted; `BenchmarkRuns/LEDGER.md` indexes them and is the only citable source for a number.
+**Where it runs.** `scripts/run_quality_matrix.py` driving `DebugRAGValidationHarness`, and the evaluation tests *(corrected 2026-12-24: nothing calls `RAGEvalRunner`)*. Runs live under `BenchmarkRuns/` and are archived, never deleted; `BenchmarkRuns/LEDGER.md` indexes them and is the only citable source for a number.
 
 ### The word bank (31 concepts)
 
@@ -1536,7 +1536,7 @@ No. There is no public API for it. The HUD shows a synthetic activity pulse and 
 | Precision at k | Support | The fraction of the top k results that are relevant. High recall with mostly irrelevant evidence wastes context and can confuse generation. |
 | QASPER fixture | Support | The external research-paper question-answering benchmark adapted into local Markdown fixtures with distractor papers. Externally authored questions reduce the self-authored-fixture bias that made earlier tests too easy. |
 | Quality matrix | Support | A batch evaluation across modes, routes, or configurations that produces comparable rows and columns. Many quality regressions are interactions rather than one isolated setting. |
-| RAGEvalRunner | Support | The harness that ingests fixtures, runs queries, captures outputs and stage traces, and aggregates metrics. Manual testing cannot consistently measure hundreds of stage-level outcomes. |
+| RAGEvalRunner | Support | Written, and called by nothing (corrected 2026-12-24); `scripts/run_quality_matrix.py` does this job. A harness that ingests fixtures, runs queries, captures outputs and stage traces, and aggregates metrics. Manual testing cannot consistently measure hundreds of stage-level outcomes. |
 | Recall at k | Support | The fraction of relevant evidence items present in the top k results. It measures whether the retrieval stage found the needed chunks before later ranking or generation. |
 | Route invariant | Support | A Boolean property that must hold for execution receipts, such as completed route attempted, fallback attributed, and denied/unknown cloud failing closed. Routing truth is a correctness property separate from answer content. |
 | Stage survival | Support | Whether the relevant chunk remains present from vector/lexical through fusion, boosts, truncation, reranking, and final retrieval. A stage can preserve counts while dropping the only correct evidence item. |

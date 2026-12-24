@@ -114,7 +114,7 @@ He voiced each of these and named no target, or put it as a question. Ask; do no
 - How much more Liquid Glass: "unless we've already put enough of that in the app" (2026-11-16). Read Apple's current Materials guidance before proposing any.
 - The palette of the status panels: "maybe we can just make it all pastel" (2026-11-16). No later message names the palette he settled on.
 - The unified bar's expanded panel: "It’s formatted strangely and I kinda don’t like it." (2026-11-07).
-- The Mac window's size at first launch: "i feel like it should be like 60% or 70% of the overall screen?" (2026-11-14). The code sets a fixed 1100 by 760 (`OpenIntelligenceApp.swift`).
+- The Mac window's size at first launch: "i feel like it should be like 60% or 70% of the overall screen?" (2026-11-14). Done, noted 2026-12-24: the window opens at 70% by 75% of the visible screen (`OpenIntelligenceApp.swift`); 1100 by 760 is the Semantic Atlas window.
 - A mostly verified answer that ends on a red line: "unverified and red at the very bottom" (2026-11-18).
 - The How It Works and Siri & Shortcuts pages: he disliked both on 2026-11-14; no verdict on the later restyle was found.
 

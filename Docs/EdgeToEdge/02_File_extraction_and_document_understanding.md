@@ -128,7 +128,7 @@ Fifty-two concepts. This is the reading room: getting the words, tables and pict
 ### OOXML / Office parsing (Conditional, verified) and Structured Office parser (Core, verified) and StreamingXMLProcessor (Conditional, verified)
 - **Idiot:** Word and PowerPoint files are zip files full of XML; the app opens them and reads the XML directly instead of taking screenshots.
 - **Dot-connector:** native structure is preserved and no page is rasterised; the XML is streamed so a huge deck doesn't spike memory.
-- **Expert:** selected by file type in `DocumentProcessor`; `StreamingXMLProcessor` is the bounded-memory parser.
+- **Expert:** selected by file type in `DocumentProcessor`; `StreamingXMLProcessor` is the bounded-memory parser. **Corrected 2026-12-24:** Office files are read by `extractTextFromOfficeXML`, which loads each XML part; `StreamingXMLProcessor` reads only plain `.xml` files over 50 MB.
 
 ### Page complexity class (Core, verified) and PageComplexityAnalyzer (Core, verified)
 - **Idiot:** a label for how hard each page is to read.

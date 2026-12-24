@@ -1,4 +1,8 @@
-# Store listing translations for 5.9 (drafts)
+# Store listing translations
+
+**Updated 2026-12-24:** this folder is the source of the localised listings, and `scripts/asc_push_copy.rb` pushes them
+from here. It keeps its old name because the script reads it. At the next release, update these files along with en-US,
+or the other languages keep the 5.9 text. The rest of this page is the 2026-11-24 record from when they were drafts.
 
 Drafted 2026-11-24 for the roadmap row "The App Store listing is in US English only, while 61% of first-time downloads
 come from outside the US" (v5.9), at the owner's word ("Yes, send it"; "for 5.9 ... once all the benchmarking tests are

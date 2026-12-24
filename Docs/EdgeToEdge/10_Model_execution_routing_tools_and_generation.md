@@ -143,6 +143,7 @@ Sixty-two concepts. Choosing which model answers, building the session, and gene
 - **Expert:** `RAGService+Streaming`; `ResponseTailTrimmingTests`; recorded in diagnostics.
 
 ### PCC suppression cooldown (Support, verified)
+- **Corrected 2026-12-24:** this pause never happens. `suppressPCC` is written and checked for, and nothing calls it, so a cloud request that fails pauses nothing. `[evidence_level: code_verified, confidence: high]`
 - **Idiot:** after the cloud fails, don't keep knocking.
 - **Dot-connector:** repeated attempts at an unavailable route waste latency and can loop.
 - **Expert:** `suppressPCC(for:reason:)` sets `pccSuppressedUntil`; checked by the coordinator and the orchestrator before planning.
