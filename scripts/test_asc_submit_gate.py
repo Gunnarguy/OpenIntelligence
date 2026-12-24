@@ -159,6 +159,19 @@ class SubmitGate(unittest.TestCase):
         self.assertIn("FAIL", levels(snap, "review-detail"))
         self.assertEqual(levels(snap, "review-notes-file"), ["WARN"])
 
+    def test_a_version_with_no_review_notes_file_is_named(self):
+        # 5.9 had no file in fastlane/review_notes and the gate said nothing.
+        snap = good()
+        snap["platforms"]["IOS"]["review"]["notesHoldFile"] = None
+        results = gate.check(snap)
+        self.assertEqual([(r["level"], r["scope"]) for r in results if r["check"] == "review-notes-file"], [("INFO", "IOS")])
+        self.assertEqual([r for r in results if r["level"] in ("FAIL", "WARN")], [])
+
+    def test_a_manual_release_warns(self):
+        snap = good()
+        snap["platforms"]["MAC_OS"]["releaseType"] = "MANUAL"
+        self.assertEqual([(r["level"], r["scope"]) for r in gate.check(snap) if r["check"] == "release-type"], [("WARN", "MAC_OS")])
+
     def test_house_rules_warn_and_do_not_block(self):
         snap = good()
         loc = snap["platforms"]["IOS"]["localizations"][0]

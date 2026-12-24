@@ -21,7 +21,7 @@ for c in "$@"; do ONLY+=("-only-testing:OpenIntelligenceTests/$c"); done
 echo "[$(date '+%H:%M:%S')] start $LABEL on $UDID: $*" > "$OUT/summary.txt"
 "$HOME/.agents/bin/buildlock" --wait 180 --name "oi unit $LABEL" -- \
   bash "$REPO/scripts/unit_on_copy_inner.sh" "$REPO" "$SRC" "$OUT" -scheme OpenIntelligence \
-  -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DD" -jobs 4 \
+  -destination "platform=iOS Simulator,id=$UDID" -derivedDataPath "$DD" -jobs 4 -test-timeouts-enabled YES \
   -resultBundlePath "$OUT/result-$(date +%H%M%S).xcresult" "${ONLY[@]}" > "$OUT/xcodebuild.log" 2>&1
 code=$?
 xcrun simctl shutdown "$UDID" 2> /dev/null

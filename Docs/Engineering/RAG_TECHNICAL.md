@@ -70,8 +70,8 @@ INGESTION (6 steps):
   1. Parse (PDFKit/Vision OCR, adaptive 5x-6x render scale/Office ZIP)
   2. SemanticChunker (≤310w, section detection)
   3. Entity Extraction (NLTagger NER + PascalCase)
-  4. Token Validation (BertTokenizer ≤510)
-  5. Embedding (384-dim MiniLM)
+  4. Token Validation (≤510; Granite's byte-level BPE since 5.8, BertTokenizer through 5.7)
+  5. Embedding (384-dim; Granite since 5.8, MiniLM through 5.7)
   6. Store (per-container vector store + SQLite FTS5 + metadata)
 
 QUERY → RESPONSE (25 specified; 28 present in code, 27 active — see note below):

@@ -33,9 +33,9 @@ Use them to stop overclaiming. Do not use UI copy, debug strings, or legacy comm
 
 | Constraint                     | Value                                    | Why it matters                                                                     |
 | ------------------------------ | ---------------------------------------- | ---------------------------------------------------------------------------------- |
-| On-Device Context window       | **SDK-reported**, 4096 fallback          | `FoundationModelTokenBudget.contextSize` returns `SystemLanguageModel.default.contextSize` on iOS/macOS 26+; 4096 is only the pre-26 fallback |
+| On-Device Context window       | **SDK-reported**, 4096 fallback          | `FoundationModelTokenBudget.contextSize` returns `SystemLanguageModel.default.contextSize` on iOS/macOS 26+; 4096 is used before 26, and on 26+ when the model reads 0 (it does while the app is in the background) and nothing was read earlier in that launch (corrected 2026-12-24) |
 | PCC Context window             | **32,768 tokens (unverified)**           | hardcoded sync fallback in `FoundationModelTokenBudget`; the real value is async on 27 and must come from `LiveFoundationModelCapabilityProvider` |
-| Model size                     | **not claimed**                          | the public SDK exposes no parameter-count or model-size selector; see the v4.7 "Public Model Truth" work |
+| Model size                     | **not claimed**                          | the public SDK exposes no parameter-count or model-size selector; see the v4.7 "Public Model Truth" work. On iOS/macOS 27 it does give the on-device model's name, and since 5.8 Settings shows it (`FoundationModelTokenBudget.reportedOnDeviceModelName`; 2026-12-24) |
 | Public PCC/server-model access | **Native iOS/macOS 27+ API**             | app integrates directly with `PrivateCloudComputeLanguageModel`; corrected 2026-09-29 from "iOS 26+" (see the notes below) |
 | Recommended tool count         | **3-5 tools**                            | tool schemas eat context budget                                                    |
 
@@ -65,7 +65,7 @@ First real numbers, from an iPhone A18 Pro. These superseded the unbacked `< 0.8
 | ---------------------------- | ----------------------- | --------------------------------------------------- |
 | Max Core ML embedding tokens | **510**                 | 512 minus CLS and SEP                               |
 | Core embedding dimension     | **384**                 | all vectors in the main path must match             |
-| Tokenizer                    | Bert tokenizer          | linguistic word count is not a safe proxy           |
+| Tokenizer                    | byte-level BPE (Granite) since 5.8; BERT WordPiece through 5.7 | linguistic word count is not a safe proxy           |
 | Apple FM embeddings          | **not available today** | `AppleFMEmbeddingProvider.swift` is a scaffold only |
 
 ### Chunking Constraints
@@ -103,7 +103,7 @@ First real numbers, from an iPhone A18 Pro. These superseded the unbacked `< 0.8
 | Constraint           | Value                                    | Why it matters                                      |
 | -------------------- | ---------------------------------------- | --------------------------------------------------- |
 | OCR render scale     | **5x to 6x adaptive**                    | internal page-by-page quality and memory tradeoff   |
-| Simulator limitation | Apple FM unavailable                     | simulator is not enough for full runtime validation |
+| Simulator limitation | the app switches Apple's model off there | `scripts/sim_model_copy.py` makes a copy of the source that uses it in the iOS 27 Simulator (2026-12-24); that's still not enough for full runtime validation |
 | Vector persistence   | memory-mapped binary files plus metadata | real engine asset, but app-path oriented today      |
 
 Important current implementation note:

@@ -99,7 +99,7 @@
     },
     "private_cloud_compute": {
       "status": "shipping",
-      "public_claim": "Optional Apple Private Cloud Compute support is live on iOS and macOS 27. Retrieval, indexing and ranking stay on device; only the final answer may reach Apple's servers, after you consent.",
+      "public_claim": "Optional Apple Private Cloud Compute support is live on iOS and macOS 27. Reading, indexing, retrieval and ranking stay on device. With your consent an answer can be written there, and it takes your question, your recent conversation and the passages it needs; with Private Cloud Compute chosen, Deep Think's and Maximum's working steps can go there too.",
       "anchors": [
         "compiler(>=6.4)",
         "PrivateCloudComputeLanguageModel"

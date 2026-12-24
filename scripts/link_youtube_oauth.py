@@ -7,6 +7,12 @@ from google.oauth2.credentials import Credentials
 from google.ads.googleads.client import GoogleAdsClient
 from google.ads.googleads.errors import GoogleAdsException
 
+# Guard added 2026-12-24, as in the other Google Ads scripts: the account was restructured on 2026-11-06
+# (~/ASC/CHANGES-2026-11-06.md). This one links a YouTube channel to an Ads account.
+if "--i-read-changes-2026-11-06" not in sys.argv:
+    sys.exit("Refusing to run: read ~/ASC/CHANGES-2026-11-06.md first (the account was restructured on 2026-11-06), "
+             "then rerun with --i-read-changes-2026-11-06.")
+
 # Scopes needed for both YouTube and Google Ads
 SCOPES = [
     'https://www.googleapis.com/auth/youtube.readonly',

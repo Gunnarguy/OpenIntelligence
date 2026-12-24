@@ -101,10 +101,6 @@ fi
 echo "Synchronized project version with CHANGELOG.md"
 echo "  iOS + macOS MARKETING_VERSION = $LATEST_VERSION  ($IOS_COUNT targets)"
 
-# Informational canary: alert (without failing) the moment Apple's SDK exposes
-# developer-selectable AFM 3 Core Advanced. See scripts/probe_afm_advanced_canary.sh
-sh ../scripts/probe_afm_advanced_canary.sh || true
-
 # ---------------------------------------------------------------------------
 # Capability guard, moved here from .github/workflows/ci.yml on 2026-08-28 when
 # GitHub Actions was retired in favour of Xcode Cloud.
@@ -128,6 +124,12 @@ echo "Verifying claimed capabilities still have their implementation..."
 # working directory Xcode Cloud runs post-clone scripts from is not guaranteed to
 # be ci_scripts. Deriving the path from $0 works from any directory.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# Informational canary: alert (without failing) the moment Apple's SDK exposes
+# developer-selectable AFM 3 Core Advanced. See scripts/probe_afm_advanced_canary.sh. Until 2026-12-24 it was
+# called as ../scripts/ after the cd above, a folder outside the repository, so it never ran.
+sh "$SCRIPT_DIR/../scripts/probe_afm_advanced_canary.sh" || true
+
 # --- 5.2 and later need Swift 6.4 (Xcode 27) --------------------------------
 #
 # Every Private Cloud Compute path sits behind `#if compiler(>=6.4)`. A 5.2+

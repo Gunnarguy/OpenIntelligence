@@ -412,6 +412,10 @@ def check(snap):
             add("FAIL" if problems else "PASS", platform, "build",
                 f"build {b['version']}: " + (", ".join(problems) if problems else "valid, not expired, export compliance answered"))
 
+        if e.get("releaseType") == "MANUAL":
+            add("WARN", platform, "release-type", "set to be released by hand after approval (the owner asked for automatic "
+                "release, 2026-10-22)")
+
         if not e["copyright"]:
             add("FAIL", platform, "copyright", "not set")
         if not e["localizations"]:
@@ -496,6 +500,9 @@ def check(snap):
                 ", ".join(problems) if problems else f"contact set, notes {r['notesLength']} of 4000")
             if r["notesHoldFile"] is False:
                 add("WARN", platform, "review-notes-file", f"the notes do not hold fastlane/review_notes/{version}.txt")
+            elif r["notesHoldFile"] is None:
+                add("INFO", platform, "review-notes-file", f"no fastlane/review_notes/{version}.txt, so the notes are the last "
+                    "version's unless they were changed in App Store Connect")
     return out
 
 

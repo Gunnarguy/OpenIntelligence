@@ -1,9 +1,12 @@
 #!/bin/zsh
 # Records the extraction-fidelity set and the olmOCR-Bench sample once per compute profile on one build (2026-11-11).
-SIM=FD71D24F-3C3D-44BC-8431-BDEE8BA07902
+# Usage: SIM=<simulator id> scripts/bench_compute_profiles.sh [all|fidelity|olmocr|reverse]
+# It erases nothing: for a cold start, make a simulator of your own and pass its id. Until 2026-12-24 it named one
+# fixed simulator and erased it on every run.
+SIM=${SIM:?set SIM to the id of a simulator you created}
 OUT=/private/tmp/oi-bench-profiles; mkdir -p $OUT
 XCTESTRUN=$(ls -t /private/tmp/oi-test-build/Build/Products/*.xctestrun | head -1)
-xcrun simctl shutdown $SIM 2>/dev/null; xcrun simctl erase $SIM; xcrun simctl boot $SIM 2>/dev/null
+xcrun simctl boot $SIM 2>/dev/null
 gtimeout 300 xcrun simctl bootstatus $SIM -b > /dev/null 2>&1
 run() { # set dir list label profile
   local dir=$1 list=$2 label=$3 profile=$4

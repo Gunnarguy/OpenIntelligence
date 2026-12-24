@@ -28,6 +28,7 @@ Costs are from runs on this Mac (M3 Pro, iOS 27.0 Simulator, Apple's model on th
 | A9 | Do citations point at the passage that says it? | Partly | 6 of 6 added labels named a passage holding the value, 2 on the neighbouring sentence; malformed labels ("(S1)", "[2]") in 3 of 4 unlabelled answers | Score every `[S#]` in A1's answers against its passage (number present, words shared) | Script over A1's output, minutes |
 | A10 | Does it say "not in your documents" when they don't hold the answer? | Partly | Raw model, 2026-10-07: 4 of 4 declined at every size; no in-app set found in the ledger | A set of questions whose answer is in no fixture, all three modes | Mac Simulator, about 1 h for 30 questions |
 | A11 | Does the Simulator answer like the iPhone? | Open | Never compared | 10 questions on the phone's development build and in the Simulator, same library | Phone (his 10 minutes) plus 1 h |
+| A12 | Are answers as good in the other languages the app is sold in? (added 2026-12-24) | Open | Nothing measured: every benchmark question is English. Unit tests cover the text clean-up, refusals and follow-ups in other scripts, not an answer | 20 questions each in two of the listing's languages over documents in that language, Standard and Deep Think | Mac Simulator, about 1 h plus writing the questions |
 
 ## Retrieval
 
@@ -54,6 +55,7 @@ Costs are from runs on this Mac (M3 Pro, iOS 27.0 Simulator, Apple's model on th
 | S2 | "Getting search ready" on most launches | Partly | About 30 loads of 20 to 130 s since 2026-11-09, mostly with no install; 1.47 GB of compiled copies; on the Mac the cache is keyed by the model's path | The proposed fixed-path load, then three remote relaunches each under 2 s | Phone, 10 minutes after the fix |
 | S3 | Launch got 78 ms slower (392 to 470 ms) | Open | Two periods, different builds | Instruments launch trace on each build | Phone, 30 minutes |
 | S4 | Background embedding speed since the Neural Engine entitlement | Open | 11.1 against 47.0 passages a second before the entitlement | One background rebuild on the phone | Phone, 20 minutes |
+| S5 | What does a library of 1,000 documents cost: an import into it, a deletion, a launch, opening the list, rebuilding the keyword index, and memory on an 8 GB device? (added 2026-12-24) | Open | Nothing measured above a few dozen documents, and a 1,000-document plan is sold; the scale tests count passages, not documents | An opt-in test that builds 1,000 small documents with made-up vectors and times each step, then the same library on the phone | Mac Simulator, about 1 h plus writing the test; phone, 20 minutes |
 
 ## Licences (owner's rule 1)
 

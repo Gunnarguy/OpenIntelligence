@@ -19,8 +19,11 @@ Route `retrieval_tuning_change`. Details in `Docs/AuditArtifacts/RepoOS/change_i
 **Tests:** the retrieval suites, then `bash scripts/build_simulator_smoke.sh`.
 
 ```bash
-xcodebuild test -scheme OpenIntelligence -only-testing:OpenIntelligenceTests/HybridSearchServiceTests -only-testing:OpenIntelligenceTests/ContextPackingServiceTests
+xcodebuild test -scheme OpenIntelligence -only-testing:OpenIntelligenceTests/HybridSearchServiceTests -only-testing:OpenIntelligenceTests/ContextPackingServiceTests -derivedDataPath /private/tmp/oi-build -destination "platform=iOS Simulator,id=<UDID>"
 ```
+
+Look the `<UDID>` of an iOS 27 simulator up first (`Docs/ai/RUNBOOK.md`, "Test"); without a destination the command can
+pick a Mac, which this command doesn't build for.
 
 **Out of bounds here:** `SQLiteFullTextService.swift` and `BNNSVectorDatabase.swift`. Retrieval
 tuning may read from them but may not change their schema or format.

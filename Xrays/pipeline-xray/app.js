@@ -693,8 +693,8 @@ function parseExportTrace(text) {
 
 /**
  * Parse pipeline_trace.log (rolling debug log from device).
- * Format: [HH:mm:ss.SSS] [CATEGORY] message
- * Queries delimited by traceQueryStart / traceQueryEnd markers.
+ * Format: [yyyy-MM-dd HH:mm:ss.SSS] [CATEGORY] message (older logs have the time alone).
+ * A query opens at a "▶ QUERY: ..." line and closes at "◀ QUERY COMPLETE ...", neither of them timed.
  */
 function parseDebugLog(text) {
   const result = {
@@ -707,8 +707,22 @@ function parseDebugLog(text) {
   let currentQuery = null;
 
   for (const line of lines) {
+    if (line.startsWith("▶ QUERY:")) {
+      currentQuery = { startTime: null, entries: [], endTime: null };
+      result.queries.push(currentQuery);
+      continue;
+    }
+    if (line.startsWith("◀ QUERY COMPLETE")) {
+      if (currentQuery) {
+        const last = currentQuery.entries[currentQuery.entries.length - 1];
+        currentQuery.endTime = last ? last.time : null;
+        currentQuery = null;
+      }
+      continue;
+    }
+
     const match = line.match(
-      /^\[(\d{2}:\d{2}:\d{2}\.\d{3})\]\s+\[(\w+)\]\s+(.+)/,
+      /^\[(?:\d{4}-\d{2}-\d{2} )?(\d{2}:\d{2}:\d{2}\.\d{3})\]\s+\[(\w+)\s*\]\s+(.+)/,
     );
     if (!match) continue;
 
@@ -729,6 +743,7 @@ function parseDebugLog(text) {
     }
 
     if (currentQuery) {
+      if (!currentQuery.startTime) currentQuery.startTime = entry.time;
       currentQuery.entries.push(entry);
     }
 
@@ -866,13 +881,15 @@ function renderDebugLog() {
 
   let html = `<div class="overview-card"><h3>Debug Log: ${data.queries.length} Queries, ${data.allLines.length} Lines</h3>`;
 
-  if (data.queries.length === 0) {
-    html += `<div style="padding: 12px; font-size: 12px; color: var(--text-muted);">No query boundaries found. Showing raw log entries.</div>`;
+  if (data.allLines.length === 0) {
+    html += `<div style="padding: 12px; font-size: 12px; color: var(--text-muted);">Nothing in this file could be read as a trace log.</div>`;
+  } else if (data.queries.length === 0) {
+    html += `<div style="padding: 12px; font-size: 12px; color: var(--text-muted);">No question was found in this log, only ${data.allLines.length} lines written outside one.</div>`;
   }
 
   for (const [i, query] of data.queries.entries()) {
     html += `<div style="margin-bottom: 12px; padding: 10px; background: var(--bg-root); border-radius: 8px;">
-      <div style="font-weight: 600; font-size: 12px; color: var(--text-primary); margin-bottom: 6px;">Query ${i + 1} <span style="color: var(--text-muted); font-weight: 400;">${query.startTime} → ${query.endTime || "(running)"}</span></div>
+      <div style="font-weight: 600; font-size: 12px; color: var(--text-primary); margin-bottom: 6px;">Query ${i + 1} <span style="color: var(--text-muted); font-weight: 400;">${query.startTime || "no lines"} → ${query.endTime || "(running)"}</span></div>
       <div class="thinking-log">`;
 
     for (const entry of query.entries.slice(0, 50)) {

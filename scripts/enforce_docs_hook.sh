@@ -35,7 +35,24 @@ RESOLVER="$REPO_ROOT/scripts/required_docs.sh"
 # for code that no longer exists.
 staged="$(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null)"
 [ -n "$staged" ] || exit 0
-# The two copy checks below run on every commit, before the Swift-only gate: both guard documents
+
+# ---------------------------------------------------------------------------
+# No key goes to a public repository. Runs on every commit, over the staged content itself, and names
+# the file and line without printing the key (added 2026-12-24; until then only the docs asked for it).
+# ---------------------------------------------------------------------------
+if [ -f "$REPO_ROOT/scripts/secret_scan.py" ]; then
+  if ! SECRET_OUT="$(PYTHONUTF8=1 python3 "$REPO_ROOT/scripts/secret_scan.py" --staged "$REPO_ROOT" 2>&1)"; then
+    echo "======================================================================"
+    echo "PRE-COMMIT FAILED: something staged looks like a key or token"
+    echo "======================================================================"
+    echo "$SECRET_OUT"
+    echo "Take it out of the file and stage it again. If it was ever committed, replace the key."
+    echo "======================================================================"
+    exit 1
+  fi
+fi
+
+# The three document checks below run on every commit, before the Swift-only gate: they guard documents
 # that change without any Swift (moved here 2026-11-09, when a docs-only commit was found to skip them).
 # ---------------------------------------------------------------------------
 # Docs/EdgeToEdge/EDGE_TO_EDGE_FULL.md is its preamble plus the 17 chapter files,
@@ -69,8 +86,37 @@ if [ -f "$REPO_ROOT/scripts/sync_purpose.py" ] \
   fi
 fi
 
-# Swift source, or the App Store copy: the two kinds of path scripts/required_docs.sh maps.
-printf '%s\n' "$staged" | grep -qE '\.swift$|^fastlane/metadata(-ios)?/' || exit 0
+# ---------------------------------------------------------------------------
+# Documentation claims must still match source.
+#
+# The required-docs check below enforces that a document was *touched*. This one enforces that
+# what it says is *true*. Added 2026-09-01 after a claim-by-claim re-read found
+# two foundational documents asserting a shipped version eight weeks out of date,
+# disagreeing with each other about an enum's cases, and citing paths that no
+# longer existed -- all mechanically checkable, none caught.
+#
+# Only runs when a checked document or Swift source is staged, so an unrelated
+# commit does not pay for it. Until 2026-12-24 it sat below the Swift-only gate, so a
+# commit of documents alone skipped it.
+#
+# `-f`, not `-x`: git stores the script as 100644 and it is run through python3, so
+# until 2026-09-24 an executable-bit test skipped this gate on every fresh clone.
+# ---------------------------------------------------------------------------
+if [ -f "$REPO_ROOT/scripts/verify_doc_claims.py" ] \
+   && git diff --cached --name-only | grep -qE '\.(md|swift|json)$'; then
+  if ! CLAIM_OUT="$(python3 "$REPO_ROOT/scripts/verify_doc_claims.py" 2>&1)"; then
+    echo "======================================================================"
+    echo "Documentation claims no longer match source."
+    echo "$CLAIM_OUT"
+    echo "======================================================================"
+    exit 1
+  fi
+fi
+
+# Swift source, or the App Store copy: the two kinds of path scripts/required_docs.sh maps. The translations
+# are live copy too, from metadata-locales-draft/ (2026-12-24); the README beside them is not.
+STORE_COPY='^fastlane/(metadata(-ios)?/|metadata-locales-draft/.*\.txt$)'
+printf '%s\n' "$staged" | grep -qE "\.swift\$|$STORE_COPY" || exit 0
 
 is_staged() { printf '%s\n' "$staged" | grep -qxF "$1"; }
 
@@ -114,7 +160,7 @@ fi
 # 5.1 has shipped in. Both are checked here, against STAGED content, so the check describes the
 # commit being made. The shape is written down in the template section of the history file.
 # ---------------------------------------------------------------------------
-staged_metadata="$(printf '%s\n' "$staged" | grep -E '^fastlane/metadata(-ios)?/' || true)"
+staged_metadata="$(printf '%s\n' "$staged" | grep -E "$STORE_COPY" || true)"
 if [ -n "$staged_metadata" ]; then
   HISTORY="Docs/Release/APP_STORE_METADATA_HISTORY.md"
   metadata_fail() {
@@ -154,8 +200,13 @@ except Exception: print("")' 2>/dev/null || true)"
         if printf '%s' "$first" | grep -qE '^[[:upper:][:space:][:punct:]]+$' || printf '%s' "$first" | grep -q '^•'; then
           metadata_fail "release notes do not open with an intro sentence" "  $f begins: ${first:0:80}" "The first line is a sentence of prose, not a heading or a bullet."
         fi
-        printf '%s\n' "$content" | grep -qE '^[[:upper:]][[:upper:][:digit:][:space:][:punct:]]{3,}$' ||
-          metadata_fail "release notes have no ALL-CAPS section heading" "  $f" "Every release since 5.1 groups its bullets under short capitalised headings."
+        # Japanese and Chinese have no capitals; their headings stand in 【】 instead.
+        case "$f" in
+          */ja/* | */zh-*/*) heading='^【.+】$' ;;
+          *) heading='^[[:upper:]][[:upper:][:digit:][:space:][:punct:]]{3,}$' ;;
+        esac
+        printf '%s\n' "$content" | grep -qE "$heading" ||
+          metadata_fail "release notes have no ALL-CAPS section heading" "  $f" "Every release since 5.1 groups its bullets under short capitalised headings (【 】 in Japanese and Chinese)."
         if printf '%s\n' "$content" | grep -qE '^[[:space:]]*[-*] '; then
           metadata_fail "release notes use '-' or '*' bullets" "  $f" "Use '• ' (U+2022 and a space)."
         fi
@@ -233,32 +284,6 @@ if is_staged "CHANGELOG.md"; then
       echo "======================================================================"
       exit 1
     fi
-  fi
-fi
-
-# ---------------------------------------------------------------------------
-# Documentation claims must still match source.
-#
-# The check above enforces that a document was *touched*. This one enforces that
-# what it says is *true*. Added 2026-09-01 after a claim-by-claim re-read found
-# two foundational documents asserting a shipped version eight weeks out of date,
-# disagreeing with each other about an enum's cases, and citing paths that no
-# longer existed -- all mechanically checkable, none caught.
-#
-# Only runs when a checked document or Swift source is staged, so an unrelated
-# commit does not pay for it.
-#
-# `-f`, not `-x`: git stores the script as 100644 and it is run through python3, so
-# until 2026-09-24 an executable-bit test skipped this gate on every fresh clone.
-# ---------------------------------------------------------------------------
-if [ -f "$REPO_ROOT/scripts/verify_doc_claims.py" ] \
-   && git diff --cached --name-only | grep -qE '\.(md|swift|json)$'; then
-  if ! CLAIM_OUT="$(python3 "$REPO_ROOT/scripts/verify_doc_claims.py" 2>&1)"; then
-    echo "======================================================================"
-    echo "Documentation claims no longer match source."
-    echo "$CLAIM_OUT"
-    echo "======================================================================"
-    exit 1
   fi
 fi
 

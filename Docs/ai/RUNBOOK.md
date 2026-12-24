@@ -1,6 +1,6 @@
 # Runbook
 
-**Read this file by section, never whole** (about 75 KB): `grep -n '^## ' Docs/ai/RUNBOOK.md` lists
+**Read this file by section, never whole** (it is large): `grep -n '^## ' Docs/ai/RUNBOOK.md` lists
 the sections; read the one your task needs. Build and test are `## Build` and `## Test`.
 
 Every command below is labelled. **Verified** means it was run in this repository and its output
@@ -43,7 +43,8 @@ what `build_simulator_smoke.sh` calls; plain invocation reports and exits 1 if d
    A clone with no network cannot resolve. This file previously said the opposite.
    `[evidence_level: code_verified, confidence: exact, evidence_source: OpenIntelligence/swift-transformers/Package.swift, Package.resolved]`
 4. **Fastlane needs Ruby.** `Gemfile` and `Gemfile.lock` are tracked; `bundle install` if you are
-   doing release work. Credentials come from `.env.appstore`, which is not in the repository.
+   doing release work. Credentials come from the three `APP_STORE_CONNECT_` variables in the App Store Connect
+   credentials section, not from `.env.appstore`, which no lane reads (corrected 2026-12-24).
 
 ## Route the task
 
@@ -88,9 +89,10 @@ To drive it headlessly from the built product, *unverified*, after a smoke build
 xcrun simctl install booted .simulator-smoke.nosync/DerivedData/Build/Products/Debug-iphonesimulator/OpenIntelligence.app
 ```
 
-Foundation Models needs a real device with Apple Intelligence, so on-device generation and Private
-Cloud Compute routing cannot be exercised in the simulator at all. Anything claiming to verify
-routing behavior from a simulator run is wrong.
+The app switches Apple's model off in the Simulator, so the app as built writes no answers there.
+`scripts/sim_model_copy.py` makes a copy that does, on the iOS 27 Simulator (corrected 2026-12-24: this said
+on-device generation could not run there at all). Private Cloud Compute still needs a device, so anything claiming to
+verify that routing from a simulator run is wrong.
 
 ## Reading the route from Console.app
 
@@ -136,14 +138,26 @@ closes when a TestFlight build shows the pair under that predicate.*
 Measured 2026-09-20: this Mac has 18 GB. A cold full `xcodebuild test` ran two `swift-frontend`
 processes to 15.5 GB and 15.4 GB, macOS killed 340 and then 888 processes, and the machine rebooted
 with nobody present. Incremental builds reusing `/private/tmp/oi-build` peak near 2 GB per compiler
-and are safe. Run any long build with a guard beside it:
+and are safe. Run any long build with a guard beside it, which ends that build and nothing else (until 2026-12-24 it
+ended every `xcodebuild` and compiler on the Mac, another session's included):
 
 ```bash
-( while sleep 5; do pgrep -x xcodebuild >/dev/null || break
-    free=$(memory_pressure | awk -F': ' '/free percentage/{gsub("%","",$2); print $2+0}')
-    [ -n "$free" ] && [ "$free" -lt 15 ] && { pkill -x xcodebuild; pkill -f swift-frontend; break; }
-  done ) &
+~/.agents/bin/buildlock --name "guarded build" -- bash -c '
+  kt() { for c in $(pgrep -P "$1"); do kt "$c"; done; kill "$1" 2>/dev/null; }
+  xcodebuild "$@" & B=$!
+  ( while kill -0 "$B" 2>/dev/null; do sleep 5
+      free=$(memory_pressure | awk "/free percentage/ {print \$NF + 0}")
+      [ -n "$free" ] && [ "$free" -lt 15 ] && { kt "$B"; break; }
+    done ) &
+  wait "$B"
+' guarded <arguments>
 ```
+
+The guard starts inside the lock, with the build. The memory it reads is the whole Mac's, so a guard started outside
+would end a build still waiting in line for memory another session's build is using. `guarded` is only the script's name.
+
+`kt` ends the children first, because the compilers run under Xcode's build service and outlive an `xcodebuild` that is
+killed alone.
 
 The simulators on this Mac are deleted between sessions (2026-09-28, 10-02, 10-07, 10-10 and again
 before 10-12), so do not trust an id written here, the old `25E29FA1-6A22-4A86-AE9F-A6F48411E6D0`
@@ -179,7 +193,7 @@ Scheme `OpenIntelligence`, test target `OpenIntelligenceTests`, Xcode 27 at
 > `[evidence_level: measured, confidence: exact, evidence_source: full Ld command line before the fix; green suite after it, Xcode 27.0, iOS 27 simulator]`
 
 ```bash
-xcodebuild test -scheme OpenIntelligence -destination "platform=iOS Simulator,id=<UDID>" -derivedDataPath /private/tmp/oi-build
+xcodebuild test -scheme OpenIntelligence -destination "platform=iOS Simulator,id=<UDID>" -derivedDataPath /private/tmp/oi-build -test-timeouts-enabled YES
 ```
 
 *Recorded.* Two things are required and neither is the default:
@@ -200,7 +214,7 @@ xcodebuild test -scheme OpenIntelligence -destination "platform=iOS Simulator,id
 Single suites:
 
 ```bash
-xcodebuild test -scheme OpenIntelligence -only-testing:OpenIntelligenceTests/HybridSearchServiceTests -derivedDataPath /private/tmp/oi-build -destination "platform=iOS Simulator,id=<UDID>"
+xcodebuild test -scheme OpenIntelligence -only-testing:OpenIntelligenceTests/HybridSearchServiceTests -derivedDataPath /private/tmp/oi-build -destination "platform=iOS Simulator,id=<UDID>" -test-timeouts-enabled YES
 ```
 
 **Unit tests on the Mac: single library-free classes only (2026-11-03).** The test target builds for macOS only
@@ -221,8 +235,9 @@ failures across two launches, none of which can be read as the code's fault in t
 storage at a temporary folder, run on the Mac only classes that touch no library (the speech tests passed that way,
 2 tests, 1 skipped for Speech Recognition permission). *Recorded.* `[evidence_level: measured, confidence: high]`
 
-**The smoke build on this Mac (2026-10-14).** `scripts/build_simulator_smoke.sh` defaults to a simulator named
-"iPhone 17 Pro", which no longer exists here, and to DerivedData inside the repository. Run it from the tested copy
+**The smoke build on this Mac (2026-10-14; since 2026-12-02 the script's default is `generic/platform=iOS Simulator`,
+so it needs no named simulator).** `scripts/build_simulator_smoke.sh` defaulted to a simulator named
+"iPhone 17 Pro", which no longer exists here, and still defaults to DerivedData inside the repository. Run it from the tested copy
 in `/private/tmp/oi-src`, with the test simulator and the shared DerivedData, so it builds incrementally:
 `cd /private/tmp/oi-src && OPENINTELLIGENCE_SIMULATOR_DESTINATION="platform=iOS Simulator,id=<UDID>"
 OPENINTELLIGENCE_SIMULATOR_DERIVED_DATA=/private/tmp/oi-build OPENINTELLIGENCE_SIMULATOR_ARTIFACT_DIR=/private/tmp/oi-smoke
@@ -770,7 +785,10 @@ three releases.
 python3 scripts/secret_scan.py
 ```
 
-*Verified 2026-08-07: passes.* Prints `secret_scan: no sensitive tokens discovered`.
+*Verified 2026-08-07: passes.* Prints `secret_scan: no sensitive tokens discovered`. Until 2026-12-24 it knew
+five kinds of key (not GitHub's, App Store Connect's or Google's sign-in secrets), printed the start of what it found, and
+ran only by hand. It now knows nine, reads every file git tracks or would add, prints the file, line and kind but never the
+key, and the pre-commit hook runs it on what is staged. Its test: `python3 scripts/test_secret_scan.py`.
 
 ```bash
 python3 scripts/verify_doc_claims.py
@@ -962,9 +980,18 @@ Fastlane lanes in `fastlane/Fastfile`, all *recorded*, none run from here:
 | `submit_latest` | Push metadata and submit using the newest build ASC has already processed. Xcode Cloud is the builder. |
 | `release_to_review` | Metadata, upload, and submit. `release` is an alias. |
 
-Each takes `platform: ios` (default) or `osx`.
+**Do not submit with these lanes** (noted 2026-12-24). Every one that sends text sends `fastlane/metadata/`, the Mac's
+notes, to whichever platform it runs for; `upload_release_build` gives them to TestFlight too; and `submit_latest`,
+`submit_release` and `release_to_review` turn automatic release off, against the owner's word of 2026-10-22. Only
+`push_metadata` and `submit_latest` take `platform: ios` (default) or `osx`. Releases since 5.5 went through the API:
+`scripts/asc_push_copy.rb` sends each platform its own notes, and "Submitting for review through the API" below has the
+rest.
 
 ### Do not build a release on this Mac. It cannot be submitted.
+
+> **Corrected 2026-12-24:** this was true on 2026-08-25. This Mac now runs a release macOS (27.2.1, `26B131`, no
+> trailing lowercase letter), so its stamp is no longer what stops a local archive. Read the stamp with the command
+> below instead of assuming either way. Xcode Cloud stays the route for releases.
 
 **This machine runs a beta macOS, and that alone makes every archive it produces
 unsubmittable.** Xcode stamps `BuildMachineOSBuild` into `Info.plist` from the host OS, and App
@@ -1009,6 +1036,9 @@ That is not the workflow's `autoCancel`, because #385 had no successor push to c
 run to produce a build was #375.
 `[evidence_level: measured, confidence: exact, evidence_source: GET /v1/ciProducts/c6efe188/buildRuns?sort=-number]`
 
+**History, through 5.1 (noted 2026-12-24):** from 5.2 every release is built with Xcode 27 and contains Private Cloud
+Compute, so the next paragraph is a record of August and not a rule.
+
 **The toolchain is not optional, and the wrong one ships PCC.** The `Default` workflow builds with
 Xcode Version "Latest Release" = **Xcode 26.6 (17F113)** on macOS 26.6 (25G83). Every PCC path sits
 behind `#if compiler(>=6.4)` at **12 sites**. Xcode 26.6 ships Swift 6.3 and compiles them out;
@@ -1039,12 +1069,12 @@ push whose last commit lacks it builds even if an earlier one has it. Use it for
 head commit has no GitHub check.
 `[evidence_level: documented, confidence: exact, evidence_source: developer.apple.com/documentation/xcode/configuring-start-conditions, section "Skip a build", read 2026-09-29]`
 
-**Xcode 27 cannot be submitted regardless.** As of 2026-08-25 Xcode 27 is at beta 6 (27A5252f) with
-no Release Candidate. Beta Xcode and beta SDKs are accepted for **TestFlight only**; App Store
+**Xcode 27 cannot be submitted regardless** (history, through 5.1; noted 2026-12-24: 5.2 to 5.9 were submitted and
+released with the release Xcode 27). As of 2026-08-25 Xcode 27 is at beta 6 (27A5252f) with no Release Candidate. Beta Xcode and beta SDKs are accepted for **TestFlight only**; App Store
 submission requires a release or RC toolchain and otherwise fails `ITMS-90111`.
 
-**Build number.** As of 2026-08-26 both platforms are at build **387**, so the next must be **388
-or higher**. `CURRENT_PROJECT_VERSION` in `project.pbxproj` reads 150 and is vestigial, because CI
+**Build number.** The next build must be higher than the live one: read that from App Store Connect or
+`python3 scripts/release_status.py` (it was 387 on 2026-08-26 and 519 on 2026-12-17). `CURRENT_PROJECT_VERSION` in `project.pbxproj` reads 150 and is vestigial, because CI
 stamps its own. Override it on the command line; do not edit that file, which is hard-boundary.
 
 **A shipped version closes its train on that platform, and nothing local warns you.** macOS 5.0 went
@@ -1129,7 +1159,8 @@ xcodebuild -exportArchive -archivePath /private/tmp/oi-rel/OpenIntelligence.xcar
 
 Upload through the existing lane rather than `altool`, by placing the `.ipa` where the lane expects
 it. The lane defaults to **version 4.5 and build 150** and will do the wrong thing silently if the
-arguments are omitted:
+arguments are omitted. It also gives TestFlight the Mac's notes for this iPhone build (noted 2026-12-24; see "Do not
+submit with these lanes" under the lanes table), so correct the build's test notes in App Store Connect afterwards:
 
 ```bash
 mkdir -p build && cp /private/tmp/oi-rel-export/OpenIntelligence.ipa build/OpenIntelligence-5.0-376.ipa && LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 fastlane upload_release_build version:5.0 build:376 skip_build:true
@@ -1655,9 +1686,8 @@ Find the build ids with `GET /v1/builds?filter[app]=6756559175&filter[version]=<
 the included `preReleaseVersion.attributes.platform` is the only field that says which of the two
 same-numbered builds is iOS and which is macOS. Both must be `processingState: VALID`.
 
-`submit_latest` picks the newest processed build for the version on its own, so a staged build
-needs no extra argument at submission time; the attach step exists so that the App Store Connect UI
-shows the release complete while it waits.
+The attach step also lets the App Store Connect UI show the release complete while it waits. (This paragraph used to
+offer the `submit_latest` lane for the submission itself. Do not use it: see the note under the lanes table.)
 
 The two scripts that do this now, on both platforms, and never submit anything:
 `zsh -ic 'ruby scripts/asc_prepare_release.rb <X.Y> <build>'` attaches the build and writes What's New,
@@ -1696,11 +1726,12 @@ link), about 15 hours after submission; `scripts/asc_prepare_release.rb` checks 
 
 It warns, without blocking, on the owner's copy rules (an em dash; a What's New line that gives "N of M" with no
 percentage), on copy in App Store Connect that differs from `fastlane/metadata/en-US/`, on review notes that do not
-hold `fastlane/review_notes/<X.Y>.txt`, and when the tag does not exist yet. It
+hold `fastlane/review_notes/<X.Y>.txt`, on a version set to be released by hand, and when the tag does not exist yet.
+A version with no `fastlane/review_notes/<X.Y>.txt` gets an INFO line, since that file is optional (2026-12-24). It
 ends with what the API cannot show (the App Privacy answers, the text of a rejection).
 
 `--save FILE` writes what it read (no contact details or notes, only lengths and yes or no), and `--snapshot FILE`
-checks such a file with no network. Tests: `python3 scripts/test_asc_submit_gate.py` (15, no network).
+checks such a file with no network. Tests: `python3 scripts/test_asc_submit_gate.py` (no network).
 
 Two facts about the API it relies on, both measured 2026-11-20: `GET /v1/ciBuildRuns` as a collection answers 403
 ("does not allow GET_COLLECTION"), and `filter[builds]` on `/v1/ciProducts/{id}/buildRuns` is ignored, so the build's
@@ -2021,7 +2052,9 @@ it. 5.2 is the first build on Xcode 27 / Swift 6.4, and its only job is to turn 
    agent shell's default US-ASCII locale, `deliver` dies on the bullet characters in the notes with
    `invalid byte sequence in US-ASCII` before contacting Apple.
 
-5. **Submit**, from the owner's terminal, the same two commands as 5.1:
+5. **Submit.** Follow "Submitting for review through the API" above, only at the owner's word. Do not run
+   `submit_latest` (noted 2026-12-24): it sends the Mac's notes to whichever platform it runs for and turns automatic
+   release off. The two commands below were the plan written for 5.2, kept as the record:
 
    ```bash
    fastlane submit_latest version:5.2 platform:osx
@@ -2181,12 +2214,14 @@ X-Ray's window, which is not established]`
 .claude/hooks/session-start.sh < /dev/null
 ```
 
-*Verified 2026-08-07.* Prints the startup brief. All three hooks read a JSON object on stdin and
+*Verified 2026-08-07.* Prints the startup brief. The hooks read a JSON object on stdin and
 exit 0 on every failure path, so an empty stdin is a safe smoke test. Runtime state lives in
 `.claude/.state/`, which is gitignored and safe to delete.
 
-Registered in `.claude/settings.json`: `session-start.sh` on SessionStart
-(`startup|resume|clear|compact|fork`), `pre-compact.sh` on PreCompact, `stop-handoff.sh` on Stop.
+Registered in `.claude/settings.json`, which is the current list of events: `session-start.sh` on SessionStart
+(`startup|resume|clear|compact|fork`), `pre-compact.sh` on PreCompact, `stop-handoff.sh` on Stop, and since August also
+`notion-receipt.sh` on PostToolUse, `instructions-loaded.sh` on InstructionsLoaded and the codemap hook on
+UserPromptSubmit (added here 2026-12-24).
 `.claude/settings.local.json` holds the machine-local permission allowlist and is separate.
 
 ### What this system uses, and what it deliberately does not
@@ -2199,8 +2234,8 @@ oversight; a future session should read this before "adding the missing piece".
 | Project `CLAUDE.md` | Used. Root, always loaded. |
 | `.claude/rules/` with `paths` frontmatter | Used, six rules, all scoped so none costs startup context. |
 | `CLAUDE.local.md` | Available, gitignored, not created. Yours to add. |
-| Skills | Used, five including the pre-existing `oi-claim-audit`: `project-orient`, `project-handoff`, `project-context-audit`, `notion-roadmap`, `oi-claim-audit`. |
-| Hooks: SessionStart, PreCompact, Stop | Used. |
+| Skills | Used. The current list is the folders in `.claude/skills/`; there were five on 2026-08-07. |
+| Hooks | Used. The current list is in `.claude/settings.json`; there were three on 2026-08-07. |
 | Hook: PostCompact | Unused. SessionStart fires with `source: compact` and replays the checkpoint, so a second event adds nothing. |
 | Hook: PreToolUse | Unused deliberately, see `DECISIONS.md`. |
 | Auto memory | On by default, in use, machine-local at `~/.claude/projects/<project>/memory/`. |
@@ -2208,7 +2243,7 @@ oversight; a future session should read this before "adding the missing piece".
 | Agent Teams | Not used, see `DECISIONS.md`. |
 | `claude --worktree` / `-w` / `--tmux` | Available. See Parallel work above. |
 | `/init`, `/import` | Available, not used. `/init` is interactive and `/import` would have bulk-appended the whole of `AGENTS.md`, which is the thing `DECISIONS.md` records declining. |
-| MCP servers | Notion is in use, through the `notion-roadmap` skill. Supabase and Docusign are denied for this repository in `.claude/settings.json` (see below). `MCP_DOCKER` is configured in `~/.claude.json` and was failing `-32000: Connection closed` on 2026-08-07; unused here either way. |
+| MCP servers | Notion is in use, through the `notion-roadmap` skill. Supabase and Docusign are denied in `.claude/settings.local.json`, so only on this Mac (see below); a fresh clone does not deny them. `MCP_DOCKER` is configured in `~/.claude.json` and was failing `-32000: Connection closed` on 2026-08-07; unused here either way. |
 
 **Denied connectors.** `.claude/settings.local.json`, which is machine-local and gitignored, denies
 two whole servers by id. Connector tools carry no human-readable server name, so the rules name

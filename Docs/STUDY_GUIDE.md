@@ -28,6 +28,14 @@
 > RAGService+QueryPreparation.swift:787 with ModelConfigurationSheet.swift:35; SourceOnlyAnswerService.swift:364
 > and 432-445 with RAGService+QueryAnswer.swift:373-386]`
 >
+> **Corrected 2026-12-24: the embedder.** Since 5.8 the bundled embedder is IBM's
+> `granite-embedding-small-english-r2`: 384 numbers per passage, through Core ML on every platform, with a
+> byte-level BPE tokenizer, and the sentence vector is the model's own CLS vector, taken inside the model.
+> Where this guide says MiniLM, a Core AI copy, a WordPiece tokenizer or averaging the token vectors without a
+> date, it describes 5.7 and earlier.
+> `[evidence_level: code_verified, confidence: exact, evidence_source: EmbeddingService.swift
+> preferredSentenceProviderId, CoreMLSentenceEmbeddingProvider.swift poolingRecipe and modelRevision]`
+>
 > **Corrected 2026-10-20 against the working tree (`b868fc0` plus the 5.7 work in progress)**, where
 > this guide described the agentic loop, tools, routing, packing or checks differently from the code.
 > Each module says what changed at the line it changed. In short: Deep Think's chain reads windows cut
@@ -541,7 +549,7 @@ Similarity is defined across chunks of any size in the same vector space. Changi
 | Core AI sentence provider | Conditional | An iOS/macOS 27 provider for the same 384-dimensional model through Apple's newer Core AI compilation path when available. It creates a future-facing execution path without changing the vector space or forcing a library rebuild… |
 | Core ML sentence provider | Core | The default provider that loads the bundled embedding model, builds tensors, runs inference, pools token states, and normalizes the result. Core ML provides a supported on-device execution layer and lets Apple schedule work… |
 | Cosine similarity | Core | The normalized dot product measuring the angle between query and passage vectors, conventionally in the range minus one to one. It compares semantic direction without allowing vector magnitude to dominate. |
-| Default MiniLM provider | Core | The shipped 384-dimensional MiniLM-L6-v2 sentence embedder executed through Core ML. It offers a compact, local semantic space with manageable storage and fast exact similarity on Apple hardware. |
+| Default MiniLM provider | Core | Through 5.7, the shipped 384-dimensional MiniLM-L6-v2 sentence embedder executed through Core ML; IBM's Granite embedder, also 384-dimensional, replaced it in 5.8. It offers a compact, local semantic space with manageable storage and fast exact similarity on Apple hardware. |
 | Document-chunk embedding | Core | The vector generated from a chunk's contextualized text during ingestion. It is the reusable semantic representation searched by every later question. |
 | Dot product | Core | The sum of coordinate-wise products between two vectors. With normalized embeddings it is the computational core of cosine similarity and maps efficiently to Accelerate, BNNS, and Metal. |
 | Embedding | Core | A fixed-length numeric representation of a passage or question whose geometry approximates semantic similarity. It lets the engine retrieve conceptually related text even when the user and document use different words. |
@@ -1633,7 +1641,7 @@ A synthetic fixture tests the pipeline the way it was configured in the harness;
 | Sync merge plan | Conditional | The deterministic mapping of source libraries/documents to canonical identities across local and shared roots. Merging must preserve identity, deletion, and source-container relations rather than concatenate files. |
 | Sync write-in-progress guard | Core | The process-wide flag preventing local change notifications from recursively starting another sync while a sync write is active. Sync writes themselves create filesystem changes that could otherwise trigger loops. |
 | Thermal state | Core | The ProcessInfo classification nominal, fair, serious, or critical. Sustained OCR, embedding, and model work can heat mobile devices and trigger throttling or termination. |
-| TOPS lookup | Support | Apple's published trillion-operations-per-second figure for a chip, shown only for the ten chips Apple states one for (M1, M1 Ultra, M2, M2 Pro, M2 Max, M2 Ultra, M4; `AppleDeviceCatalog`, 5.8); until 5.8 a table of estimates covered every chip. Apple exposes no public live Neural Engine occupancy or throughput measurement API. |
+| TOPS lookup | Support | Apple's published trillion-operations-per-second figure for a chip, shown only for the twelve chips Apple states one for (A12, A12X, A14, A15, A16, M1, M1 Ultra, M2, M2 Pro, M2 Max, M2 Ultra, M4; `AppleDeviceCatalog`, 5.8); until 5.8 a table of estimates covered every chip. Apple exposes no public live Neural Engine occupancy or throughput measurement API. |
 | Unified memory | Core | Apple's memory architecture in which CPU and GPU can access the same physical memory pool. It enables near-zero-copy vector and image paths but also means every subsystem competes within one process memory budget. |
 | vDSP | Core | Accelerate's vectorized digital signal processing primitives used for dot products, sums, division, clipping, and matrix multiplication. It provides highly optimized SIMD arithmetic without handwritten CPU loops. |
 | Vector sync signature cache | Support | A conservative signature of file attributes and document/source sets recorded after a sync proves local and shared vector stores already match. It avoids repeatedly deserializing every vector record merely to decide that no write… |

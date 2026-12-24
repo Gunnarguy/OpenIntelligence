@@ -53,12 +53,12 @@ Mac:
 
 1. He opens the app from Applications and reads 8,192 on the Context Window card. The agent installs it first, without
    asking: quit the running app (`osascript -e 'tell application id "Gunndamental.OpenIntelligence" to quit'`), then
-   `ditto /private/tmp/oi58-mac-dd/Build/Products/Debug/OpenIntelligence.app /Applications/OpenIntelligence.app`
+   `ditto <the current Mac build's DerivedData>/Build/Products/Debug/OpenIntelligence.app /Applications/OpenIntelligence.app`
    (owner, 2026-11-13: "you are absolutely allowed to copy it to applications"; he runs with bypass permissions, and
    installing a build is part of the automation, not a step for him).
 2. File > New Window, both kept open. Rebuild a small library in one; while it runs, drag a folder with a subfolder
    onto that library. Then make a library "Test", delete it, quit, reopen.
-3. Make that folder the library's watched folder; add one file to it and edit another. With the HUD on, drag a PDF
+3. Make that folder the library's watched folder; add one file to it and edit another. Drag a PDF
    holding a scanned table onto the Dock icon, Add to Library.
 4. Ask a Deep Think question; Copy, paste in TextEdit; tap a PDF citation; Export Conversation as PDF; paste a link
    and a paragraph with the library's Paste chip; open the Atlas and turn it to three or four angles.

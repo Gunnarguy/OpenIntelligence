@@ -33,7 +33,9 @@
 set -euo pipefail
 
 BUNDLE_ID="Gunndamental.OpenIntelligence"
-DEVELOPER_DIR_DEFAULT="/Applications/Xcode-beta.app/Contents/Developer"
+# The selected Xcode, as in run_device_tests.sh. Until 2026-12-24 this named Xcode-beta.app, which is gone, and the
+# lookups below hide the error, so the script said no device was connected.
+DEVELOPER_DIR_DEFAULT="$(xcode-select -p 2>/dev/null || echo /Applications/Xcode.app/Contents/Developer)"
 OUT_DIR="Xrays"
 MODE="auto"
 

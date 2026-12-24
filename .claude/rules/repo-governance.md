@@ -70,12 +70,12 @@ Seven pieces, each of which is load-bearing:
 | Piece | Fires | Does |
 |---|---|---|
 | `scripts/required_docs.sh` | called by the other two | resolves changed paths to the docs they require |
-| `scripts/enforce_docs_hook.sh` | git pre-commit | fails a commit whose staged source lacks those docs |
+| `scripts/enforce_docs_hook.sh` | git pre-commit | fails a commit whose staged source lacks those docs, or that stages a key (`scripts/secret_scan.py --staged`, 2026-12-24) |
 | `.claude/hooks/notion-receipt.sh` | PostToolUse on Notion write tools | records that a roadmap write actually landed |
 | `.claude/hooks/stop-handoff.sh` | Stop | asks once for handoff, docs, and roadmap obligations left open |
 | `.claude/hooks/instructions-loaded.sh` | InstructionsLoaded | records which instruction file loaded, why (`session_start`, `path_glob_match`, `compact`, ...) and what triggered it |
 | `scripts/instructions_report.sh` | on demand, and from the Stop hook | names any path-scoped rule that governs changed code but never loaded |
-| `scripts/verify_doc_claims.py` | git pre-commit, when a `.md`, `.swift` or `.json` file is staged | fails when a core doc's version, enum, path, anchor or `Type.member` claim, or a route-table path, no longer matches the repository |
+| `scripts/verify_doc_claims.py` | git pre-commit, when a `.md`, `.swift` or `.json` file is staged (until 2026-12-24, only if Swift or store copy was staged too) | fails when a core doc's version, enum, path, anchor or `Type.member` claim, or a route-table path, no longer matches the repository |
 
 `required_docs.sh` is the executable copy of the table in
 `.agents/rules/01-docs-and-notion-sync.md`. Editing one without the other is how the two enforcement
@@ -85,6 +85,7 @@ Both hooks have tests that run the real scripts, not a reimplementation of them:
 
 ```bash
 bash scripts/test_enforce_docs_hook.sh
+python3 scripts/test_secret_scan.py
 ```
 
 ```bash

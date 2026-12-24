@@ -2,6 +2,14 @@
 
 Twenty-one concepts. Cutting the document into index cards that fit the embedding model, without slicing a table in half, and without trusting a word count.
 
+> **Corrected 2026-12-24: the embedder.** Since 5.8 the bundled embedder is IBM's
+> `granite-embedding-small-english-r2`: 384 numbers per passage, through Core ML on every platform, with a
+> byte-level BPE tokenizer, and the sentence vector is the model's own CLS vector, taken inside the model.
+> Where this module says MiniLM, a Core AI copy, a WordPiece tokenizer or averaging the token vectors without a
+> date, it describes 5.7 and earlier.
+> `[evidence_level: code_verified, confidence: exact, evidence_source: EmbeddingService.swift
+> preferredSentenceProviderId, CoreMLSentenceEmbeddingProvider.swift poolingRecipe and modelRevision]`
+
 ## The ladder
 
 **Like you're five.** The phone cuts each paper into little cards, about a paragraph each. The cards overlap a tiny bit at the edges so no sentence gets cut in half. Tables are never cut. Then the phone measures each card to make sure it actually fits in the reader's mouth, because the reader just swallows the first bit and spits out the rest without telling anyone.

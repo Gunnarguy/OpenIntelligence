@@ -32,6 +32,11 @@ date, including Deep Think runs made after both fixes in the banner and per-stag
 live in `BenchmarkRuns/LEDGER.md`; the banner's dated note names the runs. Deep Think has been
 benchmarked since; Maximum has no run recorded after 2026-07-30.
 
+**2026-12-24:** Maximum has been measured since that note. On the project's own 20-question set, asked twice on
+5.9's final code in the iOS 27 Simulator, Standard got 20 and 19 right, Deep Think 20 and 20, and Maximum 20 and 18
+(`BenchmarkRuns/LEDGER.md`, "2026-12-01 Ask twice on 5.9's final code"). It is a different and easier set from the
+external questions behind the 44% above, so the two figures don't compare.
+
 ### Where everything lives
 
 | What | Where |
@@ -365,7 +370,8 @@ self-authored fixture flatters the thing it measures.
 - **Deep Think and Maximum.** Both failed on most cases in the 2026-07-30 matrix run; both were
   fixed the same day in `665da0a` and `b271ecf` and device-verified over four iPhone runs. **Neither
   has been benchmark-measured since.** The fix closed the defect, not the question of whether the
-  extra compute buys correctness.
+  extra compute buys correctness. *2026-12-24: both have been measured since; the note under the table at the top
+  has the figures and the run.*
 - **iPhone.** Every benchmark figure is from the macOS build.
 - **Regression over time.** No run is committed, so there is no series to compare against.
 - **Seven pipeline stages** that ship and run, listed `[UNSPECIFIED]` in `Docs/Engineering/RAG_TECHNICAL.md`.
@@ -542,7 +548,7 @@ Alongside the gates, the type reports completion latency by route, PCC→on-devi
 
 ### Scope
 
-Scoring is computable from receipts alone, so identical scoring applies to simulator, physical-device, and TestFlight runs. **This makes device evidence checkable; it does not substitute for it.** Producing receipts that represent real Private Cloud Compute execution still requires a signed device — see the `Validate:` items in the Notion engineering roadmap and `Docs/AUDIT/PCC_DYNAMIC_ROUTING_TEST_MATRIX.csv` (no longer in the repository: `Docs/AUDIT/` is gitignored; its column layout is specified in `Docs/Archive/PCC_Dynamic_Routing_Audit_Spec.md`).
+Scoring is computable from receipts alone, so identical scoring applies to simulator, physical-device, and TestFlight runs. Nothing passes these rules a real run's receipts yet: `RouteEvalMetricsTests` and `PCCQuotaAuthorizationTests` build theirs by hand, so a green suite says the rules score right, not that a run's receipts match where its answers ran (added 2026-12-24). **This makes device evidence checkable; it does not substitute for it.** Producing receipts that represent real Private Cloud Compute execution still requires a signed device — see the `Validate:` items in the Notion engineering roadmap and `Docs/AUDIT/PCC_DYNAMIC_ROUTING_TEST_MATRIX.csv` (no longer in the repository: `Docs/AUDIT/` is gitignored; its column layout is specified in `Docs/Archive/PCC_Dynamic_Routing_Audit_Spec.md`).
 
 ### Novelty counts rephrasing as new information
 

@@ -42,7 +42,7 @@ Platform SDK roots:
 for any Swift API question, and it carries exact availability annotations:
 
 ```bash
-SDK=/Applications/Xcode-beta.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk
+SDK=$(xcrun --sdk iphoneos --show-sdk-path); [ -d "$SDK" ] || echo "SDK missing: stop, nothing below means anything"
 SI="$SDK/System/Library/Frameworks/FoundationModels.framework/Modules/FoundationModels.swiftmodule/arm64e-apple-ios.swiftinterface"
 
 grep -oE "(class|struct|enum|protocol|actor) [A-Za-z_][A-Za-z0-9_]*" "$SI" | sort -u   # every type
@@ -69,7 +69,9 @@ find "$SDK/System/Library/Frameworks" -name "*.swiftinterface" | while read -r f
 done | sort -rn
 ```
 
-Zero hits across every framework is strong evidence something is not public API.
+Zero hits across every framework is strong evidence something is not public API, but only after the same sweep has
+found a symbol you know exists. Run it once with `SystemLanguageModel` first: no hit there means the path is wrong, not
+that the API is missing. (Until 2026-12-24 `SDK` named an Xcode that had been removed, so every sweep came back empty.)
 
 ## Reading Apple's documentation as data
 

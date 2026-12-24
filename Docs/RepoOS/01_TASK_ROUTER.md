@@ -10,8 +10,8 @@ Routes common task types to owning subsystems with read-first docs, edit zones, 
 5. Run the workspace preflight and use its artifact-derived active release for the `CHANGELOG.md` section it names in `documentation_targets.changelog_section`, the matching `Docs/RELEASE_NOTES.md` section, and Notion `Target Release` whenever the routed task is a durable implementation. That section is **not always `[Unreleased]`**: a first numbered heading carrying the `unreleased` marker on its own line is the open section, and entries go under it. Read the preflight's `state` field, not just `version`.
 
 ## Universal verification commands
-- Build: `bash scripts/build_simulator_smoke.sh` (scheme `OpenIntelligence`, default destination `platform=iOS Simulator,name=iPhone 17 Pro`)
-- Full tests: `xcodebuild test -scheme OpenIntelligence -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO`
+- Build: `bash scripts/build_simulator_smoke.sh` (scheme `OpenIntelligence`; the default destination is `generic/platform=iOS Simulator` since 2026-12-02, so no named simulator is needed)
+- Full tests: the command in `Docs/ai/RUNBOOK.md`, "Test". It needs an iOS 27 simulator by id, looked up first, and a `-derivedDataPath` outside `~/Documents`
 - Clean-state check: `git status --porcelain` (must show only intended files)
 - Secret scan (before commit of new files): `python3 scripts/secret_scan.py`
 - Codemap (after a Swift change): `python3 .claude/codemap/codemap.py affected` names the feature slices whose cited code changed; rebuild and restamp them (`AGENTS.md` rule 19)
@@ -23,7 +23,7 @@ Routes common task types to owning subsystems with read-first docs, edit zones, 
 - **Read first:** `Docs/RETRIEVAL_PIPELINE.md`, Atlas §7 flow 4, `Docs/AuditArtifacts/ArchitectureAtlas/component_inventory.csv` rows for retrieval
 - **Allowed:** `OpenIntelligence/Services/RAG/Retrieval/**`, `OpenIntelligence/Services/Query/**`, `OpenIntelligence/Services/RAG/Tuning/**`, matching tests
 - **Forbidden:** `SQLiteFullTextService.swift` schema, `BNNSVectorDatabase.swift`, anything in 03_FORBIDDEN_EDIT_BOUNDARIES
-- **Verify:** `xcodebuild test ... -only-testing:OpenIntelligenceTests/HybridSearchServiceTests -only-testing:OpenIntelligenceTests/ContextPackingServiceTests` + build smoke
+- **Verify:** `HybridSearchServiceTests` and `ContextPackingServiceTests` (the single-suite command in `Docs/ai/RUNBOOK.md`, "Test", with its destination and build folder) + build smoke
 - **Docs to update:** `Docs/RETRIEVAL_PIPELINE.md`, `CHANGELOG.md`
 
 ### 2. Embedding provider change
@@ -68,9 +68,9 @@ Routes common task types to owning subsystems with read-first docs, edit zones, 
 
 ### 7. App Intents / Siri / Shortcuts change
 - **Subsystem:** App Intents (HIGH risk)
-- **Read first:** canonical §10 (9/10 slots used), Atlas §12, `app_intents_touchpoints.csv`
+- **Read first:** canonical §10 (10 of 10 slots used since 5.7), Atlas §12, `app_intents_touchpoints.csv`
 - **Allowed:** intent phrase/copy tweaks with approval
-- **Forbidden:** Adding ≥2 App Shortcuts (silent OS registration failure at 10); wiring intents to PCC-consent paths (deadlock risk R06/R07 in `final_unresolved_risks.csv`)
+- **Forbidden:** Adding any App Shortcut without removing one (all 10 slots are used; an eleventh stops every one registering, with no error); wiring intents to PCC-consent paths (deadlock risk R06/R07 in `final_unresolved_risks.csv`)
 - **Verify:** build smoke; count `AppShortcut` registrations in `RAGAppIntents.swift`
 - **Approval:** ALWAYS
 
@@ -79,7 +79,7 @@ Routes common task types to owning subsystems with read-first docs, edit zones, 
 - **Read first:** `Docs/INGESTION_PIPELINE.md`, Atlas §16 ingestion flow + §18 (streaming)
 - **Allowed:** `OpenIntelligence/Services/Document/**`, matching tests
 - **Forbidden:** checkpoint location (`localCacheDir()/IngestionCheckpoints/` must stay local-only, canonical §6); FTS5 append/streaming contract in `RAGService+Streaming.swift`
-- **Verify:** `-only-testing:OpenIntelligenceTests/.../DocumentProcessorTests -only-testing:.../SemanticChunkerTests`; build smoke
+- **Verify:** `DocumentProcessorTests` and `SemanticChunkerTests` (the single-suite command in `Docs/ai/RUNBOOK.md`, "Test"); build smoke
 - **Docs to update:** `Docs/INGESTION_PIPELINE.md`, `CHANGELOG.md`
 
 ### 9. Chat UI / citations change

@@ -78,6 +78,45 @@ class RepoOSRouterTests(unittest.TestCase):
             ["OpenIntelligence.xcodeproj/project.pbxproj"],
         )
 
+    def test_the_split_files_of_a_boundary_type_are_boundary_files(self) -> None:
+        # The two types split on 2026-11-05 printed no "Hard-boundary paths" line for their + files.
+        storage = "OpenIntelligence/Services/"
+        inside = [
+            storage + "Infrastructure/Storage/WorkspaceSyncService+Merging.swift",
+            storage + "Storage/SQLiteFullTextService+Search.swift",
+        ]
+        self.assertEqual(router.hard_boundaries(inside), sorted(inside))
+        self.assertEqual(
+            router.hard_boundaries([storage + "RAG/Orchestration/RAGService+Import.swift"]), []
+        )
+
+    def test_a_dot_folder_path_matches_its_route_without_help_from_the_task_words(self) -> None:
+        for path in (
+            ".agents/rules/00-repoos-routing.md",
+            ".claude/rules/retrieval.md",
+            "./.codex/skills/route-openintelligence-work/SKILL.md",
+        ):
+            route = self.route("shorten this file", [path])
+            self.assertEqual(route["task_type"], "repoos_workspace_automation", path)
+
+    def test_an_edit_to_app_source_is_gated_however_it_is_worded(self) -> None:
+        path = "OpenIntelligence/Features/Settings/SettingsView.swift"
+        for task in ("correct the settings text", "speed up the settings screen"):
+            report = router.build_report(self.repo, task, [path], preflight=False)
+            self.assertTrue(report["implementation_gate"], task)
+        report = router.build_report(self.repo, "explain the settings text", [path], preflight=False)
+        self.assertFalse(report["implementation_gate"])
+
+    def test_correct_and_move_are_edits_only_when_they_open_the_task(self) -> None:
+        for task in ("correct the retrieval doc", "Move the retrieval notes to the Atlas"):
+            self.assertEqual(router.classify_intent(task), "implementation", task)
+        for task in ("check whether the retrieval doc is correct", "explain how files move at import"):
+            self.assertEqual(router.classify_intent(task), "read_only", task)
+
+    def test_a_shipped_version_is_never_the_target_of_new_work(self) -> None:
+        shipped = {"version": "v4.9", "last_shipped": "v4.9", "state": "shipped", "open_section": "no"}
+        self.assertIn("do not create", router.release_notes_section(self.repo, shipped))
+
     def test_feature_implementation_requires_notion(self) -> None:
         self.assertEqual(
             router.notion_relevance(
@@ -319,9 +358,12 @@ class RepoOSRouterTests(unittest.TestCase):
             if report["active_release"]["open_section"] == "yes"
             else "[Unreleased]",
         )
-        self.assertEqual(
-            targets["notion_target_release"], report["active_release"]["version"]
-        )
+        if report["active_release"]["state"] == "shipped":
+            self.assertIn("unassigned", targets["notion_target_release"])
+        else:
+            self.assertEqual(
+                targets["notion_target_release"], report["active_release"]["version"]
+            )
         self.assertIn("CHANGELOG.md", targets["effective_required_docs"])
         self.assertIn("Docs/RELEASE_NOTES.md", targets["effective_required_docs"])
 

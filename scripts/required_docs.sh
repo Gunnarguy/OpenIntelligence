@@ -41,11 +41,11 @@ emit_advisory() { printf 'advisory\t%s\t%s\n' "$1" "$2"; }
 paths="$(cat)"
 [ -n "$paths" ] || exit 0
 
-# Two kinds of path carry requirements: Swift source, and the App Store copy under fastlane/metadata*,
-# which is the one non-Swift path whose history is otherwise lost the moment it changes. Anything
-# else exits here with nothing to say.
+# Two kinds of path carry requirements: Swift source, and the App Store copy under fastlane/metadata*
+# (the translations in metadata-locales-draft/ included, since they are pushed from there), which is the one
+# non-Swift path whose history is otherwise lost the moment it changes. Anything else exits here with nothing to say.
 swift_paths="$(printf '%s\n' "$paths" | grep -E '\.swift$' || true)"
-metadata_paths="$(printf '%s\n' "$paths" | grep -E '^fastlane/metadata(-ios)?/' || true)"
+metadata_paths="$(printf '%s\n' "$paths" | grep -E '^fastlane/(metadata(-ios)?/|metadata-locales-draft/.*\.txt$)' || true)"
 [ -n "$swift_paths$metadata_paths" ] || exit 0
 
 # ---------------------------------------------------------------------------
@@ -72,7 +72,7 @@ while IFS= read -r f; do
       emit_advisory "WHATS_NEW.md" "$f"
       emit_advisory "Docs/USER_CHANGELOG.md" "$f" ;;
     OpenIntelligenceTests/*) : ;;
-    fastlane/metadata/* | fastlane/metadata-ios/*)
+    fastlane/metadata/* | fastlane/metadata-ios/* | fastlane/metadata-locales-draft/*.txt)
       # The store copy is overwritten in place every release. Its history lives in one file, and a
       # push that does not append to it is a push nobody can look up later (added 2026-09-14).
       emit "Docs/Release/APP_STORE_METADATA_HISTORY.md" "$f" ;;

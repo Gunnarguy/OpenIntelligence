@@ -35,7 +35,7 @@ MAN="${MAN:-Benchmarks/ResearchFixtures/qasper_external_v1/manifest.json}"
 if [ ! -d "$APP" ]; then
   echo "error: no app at $APP" >&2
   echo "build it with:" >&2
-  echo "  cd /private/tmp/oi-src && DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \\" >&2
+  echo "  cd /private/tmp/oi-src && \\" >&2
   echo "    xcodebuild -scheme OpenIntelligence -destination 'platform=macOS' -configuration Debug \\" >&2
   echo "    -derivedDataPath /private/tmp/oi-mac-pilot -skipPackagePluginValidation \\" >&2
   echo "    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build" >&2

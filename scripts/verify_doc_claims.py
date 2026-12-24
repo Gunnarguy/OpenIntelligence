@@ -77,6 +77,10 @@ DOCS = [
     "Docs/CANONICAL_OPENINTELLIGENCE_SOURCE_OF_TRUTH.md",
     "HANDOFF.md",
     "README.md",
+    # The two public explainers README sends people to, added 2026-12-24: six of HOW_IT_WORKS's line references
+    # already pointed past the end of their files.
+    "Docs/HOW_IT_WORKS.md",
+    "Docs/LIMITATIONS.md",
     # The instruction layer, added 2026-09-24. These are what an agent reads before
     # anything else, so a dead path or a renamed symbol here misdirects every task.
     "CLAUDE.md",
@@ -263,6 +267,9 @@ def swift_sources() -> dict[str, str]:
 # every source file for every type a document names, which took over 100 s of CPU on each commit.
 PRIMARY_NAME = re.compile(r"\b(?:class|struct|enum|protocol|actor)(?=\s+(\w+))")
 EXTENSION_NAME = re.compile(r"\bextension(?=\s+(\w+))")
+# A type declared inside a test's own function is not the type a document names: a stand-in `class Task {}` there made
+# every mention of Swift's Task fail (2026-12-24).
+LOCAL_TEST_TYPE = re.compile(r"^ {8,}(?:[\w@]+ )*(?:class|struct|enum|protocol|actor)\s+\w+", re.MULTILINE)
 _primary_index: dict[str, list[str]] | None = None
 _extension_index: dict[str, list[str]] = {}
 
@@ -273,6 +280,8 @@ def declaring_files(type_name: str) -> list[str]:
     if _primary_index is None:
         _primary_index = {}
         for path, text in swift_sources().items():
+            if path.startswith("OpenIntelligenceTests/"):
+                text = LOCAL_TEST_TYPE.sub("", text)
             for name in set(PRIMARY_NAME.findall(text)):
                 _primary_index.setdefault(name, []).append(path)
             for name in set(EXTENSION_NAME.findall(text)):

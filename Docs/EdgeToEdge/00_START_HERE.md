@@ -16,6 +16,14 @@
 > changed, with its code lines, in a dated evidence tag.
 > `[evidence_level: code_verified, confidence: exact, evidence_source: RAGStructuredResponse.swift:28-29, 49-50; StructuredAnswer.swift:65-117, 439-446, 847; CloudConsentPromptView.swift:57-59, 172-196, 206-213, 260-264; RAGService+Consent.swift:173-175, RAGService+StandardRetrieval.swift:1026-1030]`
 >
+> **Corrected 2026-12-24: the embedder.** Since 5.8 the bundled embedder is IBM's
+> `granite-embedding-small-english-r2`: 384 numbers per passage, through Core ML on every platform, with a
+> byte-level BPE tokenizer, and the sentence vector is the model's own CLS vector, taken inside the model.
+> Where a module says MiniLM, a Core AI copy, a WordPiece tokenizer or averaging the token vectors without a
+> date, it describes 5.7 and earlier.
+> `[evidence_level: code_verified, confidence: exact, evidence_source: EmbeddingService.swift
+> preferredSentenceProviderId, CoreMLSentenceEmbeddingProvider.swift poolingRecipe and modelRevision]`
+>
 > **Corrected 2026-10-20 against the working tree (`b868fc0` plus the 5.7 work in progress)**, where the
 > modules described the agentic loop, tools, routing, packing or checks differently from the code.
 > Sentences 9 and 11 below and the corrections table are corrected in place, and modules 00, 03, 06, 07,

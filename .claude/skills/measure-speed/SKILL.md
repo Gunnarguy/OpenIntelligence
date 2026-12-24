@@ -53,7 +53,8 @@ foreground. The full budget, its sources and the research behind this skill are 
    rounds of the same build before comparing builds; the Simulator runs Core ML on the CPU, so use it
    for before-and-after, never for absolute figures.
 
-Run experiments on the build copy (`/private/tmp/oi58-src`), not the repository, when the code is
+Run experiments on a build copy, not the repository (make one with the `rsync`
+command in `Docs/ai/RUNBOOK.md`; it goes to `/private/tmp/oi-src`), when the code is
 out of bounds (`.claude/rules/ingestion-and-indexing.md` puts provider internals there): patch the
 copy, measure, save the diff, and hand him the patch with its numbers.
 

@@ -102,6 +102,12 @@ RN_DASHES="This release is about one thing.
 A SECTION
 
 - A dash bullet, which is the old shape."
+RN_JA="9.9は小さめのアップデートです。
+
+
+【要点】
+
+• 正しい回答が増えました。"
 RN_NO_INTRO="A SECTION FIRST
 
 • A bullet with no intro above it."
@@ -153,6 +159,18 @@ new_index
 stage "Docs/ai/STATE.md" "docs only, no source"
 check pass "docs-only commit is not blocked"
 
+# The claims check reads the files on disk, not the staged blobs, so this case gives the hook a folder of its own to
+# stand in, holding the real checker and a How It Works page with one dead reference (2026-12-24).
+new_index
+stage "Docs/HOW_IT_WORKS.md" "See \`Docs/A_PAGE_THAT_IS_GONE.md\`."
+CLAIMS_ROOT="$SCRATCH/claims"
+mkdir -p "$CLAIMS_ROOT/scripts" "$CLAIMS_ROOT/Docs"
+cp scripts/verify_doc_claims.py "$CLAIMS_ROOT/scripts/"
+printf 'See `Docs/A_PAGE_THAT_IS_GONE.md`.\n' > "$CLAIMS_ROOT/Docs/HOW_IT_WORKS.md"
+GIT_DIR="$(git rev-parse --absolute-git-dir)" GIT_WORK_TREE="$CLAIMS_ROOT" \
+  check fail "a dead reference in How It Works is refused in a docs-only commit" \
+  'Docs/HOW_IT_WORKS.md:1: references missing path `Docs/A_PAGE_THAT_IS_GONE.md`'
+
 new_index
 stage "OpenIntelligence/Services/RAG/Retrieval/Synthetic.swift" "// changed"
 check fail "retrieval source alone is blocked" "Docs/RETRIEVAL_PIPELINE.md"
@@ -177,6 +195,34 @@ stage "Docs/SHIPPED_VERSION.json" '{"app_store":"9.8","preparing":"9.9"}'
 stage "fastlane/metadata-ios/en-US/release_notes.txt" "$RN_GOOD"
 stage "Docs/Release/APP_STORE_METADATA_HISTORY.md" "### 9.9 appended"
 check pass "App Store copy with its history entry passes, no Swift staged"
+
+# The translations are pushed from metadata-locales-draft/, and until 2026-12-24 nothing here looked at them.
+new_index
+stage "fastlane/metadata-locales-draft/mac/de-DE/release_notes.txt" "$RN_GOOD"
+check fail "a translated listing alone is blocked, and names the history file" "Docs/Release/APP_STORE_METADATA_HISTORY.md"
+
+new_index
+stage "Docs/SHIPPED_VERSION.json" '{"app_store":"9.8","preparing":"9.9"}'
+stage "fastlane/metadata-locales-draft/ios/ja/release_notes.txt" "$RN_JA"
+stage "Docs/Release/APP_STORE_METADATA_HISTORY.md" "### 9.9"
+check pass "Japanese release notes pass with headings in brackets, having no capitals"
+
+new_index
+stage "Docs/SHIPPED_VERSION.json" '{"app_store":"9.8","preparing":"9.9"}'
+stage "fastlane/metadata-locales-draft/ios/de-DE/release_notes.txt" "$RN_DASHES"
+stage "Docs/Release/APP_STORE_METADATA_HISTORY.md" "### 9.9"
+check fail "translated release notes with '-' bullets are rejected" "use '-' or '*' bullets"
+
+new_index
+stage "fastlane/metadata-locales-draft/README.md" "a note for whoever edits the folder"
+check pass "the README beside the translations is not store copy"
+
+# A key is refused on any commit, docs-only ones included, and is not printed (2026-12-24). Joined here so that this
+# file does not match.
+FAKE_KEY="GOCSPX-""Ab3dEf6hIj9kLm2nOp5qRs8tUv1w"
+new_index
+stage "Docs/ai/NOTE.md" "client_secret: $FAKE_KEY"
+check fail "a staged key is refused in a docs-only commit" "Docs/ai/NOTE.md:1: [google_oauth_secret]"
 
 new_index
 stage "Docs/SHIPPED_VERSION.json" '{"app_store":"9.8","preparing":"9.9"}'

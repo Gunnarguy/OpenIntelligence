@@ -106,6 +106,9 @@ HARD_BOUNDARY_NAMES = {
     "foundationmodelsessionfactory.swift",
     "enginesdkcompatibility.swift",
 }
+# Types split into `Name+Job.swift` files on 2026-11-05 whose + files are inside the boundary too
+# (Docs/RepoOS/03_FORBIDDEN_EDIT_BOUNDARIES.md). Only these two: a + file of another type is open.
+SPLIT_BOUNDARY_NAMES = {"workspacesyncservice.swift", "sqlitefulltextservice.swift"}
 SYNONYMS = {
     "retrieval_tuning_change": "retrieval search ranking context packing hybrid bm25 mmr",
     "reranking_fusion_change": "rerank reranking fusion rrf scoring",
@@ -172,7 +175,7 @@ def path_matches(path: str, pattern: str) -> bool:
     pattern = normalize_pattern(pattern)
     if not pattern or pattern.startswith(("none_", "all ", "anything ")):
         return False
-    path = path.lstrip("./")
+    path = path.removeprefix("./")
     if fnmatch.fnmatch(path, pattern):
         return True
     if "*" not in pattern and path == pattern:
@@ -242,6 +245,7 @@ def hard_boundaries(paths: list[str]) -> list[str]:
             path
             for path in paths
             if Path(path).name.lower() in HARD_BOUNDARY_NAMES
+            or Path(path).name.lower().split("+")[0] + ".swift" in SPLIT_BOUNDARY_NAMES
             or path.lower().endswith((".storekit", ".entitlements"))
         }
     )
@@ -249,7 +253,12 @@ def hard_boundaries(paths: list[str]) -> list[str]:
 
 def classify_intent(task: str) -> str:
     lowered = task.lower()
-    write_words = r"\b(implement|fix|change|create|add|remove|update|refactor|build|make|edit)\b"
+    write_words = (
+        r"\b(implement|fix|change|create|add|remove|update|refactor|build|make|edit"
+        r"|tidy|shorten|rename|rewrite|replace)\b"
+        # An instruction only at the start: "check whether the doc is correct" asks for no edit.
+        r"|^\W*(correct|move)\b"
+    )
     diagnose_words = r"\b(diagnose|why|root cause|debug|investigate)\b"
     read_words = r"\b(explain|review|report|status|audit|inspect|check|what|how)\b"
     if re.search(write_words, lowered):
@@ -411,7 +420,7 @@ def changelog_section(release: dict[str, str]) -> str:
 
 def release_notes_section(repo: Path, release: dict[str, str]) -> str:
     version = release.get("version", "unknown")
-    if version in {"unknown", "unreleased"}:
+    if version in {"unknown", "unreleased"} or release.get("state") == "shipped":
         return "none — do not create a release-notes section until the next version is named"
     path = repo / "Docs/RELEASE_NOTES.md"
     if path.is_file():
@@ -496,8 +505,10 @@ def build_report(repo: Path, task: str, paths: list[str], preflight: bool) -> di
     intent = classify_intent(task)
     active_release = detect_active_release(repo)
     gate_exemptions = {"no_for_pure_docs", "no_for_pure_tests"}
+    # A task whose words name no action but whose path is app source is an edit until shown otherwise.
+    names_source = any(p.removeprefix("./").startswith("OpenIntelligence/") for p in paths)
     gate_required = (
-        intent == "implementation"
+        (intent == "implementation" or (intent == "planning_or_unknown" and names_source))
         and route.get("approval_required") not in gate_exemptions
     )
     report: dict[str, Any] = {
@@ -518,6 +529,7 @@ def build_report(repo: Path, task: str, paths: list[str], preflight: bool) -> di
             "notion_target_release": (
                 active_release["version"]
                 if active_release["version"] not in {"unknown", "unreleased"}
+                and active_release["state"] != "shipped"
                 else "unassigned — name the next version before writing a Notion Target Release"
             ),
         },
