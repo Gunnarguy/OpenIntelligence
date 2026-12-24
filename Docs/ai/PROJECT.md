@@ -157,7 +157,9 @@ Xcode Cloud (release; as recorded 2026-09-22 it archives and has no test action,
    `SemanticGroundingClaimTests` and `ClaimCheckEvaluationTests`, and `WorkspaceSyncImportGuardTests` covers the
    sync pass's import guard and its chunk merge (checked 2026-10-12). No test calls
    `FoundationModelRoutePolicy.determineRoute`, none reconciles two devices' libraries, and none runs a question
-   end to end from retrieval to answer. The seams
+   end to end from retrieval to answer. **Corrected 2026-12-24:** `PlanlessRouteTests` calls `determineRoute`, and
+   `StandardPipelineGoldenTests` runs a Standard question from retrieval to answer with a stand-in model, only when
+   asked to. Two devices' libraries are still never reconciled in a test. The seams
    between subsystems are where the real defects have been found.
    `[evidence_level: test_verified_by_prior_session, confidence: high, evidence_source: full iOS suite on the merged tree, 504 tests, 4 skipped, 0 failures (Docs/ai/STATE.md, Verification 2026-09-28); git ls-files OpenIntelligenceTests (65 Swift files, 63 declaring an XCTestCase, 504 func test declarations) and a grep of that folder for each named symbol, 2026-09-29. Superseded figure: 173 tests across 22 files, recorded 2026-08-07]`
    Recounted 2026-10-28 at the 5.7 code (`a7276983`; `OpenIntelligenceTests` is unchanged at `90d78d6`): the last

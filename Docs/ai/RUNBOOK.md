@@ -124,7 +124,9 @@ The same lines can be read after the fact with `log show --predicate '...' --las
 running the macOS app, or from a sysdiagnose. They are `notice` level on purpose: `info` is held in
 memory and only written out when a fault occurs nearby, so a healthy app would show nothing.
 
-**What this cannot do:** run in the simulator. Foundation Models is device-only, so the generation
+**Corrected 2026-12-24:** Apple's model does answer in the iOS 27 Simulator. The app switches its own service off there, and `scripts/sim_model_copy.py` makes a copy that uses it.
+
+**What this cannot do:** run in the simulator with the app as built. Its Foundation Models service is device-only, so the generation
 paths that emit these lines never execute there; `RouteLogLineTests` pins the line's shape and the
 device pins its arrival. *Unverified on a device as of the day it was written; the roadmap row
 closes when a TestFlight build shows the pair under that predicate.*
@@ -1108,6 +1110,8 @@ rsync -a --delete --exclude '.build' --exclude '.build.nosync/' --exclude '.atti
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild archive -project /private/tmp/oi-src/OpenIntelligence.xcodeproj -scheme OpenIntelligence -configuration Release -destination 'generic/platform=iOS' -archivePath /private/tmp/oi-rel/OpenIntelligence.xcarchive -derivedDataPath /private/tmp/oi-rel-dd -skipPackagePluginValidation CURRENT_PROJECT_VERSION=376
 ```
 
+**Do not use this gate for 5.2 or later (corrected 2026-12-24).** From 5.2 every release contains Private Cloud Compute and is built by Xcode 27, and `ci_scripts/ci_post_xcodebuild.sh` fails an archive whose count is `0`. What follows is the rule for 5.1 and earlier.
+
 **Gate before exporting. This is the check that prevents shipping PCC.** It must print `0`. If it
 prints anything else the archive was built by Xcode 27 and must be discarded, not uploaded:
 
@@ -1180,7 +1184,7 @@ and `LC_ALL` set it raises `invalid byte sequence in US-ASCII` partway through t
 LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 fastlane push_metadata version:5.0
 ```
 
-CI is `.github/workflows/ci.yml`, building on `macos-26` on push and PR to `main`, selecting the
+**Corrected 2026-12-24:** that workflow no longer exists. Builds and the manual test workflow run in Xcode Cloud (the Xcode Cloud section above). Before, CI was `.github/workflows/ci.yml`, building on `macos-26` on push and PR to `main`, selecting the
 highest installed Xcode.
 
 
@@ -1947,7 +1951,7 @@ find "$APP" -type f -perm +111 -exec sh -c \
 On 2026-08-29 that reported **19** for `OpenIntelligence.debug.dylib` and **0** for
 `OpenIntelligence`, which is why the executable-only check is worth calling out.
 
-**To match the shipped PCC posture, build with `/Applications/Xcode.app`** — Xcode 26.6 / Swift
+**Through 5.1 only (corrected 2026-12-24: from 5.2 the shipping toolchain is Xcode 27, `27A266a`, and the count must be above 0).** **To match the shipped PCC posture, build with `/Applications/Xcode.app`** — Xcode 26.6 / Swift
 6.3.3, the toolchain every released binary uses. `#if compiler(>=6.4)` is false there and the count
 is zero across the whole bundle. Use it for any device build whose purpose is to test something
 other than PCC, so one install does not change two variables at once.

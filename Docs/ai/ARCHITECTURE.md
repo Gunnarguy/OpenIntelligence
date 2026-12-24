@@ -159,6 +159,9 @@ its failure mode: the table is in `Docs/ai/ARCHITECTURE_DETAIL.md` (moved 2026-1
   pointing at `.git.nosync` for the same reason.
 - **`RAGAppIntents.swift` uses all 10 available Siri shortcut slots since 5.7** (9 through 5.6). Adding one
   now means removing one: an eleventh stops the whole set registering with no error.
+- **Corrected 2026-12-24: searches on one unchanged library now repeat.** The cause was an untied sort, fixed on
+  2026-11-05 (`Docs/ai/DECISIONS.md`), and retrieval changes are compared with the golden recorders. Separate imports
+  and the model's wording still vary from run to run. The next item is the state before that.
 - **Retrieval measurement exists but is not yet trustworthy.** The harness does measure it —
   `BenchmarkRuns/LEDGER.md` carries nDCG and MRR@10 figures — so the older claim that it never had
   is withdrawn as of 2026-09-01. The live problem is different and worse: retrieval is

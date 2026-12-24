@@ -90,7 +90,7 @@ You pick a mode per question.  The quoted descriptions are the ones the app show
 
 | Mode | What it does | Good for | Free plan |
 |---|---|---|---|
-| **Standard** | "Usually one answer, checked by up to nine gates, searching more when the first search is thin." It starts from at least 30 candidate passages, re-ranks them and writes one answer. If its checks fail, it either refuses or shows a rewrite the source check supports. | Lookups: a date, a clause, a value, a definition | Unlimited |
+| **Standard** | "Usually one answer, checked by up to nine gates, searching more when the first search is thin." It usually starts from at least 30 candidate passages, re-ranks them and writes one answer. If its checks fail, it refuses when its confidence is low, and otherwise shows the answer labelled Unverified. For a lookup, the source check can replace the answer. | Lookups: a date, a clause, a value, a definition | Unlimited |
 | **Deep Think** | "Up to 5 searches first, then more as needed, and after a strong or good search a chain of up to 8 reasoning sessions." It searches with several rewordings of the question, reasons over the results in steps, and writes from the passages those steps cited, opening with the answer. A numeric lookup with a clear source match is answered from that passage directly. | Questions that need several passages or documents | Unlimited |
 | **Maximum** | "After its strongest searches, a wider one and up to 50 reasoning sessions, until its findings settle." It reads the top source passages themselves in its final step, not only its notes. | Questions across a whole library | 3 a day |
 
@@ -243,7 +243,7 @@ answers stay as accurate, as complete and as well cited.
 
 | | |
 | :-- | :-- |
-| **Documents** | PDFs with tables and figures, Word, Excel and PowerPoint, plain text, Markdown and CSV, JSON and JSON Lines (as records), and source code |
+| **Documents** | PDFs, with their tables and the captions and text of their figures (a chart or picture itself is only read on a page with no text), Word, Excel and PowerPoint, plain text, Markdown and CSV, JSON and JSON Lines (as records), and source code |
 | **Scans and images** | Vision reads scanned pages, photos and pages whose text layer is unreliable, tables included |
 | **Audio and video** | Transcribed on the device |
 | **Pages, Numbers, Keynote** | Export to PDF first |

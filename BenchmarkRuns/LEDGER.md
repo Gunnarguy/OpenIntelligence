@@ -1,5 +1,7 @@
 # Benchmark run ledger
 
+> **Added 2026-12-24:** the note below is about runs up to 2026-09-01. Later runs are on disk, in the folder each entry names.
+
 > **The run directories this ledger indexes are archived, not on disk. Archived 2026-09-01 at the
 > owner's instruction.** 90 directories, 1,374 files, 474 MB, including all 53 `results.jsonl`, are
 > in `~/OpenIntelligence-BenchmarkArchive/BenchmarkRuns-2026-09-01.tar.gz` (59 MB). The archive was

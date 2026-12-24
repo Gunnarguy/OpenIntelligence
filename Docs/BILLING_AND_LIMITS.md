@@ -436,7 +436,7 @@ gunndamental.com/openintelligence/privacy/ (gunzino.me until 2026-11-06). `scrip
 hand-written copy of the page, which its deploy compares the built page with (`Docs/ai/RUNBOOK.md`, "Changing the
 privacy policy"). Settings, About opens it with a Privacy Policy row. From
 2026-05-28 (`a666a9b`) until then nothing opened it: the Plans screen's Privacy Policy button became a link to the
-website, and `PlanUpgradeSheet.showingPrivacy` is still declared and never set to true. The Plans screen keeps the
+website, and `PlanUpgradeSheet.showingPrivacy` is gone (corrected 2026-12-24). The Plans screen keeps the
 website link. Nothing about plans, prices or limits changed.
 
 *2026-11-16:* Settings' Apple Intelligence and Private Cloud Compute pages became one page, Model & Privacy, so the two
