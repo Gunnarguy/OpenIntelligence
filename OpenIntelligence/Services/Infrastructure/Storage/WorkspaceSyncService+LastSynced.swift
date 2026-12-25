@@ -16,6 +16,7 @@
 
 import CryptoKit
 @preconcurrency import Foundation
+import os
 
 /// The note, `last_synced.json` in this device's folder. It is never sent to iCloud.
 nonisolated struct LastSynced: Codable, Equatable, Sendable {
@@ -25,6 +26,9 @@ nonisolated struct LastSynced: Codable, Equatable, Sendable {
         let modified: Date
         /// How long each message's text was, by the message's id.
         let messages: [String: Int]
+        /// Since when iCloud didn't have it at the end of a pass, or had it back from this device alone. Another device's
+        /// deletion can be on its way then, and the lengths above are what that device knew of.
+        var missing: Date?
     }
 
     var documents: Set<String> = []
@@ -47,8 +51,7 @@ nonisolated struct MirroredItems: Sendable {
     /// Whether this device knows what iCloud held of this conversation. Where it doesn't, iCloud's copy of a deleted one
     /// says nothing of what was added since.
     func knows(_ thread: String, in library: UUID) -> Bool {
-        libraries.contains(library.uuidString)
-            && (noted.map { $0.conversations["\(library.uuidString)/\(thread)"] != nil } ?? true)
+        libraries.contains(library.uuidString) && noted?.conversations["\(library.uuidString)/\(thread)"] != nil
     }
 
     /// Whether iCloud had every message of this copy, with all of its text.
@@ -62,10 +65,32 @@ nonisolated struct MirroredItems: Sendable {
 
 extension WorkspaceSyncService {
     nonisolated static let lastSyncedFileName = "last_synced.json"
+    nonisolated private static let lastSyncedLock = OSAllocatedUnfairLock()
+
+    nonisolated private static func lastSynced(in localRoot: URL) -> LastSynced? {
+        (try? Data(contentsOf: localRoot.appendingPathComponent(lastSyncedFileName)))
+            .flatMap { try? JSONDecoder().decode(LastSynced.self, from: $0) }
+    }
+
+    /// Adds the messages of a conversation the person deletes here to the note. A pass can have put them in iCloud and
+    /// ended before it noted so, and they would then read as another device's (`keepConversation`). Messages just kept
+    /// under a new id are added too: they aren't kept again when the person deletes that one.
+    nonisolated static func noteDeletion(of file: URL, named thread: String, in library: UUID, localRoot: URL) {
+        guard let lengths = (try? coordinatedReadData(from: file)).flatMap(ConversationJoin.Copy.init)?.textLengths else { return }
+        let key = "\(library.uuidString)/\(thread)"
+        lastSyncedLock.withLock {
+            guard var note = lastSynced(in: localRoot), let known = note.conversations[key] else { return }
+            let messages = known.messages.merging(lengths) { max($0, $1) }
+            guard messages != known.messages else { return }
+            note.conversations[key] = LastSynced.Conversation(
+                size: known.size, modified: known.modified, messages: messages, missing: known.missing)
+            // Without it the conversation can come back once, under a new id.
+            try? JSONEncoder().encode(note).write(to: localRoot.appendingPathComponent(lastSyncedFileName), options: .atomic)
+        }
+    }
 
     nonisolated func mirroredItems(localRoot: URL) -> MirroredItems {
-        let noted = (try? Data(contentsOf: localRoot.appendingPathComponent(Self.lastSyncedFileName)))
-            .flatMap { try? JSONDecoder().decode(LastSynced.self, from: $0) }
+        let noted = Self.lastSynced(in: localRoot)
         // Ten minutes before the last pass ended: what was saved while it ran can have missed it. Every version that
         // lists the libraries it synced dates its passes too, so there is always a date.
         let ended = defaults.object(forKey: Self.lastSuccessfulSyncDefaultsKey) as? Date
@@ -75,30 +100,57 @@ extension WorkspaceSyncService {
     }
 
     /// Written before the list of synced libraries is, so a pass cut short in between leaves more to keep and not less.
-    nonisolated func noteWhatIsSynced(documents: [Document], libraries: Set<UUID>, localRoot: URL, sharedRoot: URL) {
+    ///
+    /// iCloud's files and its list of deleted conversations arrive one by one. So a conversation that iCloud had and has
+    /// no longer keeps its lines for 90 days, on the device that deleted it too: another device can put it back with more
+    /// in it before the deletion reaches that one. The device that puts it back keeps the old lengths for a day, or it
+    /// would take its own new messages for ones the deletion covers.
+    nonisolated func noteWhatIsSynced(
+        documents: [Document], libraries: Set<UUID>, localRoot: URL, sharedRoot: URL, now date: Date = Date()
+    ) {
         let before = mirroredItems(localRoot: localRoot).noted
+        let putBack = passFindings.withLock { $0.putBackInICloud }
+        let deletions = localRoot.appendingPathComponent(EvidenceThreadStore.deletedThreadsFileName)
+        let deleted = Set((try? Self.readJSONIfPresent([String].self, from: deletions)) ?? [])
         var now = LastSynced(documents: Set(documents.map(\.id.uuidString)))
         for library in libraries {
             let folder = sharedRoot.appendingPathComponent("EvidenceThreads/\(library.uuidString)", isDirectory: true)
             for name in namesInICloud(folder) where name.hasSuffix(".json") {
-                let key = "\(library.uuidString)/\(name.dropLast(".json".count))"
+                let thread = String(name.dropLast(".json".count))
+                let key = "\(library.uuidString)/\(thread)"
                 let file = folder.appendingPathComponent(name)
-                let known = before?.conversations[key]
-                guard let (size, modified) = sizeAndDate(of: file) else {
+                var known = before?.conversations[key]
+                // A deleted one that is still there wasn't here yet, or couldn't be read. The next pass looks at it again.
+                guard let (size, modified) = sizeAndDate(of: file),
+                    !EvidenceThreadStore.isDeleted(thread, in: [library], entries: deleted)
+                else {
                     now.conversations[key] = known
                     continue
                 }
-                if let known, known.size == size, known.modified == modified {
+                if putBack.contains(key) { known?.missing = date }
+                if let known, let missing = known.missing, date.timeIntervalSince(missing) < 86_400 {
+                    now.conversations[key] = known
+                } else if let known, known.missing == nil, known.size == size, known.modified == modified {
                     now.conversations[key] = known
                 } else if let copy = (try? Self.coordinatedReadData(from: file)).flatMap(ConversationJoin.Copy.init) {
                     now.conversations[key] = LastSynced.Conversation(size: size, modified: modified, messages: copy.textLengths)
                 }
             }
         }
+        let synced = Set(libraries.map(\.uuidString))
+        for (key, var known) in before?.conversations ?? [:]
+        where now.conversations[key] == nil && synced.contains(String(key.prefix { $0 != "/" })) {
+            let missing = known.missing ?? date
+            guard date.timeIntervalSince(missing) < 90 * 86_400 else { continue }
+            known.missing = missing
+            now.conversations[key] = known
+        }
         guard now != before else { return }
         do {
-            try JSONEncoder().encode(now).write(
-                to: localRoot.appendingPathComponent(Self.lastSyncedFileName), options: .atomic)
+            let data = try JSONEncoder().encode(now)
+            try Self.lastSyncedLock.withLock {
+                try data.write(to: localRoot.appendingPathComponent(Self.lastSyncedFileName), options: .atomic)
+            }
         } catch {
             Log.error("[WorkspaceSync] What this pass synced could not be noted: \(error.localizedDescription)", category: .ingestion)
         }
@@ -177,6 +229,26 @@ extension WorkspaceSyncService {
             existing.flatMap(ConversationJoin.Copy.init).map { ConversationJoin.joined($0, kept).data } ?? kept.data
         }
         return ICloudLibrary(id: id, name: fields["title"] as? String ?? "")
+    }
+
+    /// Keeps iCloud's copy of a deleted conversation for 30 days in the holding folder, when this device can't tell what
+    /// iCloud held of it at the last pass and the copy changed since. That is the case at the first pass of 5.9.1, and on a
+    /// device the conversation never reached. It can hold what another device added, or only what the person deleted, so it
+    /// isn't shown and isn't removed unread.
+    nonisolated func holdUnknownCopy(
+        at file: URL, named thread: String, in library: UUID, mirrored: MirroredItems, localRoot: URL
+    ) throws {
+        let data = try Self.coordinatedReadData(from: file)
+        if let copy = ConversationJoin.Copy(data),
+            copy.messages.isEmpty || mirrored.has(copy, modified: modificationDate(for: file), named: thread, in: library)
+        {
+            return
+        }
+        let holding = localRoot.appendingPathComponent(Self.orphanedDocumentsFolderName, isDirectory: true)
+        try ensureDirectory(holding)
+        let mark = SHA256.hash(data: data).prefix(4).map { String(format: "%02x", $0) }.joined()
+        try data.write(to: holding.appendingPathComponent("Deleted-\(mark)-\(thread).json"), options: .atomic)
+        Log.info("[WorkspaceSync] Holding iCloud's copy of a deleted conversation for 30 days", category: .ingestion)
     }
 
     nonisolated static func keptConversationsMessage(_ names: [String]) -> String {

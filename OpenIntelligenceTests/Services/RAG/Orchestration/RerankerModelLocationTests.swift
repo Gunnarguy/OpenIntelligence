@@ -139,7 +139,8 @@ final class RerankerModelLocationTests: XCTestCase {
     func testACompiledModelThatCannotBeKeptIsNotLeftInTheTemporaryFolder() throws {
         let files = RefusesMoves()
         let support = root.appendingPathComponent("support")
-        XCTAssertNil(RerankerModelLocation.stableCopy(of: try shippedPackage(), under: support, fileManager: files))
+        let package = try shippedPackage()
+        XCTAssertNil(RerankerModelLocation.stableCopy(of: package, under: support, fileManager: files))
         let compiled = try XCTUnwrap(files.refused.withLock { $0 }, "nothing was compiled")
         XCTAssertEqual(compiled.pathExtension, "mlmodelc")
         XCTAssertFalse(FileManager.default.fileExists(atPath: compiled.path), compiled.path)

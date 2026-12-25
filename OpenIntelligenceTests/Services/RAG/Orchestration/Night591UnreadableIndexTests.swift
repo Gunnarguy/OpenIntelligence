@@ -83,6 +83,10 @@ final class Night591UnreadableIndexTests: XCTestCase {
         }
         let imported = await first.ingestDocuments(urls, containerId: library)
         XCTAssertEqual(imported.successCount, notes)
+        // The overview an import leaves for later is saved with the index, and that made the files readable again.
+        for document in first.documentsForContainer(library) { RAGService.dropDeferredEnrichment(of: document.id) }
+        for _ in 0..<1_800 where deferredEnrichmentIsRunning { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertFalse(deferredEnrichmentIsRunning, "an overview is still being written")
         try await first.dbForContainer(library).persist()
         if let breaking { try await breaking(first) } else { setReadable(false) }
 

@@ -25,10 +25,21 @@ final class Night591KeptAgainstDeletionTests: Night591SyncTestCase {
 
     private func keptId(of id: UUID) -> UUID { WorkspaceSyncService.idKept(insteadOf: id.uuidString) { _ in false } }
 
-    /// As the app does: the conversation's file goes, and its id on this device's list.
-    private func deleteChat(on device: Device) throws {
+    /// As the app does: the conversation's file goes, and its id on this device's list. The entry names the library too
+    /// when another library has a conversation of the same id.
+    private func deleteChat(on device: Device, byIdAlone: Bool = false) throws {
+        WorkspaceSyncService.noteDeletion(
+            of: device.root.appendingPathComponent(threadPath(chat, in: papers.id)), named: chat.uuidString, in: papers.id,
+            localRoot: device.root)
         try remove(threadPath(chat, in: papers.id), from: device.root)
-        try write(["\(papers.id.uuidString)/\(chat.uuidString)"], EvidenceThreadStore.deletedThreadsFileName, to: device.root)
+        let entry = byIdAlone ? chat.uuidString : "\(papers.id.uuidString)/\(chat.uuidString)"
+        try write([entry], EvidenceThreadStore.deletedThreadsFileName, to: device.root)
+    }
+
+    /// What the device holds for 30 days.
+    private func held(on device: Device) -> [String] {
+        let folder = device.root.appendingPathComponent("OrphanedDocuments").path
+        return ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).filter { !$0.hasPrefix(".") }
     }
 
     private func askAgain(on device: Device) throws {
@@ -97,6 +108,146 @@ final class Night591KeptAgainstDeletionTests: Night591SyncTestCase {
             XCTAssertEqual(threads(in: papers.id, on: side), [kept], side.lastPathComponent)
             XCTAssertEqual(
                 thread(kept, in: papers.id, on: side)?.messages.map(\.content), ["Asked on the phone", "Asked again on the Mac"])
+        }
+    }
+
+    /// The phone's deletion took iCloud's copy, and the list that says so hasn't reached the Mac, which asks on and puts the
+    /// conversation back. Whichever device passes next, what was asked on the Mac stays.
+    func testAConversationPutBackBeforeTheDeletionArrivesStays() async throws {
+        for (phoneIsNext, byIdAlone) in [(true, true), (true, false), (false, true), (false, false)] {
+            let name = "\(phoneIsNext ? "the phone" : "the Mac") next, by its id alone: \(byIdAlone)"
+            try startAgain()
+            try await makeSyncedDevices()
+            try deleteChat(on: phone, byIdAlone: byIdAlone)
+            try await sync(phone)
+            XCTAssertEqual(threads(in: papers.id, on: iCloud), [], name)
+            let list = iCloud.appendingPathComponent(EvidenceThreadStore.deletedThreadsFileName)
+            let record = try Data(contentsOf: list)
+            try FileManager.default.removeItem(at: list)
+            try askAgain(on: mac)
+            try await sync(mac)
+            XCTAssertEqual(threads(in: papers.id, on: iCloud), [chat], "\(name): put back")
+            // More than one pass can run before the list arrives.
+            try await sync(mac)
+            try record.write(to: list)
+
+            let kept = keptId(of: chat)
+            let next = phoneIsNext ? [phone!, mac!, phone!] : [mac!, phone!, mac!]
+            try await sync(next[0])
+            // The phone had removed iCloud's copy, so only the lines it kept tell it what is new in this one.
+            if byIdAlone {
+                XCTAssertEqual(threads(in: papers.id, on: next[0].root), [kept], "\(name): after one pass")
+                XCTAssertEqual(threads(in: papers.id, on: iCloud), [kept], "\(name): after one pass")
+            }
+            for device in next.dropFirst() { try await sync(device) }
+
+            for side in [iCloud, phone.root, mac.root] {
+                XCTAssertEqual(threads(in: papers.id, on: side), [kept], "\(name): \(side.lastPathComponent)")
+                XCTAssertEqual(
+                    thread(kept, in: papers.id, on: side)?.messages.map(\.content),
+                    ["Asked on the phone", "Asked again on the Mac"], "\(name): \(side.lastPathComponent)")
+            }
+        }
+    }
+
+    private func notedMessages(on device: Device) -> Int? {
+        device.service.mirroredItems(localRoot: device.root).noted?
+            .conversations["\(papers.id.uuidString)/\(chat.uuidString)"]?.messages.count
+    }
+
+    /// iCloud lost the file and nobody deleted the conversation. Its old lines are kept for a day, and not for good.
+    func testTheLinesOfAConversationPutBackAreBroughtUpToDateAfterADay() async throws {
+        try await makeSyncedDevices()
+        try remove(threadPath(chat, in: papers.id), from: iCloud)
+        try askAgain(on: mac)
+        try await sync(mac)
+        XCTAssertEqual(threads(in: papers.id, on: iCloud), [chat])
+        XCTAssertEqual(notedMessages(on: mac), 1)
+        mac.service.noteWhatIsSynced(
+            documents: documents(on: iCloud), libraries: [papers.id, other.id], localRoot: mac.root, sharedRoot: iCloud,
+            now: Date(timeIntervalSinceNow: 90_000))
+        XCTAssertEqual(notedMessages(on: mac), 2)
+    }
+
+    /// The app closed after a pass had sent the last question and before it noted so, and the person deletes the
+    /// conversation. Or no pass of 5.9.1 has ended yet.
+    func testAConversationDeletedHereDoesNotReturnAsAnothersWhenThePassNotedNothing() async throws {
+        for hasNote in [true, false] {
+            let name = "a note from before: \(hasNote)"
+            try startAgain()
+            try await makeSyncedDevices()
+            let note = phone.root.appendingPathComponent(WorkspaceSyncService.lastSyncedFileName)
+            let before = try Data(contentsOf: note)
+            try askAgain(on: phone)
+            try await sync(phone)
+            if hasNote { try before.write(to: note) } else { try FileManager.default.removeItem(at: note) }
+            phone.defaults.set(Date(), forKey: WorkspaceSyncService.lastSuccessfulSyncDefaultsKey)
+
+            try deleteChat(on: phone)
+            let found = try await sync(phone)
+
+            XCTAssertEqual(found.continuedConversations, [], name)
+            for side in [iCloud, phone.root] { XCTAssertEqual(threads(in: papers.id, on: side), [], name) }
+        }
+    }
+
+    /// Deleted in 5.9, gone on with on the Mac, and the phone updates before its next pass. It has no note then, so it can't
+    /// tell the Mac's question from one deleted here, and keeps iCloud's copy for 30 days. One from before the last pass is
+    /// what the person deleted.
+    func testICloudsCopyIsHeldWhenThisDeviceCannotTellWhatWasAdded() async throws {
+        for wentOn in [true, false] {
+            try startAgain()
+            try await makeSyncedDevices()
+            try remove(WorkspaceSyncService.lastSyncedFileName, from: phone.root)
+            phone.defaults.set(Date(), forKey: WorkspaceSyncService.lastSuccessfulSyncDefaultsKey)
+            try deleteChat(on: phone, byIdAlone: true)
+            if wentOn {
+                try askAgain(on: mac)
+                try await sync(mac)
+            } else {
+                try age(iCloud.appendingPathComponent(threadPath(chat, in: papers.id)))
+            }
+
+            let found = try await sync(phone)
+
+            XCTAssertEqual(found.continuedConversations, [], "gone on with: \(wentOn)")
+            for side in [iCloud, phone.root] { XCTAssertEqual(threads(in: papers.id, on: side), [], "gone on with: \(wentOn)") }
+            let copies = held(on: phone)
+            XCTAssertEqual(copies.count, wentOn ? 1 : 0, "gone on with: \(wentOn)")
+            if let copy = copies.first {
+                let text = try String(contentsOf: phone.root.appendingPathComponent("OrphanedDocuments/\(copy)"), encoding: .utf8)
+                XCTAssertTrue(text.contains("Asked again on the Mac"))
+            }
+        }
+    }
+
+    /// A device on 5.9 doesn't know an entry that names the library, so it puts the conversation back and it stays in iCloud.
+    /// What it adds is kept once. When the person deletes that too, it stays deleted.
+    func testAKeptConversationThatIsDeletedStaysDeleted() async throws {
+        try await makeSyncedDevices()
+        try deleteChat(on: phone)
+        try await sync(phone)
+        try askAgain(on: mac)
+        let old = try XCTUnwrap(thread(chat, in: papers.id, on: mac.root))
+        try save(old, on: iCloud)
+        let kept = keptId(of: chat)
+        let found = try await sync(phone)
+        XCTAssertEqual(found.continuedConversations.map(\.id), [kept])
+        XCTAssertEqual(Set(threads(in: papers.id, on: iCloud)), [chat, kept], "5.9's copy stays, so it isn't put back forever")
+
+        WorkspaceSyncService.noteDeletion(
+            of: phone.root.appendingPathComponent(threadPath(kept, in: papers.id)), named: kept.uuidString, in: papers.id,
+            localRoot: phone.root)
+        try remove(threadPath(kept, in: papers.id), from: phone.root)
+        try write(
+            ["\(papers.id.uuidString)/\(chat.uuidString)", kept.uuidString], EvidenceThreadStore.deletedThreadsFileName,
+            to: phone.root)
+
+        for pass in 1...3 {
+            let next = try await sync(phone)
+            XCTAssertEqual(next.continuedConversations, [], "pass \(pass)")
+            XCTAssertEqual(threads(in: papers.id, on: phone.root), [], "pass \(pass)")
+            XCTAssertEqual(threads(in: papers.id, on: iCloud), [chat], "pass \(pass)")
         }
     }
 
@@ -220,6 +371,42 @@ final class Night591KeptAgainstDeletionTests: Night591SyncTestCase {
     }
 
     /// With the app's own list missing, a list made from an old numbered one ended the wait for it.
+    /// The numbered list has to stay, since one of its files hasn't arrived. It also has a document the app's own list has
+    /// under another id. Each pass added that one and joined the two again, and a list written starts the next pass.
+    func testANumberedListThatStaysChangesNothingAtTheNextPass() async throws {
+        try await makeSyncedDevices()
+        let listed = try await add("twice.txt", hashed: true, to: papers, on: phone.root)
+        try await sync(phone)
+        XCTAssertEqual(documents(on: iCloud).filter { $0.filename == "twice.txt" }.count, 1)
+        func document(_ name: String, hash: String?) -> Document {
+            Document(
+                filename: name, fileURL: iCloud.appendingPathComponent("ImportedDocuments/\(name)"),
+                storageRelativePath: "ImportedDocuments/\(name)", fileHash: hash, contentType: .text, totalChunks: 1,
+                containerId: papers.id)
+        }
+        try write(
+            [document("twice.txt", hash: listed.fileHash), document("on its way.txt", hash: nil)],
+            "documents_metadata 2.json", to: iCloud)
+        // A pass of the app's reads the numbered lists first (`bringICloudsLists`).
+        func pass() async throws {
+            try await phone.service.resolveSharedMetadataConflictsIfNeeded(in: iCloud)
+            try await sync(phone)
+        }
+        try await pass()
+        try await pass()
+        XCTAssertEqual(documents(on: iCloud).filter { $0.filename == "twice.txt" }.count, 1)
+        let list = iCloud.appendingPathComponent("documents_metadata.json")
+        try age(list)
+        let before = try contents(of: iCloud)
+
+        try await pass()
+
+        XCTAssertEqual(try contents(of: iCloud), before)
+        let written = try FileManager.default.attributesOfItem(atPath: list.path)[.modificationDate] as? Date
+        XCTAssertLessThan(try XCTUnwrap(written), Date(timeIntervalSinceNow: -1_800), "the list was written again")
+        XCTAssertTrue(exists("documents_metadata 2.json", on: iCloud), "one of its documents is in no other list")
+    }
+
     func testANumberedListIsNoStandInForAMissingOne() async throws {
         try await makeSyncedDevices()
         for list in ["containers", "documents_metadata"] {

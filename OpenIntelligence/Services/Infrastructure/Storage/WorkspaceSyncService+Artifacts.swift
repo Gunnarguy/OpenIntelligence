@@ -705,11 +705,29 @@ extension WorkspaceSyncService {
             // Deleted here while the library was Local Only, which syncs again: iCloud's copy is the other devices'.
             if EvidenceThreadStore.isDeleted(threadName, in: [library], entries: deletedOnlyHere) { continue }
             if EvidenceThreadStore.isDeleted(threadName, in: [library], entries: deletedThreads) {
+                // 5.9 doesn't know an entry that names the library, and puts its copy back whenever iCloud's is gone. So
+                // iCloud's is removed for such an entry once, and stays hidden here if it returns (2026-12-24).
+                let entry = "\(library.uuidString)/\(threadName)"
+                let removedBefore = defaults.stringArray(forKey: Self.conversationsRemovedOnceDefaultsKey) ?? []
+                let leaveICloud = !deletedThreads.contains(threadName) && removedBefore.contains(entry)
+                let isInICloud = fileManager.fileExists(atPath: sharedTargetURL.path)
+                let isKnown = mirrored.knows(threadName, in: library)
+                if isInICloud, !isKnown, !leaveICloud {
+                    do {
+                        try holdUnknownCopy(
+                            at: sharedTargetURL, named: threadName, in: library, mirrored: mirrored, localRoot: localRoot)
+                    } catch {
+                        Log.warning(
+                            "[WorkspaceSync] iCloud's copy of a deleted conversation stays for now: \(error.localizedDescription)",
+                            category: .ingestion)
+                        continue
+                    }
+                }
                 // Another device's deletion takes what iCloud had of it. A copy this device has more of stays, under a new
                 // id. Through 5.9 it was removed on the spot, and nothing said so (found 2026-12-25). So does what another
                 // device added to iCloud's copy since this one's last pass, when this one deleted it meanwhile: with
                 // iCloud's copy gone, that device's went at its next pass.
-                let copies = [localTargetURL] + (mirrored.knows(threadName, in: library) ? [sharedTargetURL] : [])
+                let copies = [localTargetURL] + (isKnown ? [sharedTargetURL] : [])
                 if copies.contains(where: { fileManager.fileExists(atPath: $0.path) }) {
                     do {
                         var kept: ICloudLibrary?
@@ -717,7 +735,9 @@ extension WorkspaceSyncService {
                             let new = try keepConversation(
                                 at: copy, named: threadName, in: library, deleted: deletedThreads.union(deletedOnlyHere),
                                 mirrored: mirrored)
-                            guard kept == nil, let new else { continue }
+                            guard let new else { continue }
+                            Self.noteDeletion(of: copy, named: threadName, in: library, localRoot: localRoot)
+                            guard kept == nil else { continue }
                             kept = new
                             passFindings.withLock {
                                 if copy == localTargetURL {
@@ -744,12 +764,6 @@ extension WorkspaceSyncService {
                         continue
                     }
                 }
-                // 5.9 doesn't know an entry that names the library, and puts its copy back whenever iCloud's is gone. So
-                // iCloud's is removed for such an entry once, and stays hidden here if it returns (2026-12-24).
-                let entry = "\(library.uuidString)/\(threadName)"
-                let removedBefore = defaults.stringArray(forKey: Self.conversationsRemovedOnceDefaultsKey) ?? []
-                let leaveICloud = !deletedThreads.contains(threadName) && removedBefore.contains(entry)
-                let isInICloud = fileManager.fileExists(atPath: sharedTargetURL.path)
                 for url in [localTargetURL] + (leaveICloud ? [] : [sharedTargetURL])
                 where fileManager.fileExists(atPath: url.path) {
                     try? Self.coordinatedRemoveItem(at: url)
@@ -763,6 +777,9 @@ extension WorkspaceSyncService {
                 continue
             }
 
+            if mirrored.knows(threadName, in: library), !ubiquitousItemExists(at: sharedTargetURL) {
+                passFindings.withLock { _ = $0.putBackInICloud.insert("\(library.uuidString)/\(threadName)") }
+            }
             try? await joinConversation(
                 from: [localTargetURL, sharedTargetURL].filter { fileManager.fileExists(atPath: $0.path) },
                 local: localTargetURL, shared: sharedTargetURL)

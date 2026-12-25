@@ -248,8 +248,7 @@ extension WorkspaceSyncService {
             return !movedOff.contains(library.id) && library.vectorDBKind == .persistentJSON
         }
         let staying = localInventory.containers.filter { $0.syncMode == .localOnly || !deletedThere.contains($0.id) }
-        // On the main actor, where the engine framework's own `EntitlementStore` keeps it (`EngineSDKCompatibility`).
-        let limit = await MainActor.run { [defaults] in EntitlementStore.currentLibraryLimit(defaults: defaults) }
+        let limit = await libraryLimit()
         let room = max(0, limit - countedLibraryCount(of: staying))
         let tooMany = Set(takeable.filter { here[$0.id] == nil }.dropFirst(room).map(\.id))
         let taken = takeable.filter { !tooMany.contains($0.id) }
@@ -261,6 +260,9 @@ extension WorkspaceSyncService {
                 resolvedContainerID(for: document, defaultContainerId: first).map(ids.contains) ?? false
             })
     }
+
+    /// On the main actor, where the engine framework's own `EntitlementStore` keeps it (`EngineSDKCompatibility`).
+    private func libraryLimit() -> Int { EntitlementStore.currentLibraryLimit(defaults: defaults) }
 
     /// A pass got to its end: what a person reads of it, and another try when a search index had to wait.
     private func passFinished() {

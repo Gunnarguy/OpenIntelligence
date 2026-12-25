@@ -2506,7 +2506,9 @@ that its files were on the device. Nobody is known to have hit either, and neith
   restored from a backup carries the old device's sync date.
 - **A numbered list is read, and stays until all of it is accounted for.** iCloud renames a list written on two sides to
   "containers 2.json". What it names is added when its file or its library is in iCloud, and the numbered list is removed once
-  everything in it is in the app's own list or on record as deleted. It never stands in for a missing list.
+  everything in it is in the app's own list or on record as deleted. It never stands in for a missing list. A device takes
+  each entry once, because the pass can join it into another document or library, and taking it again would write the list at
+  every pass.
 - **Moving a library off iCloud is one action with six steps.** The pass finishes, both copies are compared, the library
   becomes Local Only here, the other devices are told (`withdrawn_libraries.json`), its lines leave the lists, and the files
   confirmed in the second step are removed. An end between two steps leaves files in iCloud, never the other way round.
@@ -2519,7 +2521,13 @@ that its files were on the device. Nobody is known to have hit either, and neith
   A finished pass notes what iCloud held of the libraries it synced (`last_synced.json`, on this device only), and another
   device's deletion takes that and no more. The rest is kept under a new id and the person is told once. The new id is made
   from the old one, so two devices that kept the same thing come to one id. The device that made the deletion does the
-  same with iCloud's copy: messages another device added there since its own last pass are kept.
+  same with iCloud's copy: messages another device added there since its own last pass are kept. iCloud's files and its list
+  of deletions arrive one by one, so a device can put a conversation back before it hears that another deleted it. The note
+  keeps a conversation's lines for 90 days after iCloud's file is gone, and the device that put it back keeps the old lines
+  for a day, so what was added in between isn't taken for something the deletion covers. What a person deletes here is added
+  to the note first, or a pass cut short could bring it back as another device's. What was kept under a new id is added too,
+  so deleting that one ends it. Where a device has no note of a deleted conversation, as at the first pass of 5.9.1, it
+  can't tell what another device added from what the person deleted, so iCloud's copy waits 30 days in `OrphanedDocuments/`.
 - **A move off iCloud that was cut short goes on at the next launch.** The choice was made once, so it isn't asked again.
 
 **Alternatives.** Keep removing by absence behind a waiting time: rejected, because no waiting time tells a late list from an

@@ -506,10 +506,15 @@ extension WorkspaceSyncService {
         }
         let removed = Set(gone).union(onRecord(Self.deletedDocumentsFileName).subtracting(listedDocumentIds))
         let removedLibraries = Set(goneLibraries + offICloud)
-            .union(onRecord(Self.deletedLibrariesFileName).subtracting(listedLibraries))
+            .union(onRecord(Self.deletedLibrariesFileName).union(onRecord(Self.movedOffLibrariesFileName)).subtracting(listedLibraries))
+        // Each is taken once. The pass can join a document into the same one under another id, or a library into another
+        // of its name. Taken again at the next pass, and joined again, the list was written each time, which starts a pass.
+        let takenBefore = savedIds(Self.takenFromNumberedListsDefaultsKey)
+        let listedCopies = Set(listedDocuments.compactMap { documentDuplicateKey(for: $0) })
         let documents = entries([Document].self, of: "documents_metadata.json")
         let found = documents.all.filter { document in
-            !removed.contains(document.id.uuidString)
+            !removed.contains(document.id.uuidString) && !listedDocumentIds.contains(document.id.uuidString)
+                && !takenBefore.contains(document.id.uuidString)
                 && document.containerId.map { removedLibraries.contains($0.uuidString) } != true
                 && document.storageRelativePath.map { originals.contains($0.lowercased()) } == true
         }
@@ -520,12 +525,17 @@ extension WorkspaceSyncService {
                 for document in found where known.insert(document.id).inserted { all.append(document) }
                 return try Self.sortedJSON(all)
             }
+            changeSavedIds(Self.takenFromNumberedListsDefaultsKey) { $0.formUnion(found.map(\.id.uuidString)) }
         }
         let held = Set((listedDocuments + found).compactMap(\.containerId))
             .union(names.compactMap { containerIdFromArtifactName($0) })
             .union(conversations.compactMap { UUID(uuidString: $0) })
         let libraries = entries([KnowledgeContainer].self, of: "containers.json")
-        let foundLibraries = libraries.all.filter { held.contains($0.id) && !removedLibraries.contains($0.id.uuidString) }
+        let foundLibraries = libraries.all.filter { library in
+            let id = library.id.uuidString
+            return held.contains(library.id) && !removedLibraries.contains(id) && !listedLibraries.contains(id)
+                && !takenBefore.contains(id)
+        }
         if !foundLibraries.isEmpty {
             try Self.coordinatedMergeData(at: librariesURL) { existing in
                 var all = try existing.map {
@@ -535,6 +545,7 @@ extension WorkspaceSyncService {
                 for library in foundLibraries where known.insert(library.id).inserted { all.append(library) }
                 return try Self.sortedJSON(all)
             }
+            changeSavedIds(Self.takenFromNumberedListsDefaultsKey) { $0.formUnion(foundLibraries.map(\.id.uuidString)) }
         }
 
         // A numbered list goes once everything in it is in the app's own list or on record as deleted.
@@ -549,6 +560,7 @@ extension WorkspaceSyncService {
         done += documents.files.filter { file in
             file.1.allSatisfy {
                 documentsThere.contains($0.id.uuidString) || $0.containerId.map { removedLibraries.contains($0.uuidString) } == true
+                    || documentDuplicateKey(for: $0).map(listedCopies.contains) == true
             }
         }.map(\.0)
         done += libraries.files.filter { $0.1.allSatisfy { librariesThere.contains($0.id.uuidString) } }.map(\.0)

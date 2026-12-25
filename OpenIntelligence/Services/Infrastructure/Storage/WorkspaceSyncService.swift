@@ -201,6 +201,8 @@ nonisolated struct SyncPassFindings: Sendable {
     var keptConversations: [ICloudLibrary] = []
     /// What this device or another deleted, and iCloud's copy had newer messages of.
     var continuedConversations: [ICloudLibrary] = []
+    /// Conversations iCloud had at the last pass, had no longer, and got back from this device, by "<library>/<id>".
+    var putBackInICloud: Set<String> = []
 }
 
 struct PersistedIngestionContextRecord: Codable, Sendable {
@@ -414,6 +416,8 @@ final class WorkspaceSyncService: ObservableObject {
     nonisolated static let declinedICloudLibraryIdsDefaultsKey = "openIntelligence.workspaceSync.declinedICloudLibraryIds"
     /// The sync mode a pass gave a library, until the app's own list has it too (5.9.1).
     nonisolated static let modesSetBySyncDefaultsKey = "openIntelligence.workspaceSync.modesSetBySync"
+    /// The ids of documents and libraries this device once took from a list iCloud gave a number (`mergeNumberedLists`).
+    nonisolated static let takenFromNumberedListsDefaultsKey = "openIntelligence.workspaceSync.takenFromNumberedLists"
     nonisolated static let syncNoticesDefaultsKey = "openIntelligence.workspaceSync.notices"
     /// Which line was said last of each library, so none is said again after it was answered (5.9.1).
     nonisolated static let lastNoticeDefaultsKey = "openIntelligence.workspaceSync.lastNotice"

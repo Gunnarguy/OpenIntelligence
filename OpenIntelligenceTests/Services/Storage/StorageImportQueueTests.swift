@@ -100,9 +100,18 @@ final class StorageImportQueueTests: XCTestCase {
         XCTAssertTrue(engine.ingestionItems.isEmpty)
     }
 
-    /// The copy is told by its folder's name, so one in a temporary folder of that name stands for the app's own.
+    /// A file directly in the app's own folder of copies, which is how one is told from the person's (5.9.1).
+    private func appsCopy(_ name: String) throws -> URL {
+        let folder = AppSupportPaths.importedDocumentsDirectoryURL()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent("\(name) \(UUID().uuidString).txt")
+        try Data("A note to import.".utf8).write(to: url)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
     func testCancellingAWaitingFileRemovesTheAppsCopy() async throws {
-        let copy = try file("Cancelled \(UUID().uuidString).txt", in: "ImportedDocuments")
+        let copy = try appsCopy("Cancelled")
         let engine = try await startedEngine()
         let ids = engine.enqueueDocuments([copy])
         engine.pauseIngestionQueue()
@@ -144,7 +153,7 @@ final class StorageImportQueueTests: XCTestCase {
     /// Deleting a library takes the copies of the files still waiting to go into it.
     func testDeletingALibraryRemovesTheCopiesOfItsWaitingFiles() async throws {
         let engine = try await startedEngine()
-        let copy = try file("Waiting \(UUID().uuidString).txt", in: "ImportedDocuments")
+        let copy = try appsCopy("Waiting")
         let library = UUID()
         engine.ingestionItems.append(
             IngestionItem(url: copy, containerId: library, stage: .paused, detail: "Paused"))

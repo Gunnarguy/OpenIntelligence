@@ -191,12 +191,12 @@ Private Cloud Compute is on. Questions too big for the on-device model can be wr
 - **Platforms:** iOS, macOS
 - **Live:** not yet.  Nothing is uploaded to App Store Connect, there is no 5.9.1 record there, and the owner hasn't read this text.
 - **Final release notes commit:** none yet.  The text below is the working copy of 2026-12-25.
-- **Notes:** the text has all of 5.9.1's work, the iCloud Sync work of 2026-12-25 included.  It leads with the advice to update every device that shares libraries, because 5.9 could delete files from iCloud.  3,973 characters on the Mac and 3,974 on iPhone and iPad, of 4,000.
+- **Notes:** the text has all of 5.9.1's work, the iCloud Sync work of 2026-12-25 included.  It leads with the advice to update every device that shares libraries, because 5.9 could delete files from iCloud.  3,982 characters on the Mac and 3,983 on iPhone and iPad, of 4,000.
 - **Where the two differ:** the Mac's text has the Export Conversation line, and the one for iPhone and iPad has the VoiceOver line.  The unlock, recording, Just Once, Illustrate and two-windows lines name the platform's own devices.
 - **Figures:** the actions that need an unlock, and the keyword search results in Japanese, Chinese and Thai, are in `Docs/ai/CLAIMS.json`.  The search results are 20 questions a language against one license text, with the keyword index alone, from a small program on a Mac.  The entries for 5.9's release notes left the register, because their text left the copy.
 - **Promotional text:** unchanged from 5.9 on both platforms.
-- **Languages:** the drafts in `fastlane/metadata-locales-draft/` still have 5.9's release notes and description.
-- **Description, 2026-12-25, both platforms:** three lines changed, because 5.9's said more than the app does.  With Always Allow on, the app sends without asking, and it can't promise to notice every question the files don't answer.  3,998 characters.
+- **Languages, 2026-12-25:** the drafts in `fastlane/metadata-locales-draft/` for de-DE, fr-FR, es-ES, es-MX (a copy of es-ES), pt-BR, ja, zh-Hans and zh-Hant have 5.9.1's release notes on both platforms, and the description's three changed lines.  Each description also says the search models are English models, so finding the right passage is weaker in other languages.  Apple's own names for Private Cloud Compute, Apple Intelligence and iCloud Drive are used where Apple translates them.  To stay under 4,000 characters, the German, French, Spanish and Portuguese notes leave out the last bullets (ALSO, the partial answer, the conversation another device deleted, Local Only deletions, and in French also "#1 question"), and their descriptions leave out "No confident filler" and "It has been a wild journey".  They're drafts, machine-translated and not read by a native speaker, and they aren't in App Store Connect.  Promotional text is unchanged.
+- **Description, 2026-12-25, both platforms:** three lines changed, because 5.9's said more than the app does.  With Always Allow on, the app sends without asking, and it can't promise to notice every question the files don't answer.  3,996 characters.
 
 **Description lines that changed, as they read now:**
 
@@ -226,7 +226,7 @@ Every plan runs the same model: Apple Intelligence on your device, Deep Think, a
 
 THE SHORT VERSION
 
-• If you use iCloud Sync, update every device that shares your libraries.  In 5.9, if iCloud hadn't yet sent a device its list of documents, one sync there could delete from iCloud the files that device didn't know about.  I found it by reading the code and don't know of anyone it happened to.  A device still on 5.9 can do it.
+• If you use iCloud Sync, update the app on every device that shares your libraries.  In 5.9, if iCloud hadn't yet sent a device its list of documents, one sync there could delete from iCloud the files that device didn't know about.  I found it by reading the code and don't know of anyone it happened to.  A device still on 5.9 can do it.
 
 • Files added right after you open the app no longer get passages cut in two.  The ones 5.9 cut stay that way until you delete the document and add its file again.  Rebuild doesn't fix them.
 
@@ -254,7 +254,7 @@ ANSWERS
 
 • Searching for CO2 finds CO₂, and the other way round.
 
-• Standard says so when your documents have nothing on a question.  5.9 answered from what the model knows, with a No Sources label.
+• Standard says so when a search finds nothing in your documents.  5.9 answered from what the model knows, with a No Sources label.
 
 • A range is given whole.  Where the document says "30-35 psi", Deep Think or Maximum could answer "35 psi".
 
@@ -308,7 +308,7 @@ Everything still runs on your device, unless you approve Apple's Private Cloud C
 
 THE SHORT VERSION
 
-• If you use iCloud Sync, update every device that shares your libraries.  In 5.9, if iCloud hadn't yet sent a device its list of documents, one sync there could delete from iCloud the files that device didn't know about.  I found it by reading the code and don't know of anyone it happened to.  A device still on 5.9 can do it.
+• If you use iCloud Sync, update the app on every device that shares your libraries.  In 5.9, if iCloud hadn't yet sent a device its list of documents, one sync there could delete from iCloud the files that device didn't know about.  I found it by reading the code and don't know of anyone it happened to.  A device still on 5.9 can do it.
 
 • Files added right after you open the app no longer get passages cut in two.  The ones 5.9 cut stay that way until you delete the document and add its file again.  Rebuild doesn't fix them.
 
@@ -336,7 +336,7 @@ ANSWERS
 
 • Searching for CO2 finds CO₂, and the other way round.
 
-• Standard says so when your documents have nothing on a question.  5.9 answered from what the model knows, with a No Sources label.
+• Standard says so when a search finds nothing in your documents.  5.9 answered from what the model knows, with a No Sources label.
 
 • A range is given whole.  Where the document says "30-35 psi", Deep Think or Maximum could answer "35 psi".
 

@@ -221,6 +221,8 @@ final class EvidenceThreadStore: Sendable {
             PendingAnswerStore.clear { question in messages.contains { $0.id == question } }
         }
         if FileManager.default.fileExists(atPath: fileURL.path) {
+            WorkspaceSyncService.noteDeletion(
+                of: fileURL, named: id.uuidString, in: containerId, localRoot: root.deletingLastPathComponent())
             try WorkspaceSyncService.coordinatedRemoveItem(at: fileURL)
             logger.debug("Successfully deleted EvidenceThread \(id).")
         }

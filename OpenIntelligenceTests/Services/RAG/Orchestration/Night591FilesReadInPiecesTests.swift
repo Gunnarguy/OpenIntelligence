@@ -385,12 +385,15 @@ final class Night591FilesReadInPiecesTests: XCTestCase {
     /// The two counts come from the waiting work alone for a file read in pieces (`RAGService.learnWords`), as the name
     /// does. The words themselves are checked only where the system tells nouns and verbs apart, since the vocabulary
     /// keeps nothing else: the iOS 27 Simulator has no such model and learns none from any document, where a Mac does
-    /// (measured 2026-12-25).
+    /// (measured 2026-12-25). Xcode Cloud's lists the scheme and tags no word with it, so a word is tried.
     private func assertItsWordsWereLearned(_ library: UUID, file: StaticString = #filePath, line: UInt = #line) async {
         let vocabulary = await ContainerVocabularyService.shared.vocabulary(for: library)
         XCTAssertEqual(vocabulary.documentCount, 1, "documents in the vocabulary", file: file, line: line)
         XCTAssertGreaterThan(vocabulary.chunkCount, 0, "passages in the vocabulary", file: file, line: line)
-        if NLTagger.availableTagSchemes(for: .word, language: .english).contains(.lexicalClass) {
+        let tagger = NLTagger(tagSchemes: [.lexicalClass])
+        let sentence = "The pump moves water."
+        tagger.string = sentence
+        if let word = sentence.range(of: "pump"), tagger.tag(at: word.lowerBound, unit: .word, scheme: .lexicalClass).0 == .noun {
             XCTAssertGreaterThan(vocabulary.termFrequencies["pump"] ?? 0, 0, "vocabulary", file: file, line: line)
         }
         let names = await GazetteerService.shared.matchingTerms(for: "Where is the QBX7 kept?").map(\.term)

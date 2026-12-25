@@ -44,7 +44,7 @@
     {"id": "RouteEvalMetrics", "kind": "model", "path": "OpenIntelligence/Services/Evaluation/RouteEvalMetrics.swift", "line": 233, "match": "struct RouteEvalMetrics: Codable, Sendable {", "status": "VERIFIED", "by": "build"},
     {"id": "test:RetrievalStageMetricsTests.swift", "kind": "test", "path": "OpenIntelligenceTests/Services/Evaluation/RetrievalStageMetricsTests.swift", "line": 1, "match": "//", "status": "VERIFIED", "by": "build"},
     {"id": "test:RouteEvalMetricsTests.swift", "kind": "test", "path": "OpenIntelligenceTests/Services/Evaluation/RouteEvalMetricsTests.swift", "line": 1, "match": "//", "status": "VERIFIED", "by": "build"},
-    {"id": "DebugRAGValidationHarness.stageMetricsLines", "kind": "function", "path": "OpenIntelligence/App/DebugRAGValidationHarness.swift", "line": 493, "match": "private static func stageMetricsLines(", "status": "VERIFIED", "by": "claude 2026-12-24"}
+    {"id": "DebugRAGValidationHarness.stageMetricsLines", "kind": "function", "path": "OpenIntelligence/App/DebugRAGValidationHarness.swift", "line": 493, "match": "private static func stageMetricsLines(", "status": "VERIFIED", "by": "hand 2026-12-24"}
   ],
   "edges": [
     {"from": "RAGEvalRunner", "type": "calls", "to": "RetrievalStageEvaluator.aggregate", "status": "VERIFIED", "evidence": [{"path": "OpenIntelligence/Services/Evaluation/RAGEvalRunner.swift", "line": 44, "match": "RetrievalStageEvaluator.aggregate(perQuery: results.compactMap(\\.stageMetrics))"}], "by": "build", "note": "the call names the type"},
@@ -66,7 +66,7 @@
     {"from": "RAGEvalRunner.evaluate", "type": "depends_on", "to": "RetrievalStageMetrics", "status": "INFERRED", "evidence": [{"path": "OpenIntelligence/Services/Evaluation/RAGEvalRunner.swift", "line": 118, "match": "recall = RetrievalStageMetrics.score("}], "by": "build", "note": "named there"},
     {"from": "RetrievalStageMetrics", "type": "tested_by", "to": "test:RetrievalStageMetricsTests.swift", "status": "INFERRED", "evidence": [{"path": "OpenIntelligenceTests/Services/Evaluation/RetrievalStageMetricsTests.swift", "line": 198, "match": "let metrics = RetrievalStageMetrics.score("}], "by": "build", "note": "the test names it"},
     {"from": "RouteEvalMetrics", "type": "tested_by", "to": "test:RouteEvalMetricsTests.swift", "status": "INFERRED", "evidence": [{"path": "OpenIntelligenceTests/Services/Evaluation/RouteEvalMetricsTests.swift", "line": 132, "match": "let metrics = RouteEvalMetrics.compute(from: [receipt, cleanLocalReceipt])"}], "by": "build", "note": "the test names it"},
-    {"from": "DebugRAGValidationHarness.stageMetricsLines", "type": "calls", "to": "RetrievalStageEvaluator.score", "status": "VERIFIED", "evidence": [{"path": "OpenIntelligence/App/DebugRAGValidationHarness.swift", "line": 532, "match": "let metrics = RetrievalStageEvaluator.score(traces: traces, expectedSources: groundTruth)"}], "by": "claude 2026-12-24", "note": "the call names the type"}
+    {"from": "DebugRAGValidationHarness.stageMetricsLines", "type": "calls", "to": "RetrievalStageEvaluator.score", "status": "VERIFIED", "evidence": [{"path": "OpenIntelligence/App/DebugRAGValidationHarness.swift", "line": 532, "match": "let metrics = RetrievalStageEvaluator.score(traces: traces, expectedSources: groundTruth)"}], "by": "hand 2026-12-24", "note": "the call names the type"}
   ],
   "docs": [],
   "unknowns": [],

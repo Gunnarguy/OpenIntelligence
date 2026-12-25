@@ -118,7 +118,8 @@ final class SecondRoundFixesTests: XCTestCase {
         XCTAssertEqual(
             engine.chatHistory(for: library).map(\.content), ["On the phone", "First answer", "On the Mac", "Second answer"])
 
-        // The next one arrives while a question asked here is being answered: saving the answer keeps both.
+        // The next one arrives while a question asked here is being answered: saving the answer keeps both, and the
+        // answer stays with its question.
         var open = engine.chatHistory(for: library)
         open.append(message(.user, "Asked here", 20))
         engine.persistChatHistory(open, for: library, threadId: thread)
@@ -128,7 +129,7 @@ final class SecondRoundFixesTests: XCTestCase {
         engine.persistChatHistory(open, for: library, threadId: thread)
         XCTAssertEqual(
             try engine.threadStore.getThread(id: thread, containerId: library).messages.map(\.content),
-            ["On the phone", "First answer", "On the Mac", "Second answer", "Asked here", "Mac again", "Answered here"])
+            ["On the phone", "First answer", "On the Mac", "Second answer", "Asked here", "Answered here", "Mac again"])
     }
 
     /// Its question was sent before this device's last save and its answer after, and it reached this device later.
