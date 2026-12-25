@@ -64,7 +64,7 @@ extension DocumentProcessor {
         var keepText: (String) throws -> Void = { _ in }
     }
 
-    func processDocument(at url: URL, chunkOverride: ChunkingOverride? = nil, containerId: UUID? = nil, pageRange: ClosedRange<Int>? = nil, documentId: UUID? = nil, textPiece: TextPiece? = nil) async throws -> (Document, [ProcessedChunk]) {
+    func processDocument(at url: URL, chunkOverride: ChunkingOverride? = nil, containerId: UUID? = nil, pageRange: ClosedRange<Int>? = nil, documentId: UUID? = nil, textPiece: TextPiece? = nil, replacesReadableText: Bool = false) async throws -> (Document, [ProcessedChunk]) {
         let __spProcessDocument = PipelineSignposts.ingestion.beginInterval("ProcessDocument")
         defer { PipelineSignposts.ingestion.endInterval("ProcessDocument", __spProcessDocument) }
         try Task.checkCancellation()
@@ -84,6 +84,8 @@ extension DocumentProcessor {
         Log.info("[DocumentProcessor] Processing \(filename) (\(String(format: "%.2f", fileSizeMB)) MB)", category: .ingestion)
 
     let startTime = Date()
+    // A rebuild passes the id the document already has.
+    let isNewImport = documentId == nil
     let documentId = documentId ?? UUID()
     var pagesProcessed: Int? = nil
     var ocrPagesCount: Int? = nil
@@ -100,11 +102,10 @@ extension DocumentProcessor {
         if documentType == .xml && fileSizeMB > 50 {
             Log.info("[DocumentProcessor] Large XML detected (\(String(format: "%.0f", fileSizeMB)) MB) — using streaming SAX parser", category: .ingestion)
             progressHandler?("streaming large XML…")
-            let processor = StreamingXMLProcessor()
-            processor.progressHandler = { [weak self] msg in
-                self?.progressHandler?(msg)
+            let xmlChunks = try await StreamingXMLProcessor.chunksOffMainActor(ofXMLAt: url) { [weak self] msg in
+                Task { @MainActor [weak self] in self?.progressHandler?(msg) }
             }
-            let xmlChunks = try processor.processLargeXML(at: url)
+            try Task.checkCancellation()
 
             guard !xmlChunks.isEmpty else {
                 throw DocumentProcessingError.emptyDocument
@@ -214,6 +215,15 @@ extension DocumentProcessor {
             pageInfo = structuredResult.pageInfo
             structuredElements = structuredResult.structuredElements
             usedStructuredParsing = structuredResult.usedStructuredParsing
+
+            // Nothing on any page could be read. Such a PDF was listed as Complete with one empty passage
+            // (2026-12-24). A batch of a larger PDF is only part of it, so an empty one says nothing. A PDF listed with
+            // nothing in it is rebuilt as before: refusing it left its library asking for a repair forever.
+            if isNewImport || replacesReadableText, pageRange == nil,
+                Self.hasNothingToRead(text: extractedText, elements: structuredElements)
+            {
+                throw DocumentProcessingError.imageOnlyPDF
+            }
 
             if usedStructuredParsing {
                 let tableCount = structuredElements.filter { $0.elementType == "table" }.count
@@ -481,7 +491,10 @@ extension DocumentProcessor {
             Task { @MainActor in
                 HardwareTelemetryState.shared.pulse(.textChunking, intensity: 0.75, duration: 0.4)
             }
-            let pageMapping = pageInfo.pageTextRanges.isEmpty ? nil : pageInfo.pageTextRanges
+            // Placed in the text being chunked. The ranges made at extraction counted the page breaks that are gone from
+            // it, and began at page 1 in every batch, so a passage could name an earlier page (2026-12-24).
+            let pageMapping =
+                pageInfo.pageTextRanges.isEmpty ? nil : Self.pageRanges(of: pageTextsFromSentinel, in: chunkableText)
             // Off the main actor since 5.7, with progress. On the main actor a large text file
             // froze the screen for as long as chunking took, the status never moved, Cancel could
             // not be tapped, and iOS ended the app when a scene update waited ten seconds.

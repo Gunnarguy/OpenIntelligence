@@ -31,8 +31,10 @@ extension DocumentLibraryView {
             return
         }
         #if os(macOS)
-        MacDocumentImportPanel.present(folderFileLimit: folderFileRoom) { urls in
-            reviewAndEnqueueDocuments(urls)
+        let room = folderFileRoom
+        let library = libraryForNewFiles
+        MacDocumentImportPanel.present(folderFileLimit: room) { staged in
+            if let staged { takeStaged(staged, folderLimit: room, into: library) }
         }
         #else
         showingFilePicker = true
@@ -59,65 +61,140 @@ extension DocumentLibraryView {
             return false
         }
 
-        let staged = ImportedFileStaging.copyIntoWorkspaceExpandingFolders(fileURLs, limit: folderFileRoom, via: "drop")
-        guard !staged.isEmpty else { return false }
+        let room = folderFileRoom
+        #if os(macOS)
+            // Copied off the main actor, so the window keeps working while files still in iCloud are downloaded.
+            let library = libraryForNewFiles
+            Task { @MainActor in
+                let staged = await ImportedFileStaging.stageExpandingFoldersOffMainActor(
+                    fileURLs, limit: room, via: "drop")
+                takeStaged(staged, folderLimit: room, into: library)
+            }
+            return true
+        #else
+            // Copied before returning: the access a drop gives is only certain until then.
+            let staged = ImportedFileStaging.copyIntoWorkspaceExpandingFolders(fileURLs, limit: room, via: "drop")
+            takeStaged(staged, folderLimit: room)
+            return !staged.files.isEmpty
+        #endif
+    }
 
-        reviewAndEnqueueDocuments(staged)
-        return true
+    /// Runs the import review on what was copied in and says what wasn't: in the review's own alert when it needs one,
+    /// since only one alert can be up at a time, and in an alert of its own otherwise. `library` is the one that was open
+    /// when the files were chosen, or nil for the open one.
+    @MainActor
+    func takeStaged(_ staged: ImportedFileStaging.Staged, folderLimit: Int = 500, into library: UUID? = nil) {
+        let shortfall = staged.shortfall(folderLimit: folderLimit)
+        if staged.files.isEmpty {
+            show(DocumentsNotice(title: "Nothing Was Added", detail: shortfall.joined(separator: "\n\n")))
+        } else {
+            reviewAndEnqueueDocuments(staged.files, into: library, notAdded: shortfall)
+        }
+    }
+
+    /// Shows a notice, or keeps it until the alert on screen has been answered.
+    @MainActor
+    func show(_ next: DocumentsNotice) {
+        if documentsAlertIsUp {
+            waitingAlerts.append(.notice(next))
+            showNextWaitingAlert()
+        } else {
+            notice = next
+        }
+    }
+
+    /// Shows what has waited longest, if the alert before it has closed. An alert set while another is closing is often
+    /// missed, as with the new library's storage question, hence the short wait.
+    @MainActor
+    func showNextWaitingAlert() {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !waitingAlerts.isEmpty, !showingImportReview, notice == nil else { return }
+            // A review that closed with no answer still holds its files, so it's asked again first.
+            guard pendingImportReview == nil else {
+                showingImportReview = true
+                return
+            }
+            switch waitingAlerts.removeFirst() {
+            case .notice(let next):
+                notice = next
+            case .review(let files, let library, let notAdded):
+                reviewAndEnqueueDocuments(files, into: library, notAdded: notAdded)
+            }
+        }
     }
 
     /// Files another app handed over, already copied into the app. They get the same plan check
     /// and import review as a picked or dropped file. When the plan has no room, the copies are
-    /// removed so they do not stay in the app's storage unimported.
+    /// removed so they do not stay in the app's storage unimported. A file "Open in" handed over keeps its viewing copy.
     @MainActor
-    func importOpenedFiles(_ staged: [URL], into library: UUID? = nil) {
+    func importOpenedFiles(_ staged: [URL], into library: UUID? = nil, notAdded: [String] = []) {
         guard !staged.isEmpty else { return }
         guard entitlementStore.canAddDocument(currentCount: ragService.countedDocumentCount) else {
             staged.forEach { try? FileManager.default.removeItem(at: $0) }
             presentPlanSheet(for: .documentLimit)
             return
         }
-        reviewAndEnqueueDocuments(staged, into: library)
+        reviewAndEnqueueDocuments(staged, into: library, notAdded: notAdded)
     }
 
     /// Files "Open in" handed over: the plan check first, as for any import, then the viewer. Files
-    /// that come while it is open join it.
+    /// that come while it is open join it. With no room the copies stay, since one can be the only copy on the device,
+    /// and a later launch with room shows them again (`ImportedFileStaging.leftFromAnEarlierRun`).
     @MainActor
     func showOpenedFiles(_ staged: [URL]) {
         guard entitlementStore.canAddDocument(currentCount: ragService.countedDocumentCount) else {
-            ImportedFileStaging.discardViewingCopies(staged)
             presentPlanSheet(for: .documentLimit)
             return
         }
-        openedFiles.append(contentsOf: staged)
+        var files = openedFiles
+        for file in staged where !files.contains(file) { files.append(file) }
+        openedFiles = files
         showingOpenedFiles = true
     }
 
     /// When the viewer closes: Add to Library copies the files into the library's folder and runs the
-    /// usual import review on them; Don't Add removes the app's copies. The viewing copies are kept when
-    /// any file could not be copied, so nothing is lost.
+    /// usual import review on them; Don't Add removes the app's copies. Either is about the files that were on screen,
+    /// and one that came while the viewer was closing is shown next. Each viewing copy is kept until its own file is
+    /// queued (`enqueueDocumentIngestion`), so nothing is lost.
     @MainActor
     func finishOpenedFiles() {
-        let files = openedFiles
+        let files = OpenedFilesSheet.takeAnswered(from: openedFiles)
         let add = addOpenedFiles
         let library = openedFilesLibraryId
-        openedFiles = []
-        addOpenedFiles = false
-        openedFilesLibraryId = nil
-        guard add else {
-            ImportedFileStaging.discardViewingCopies(files)
+        guard !files.isEmpty else {
+            // Closed with nothing tapped: the copies stay, and a later launch shows them again.
+            if !showingOpenedFiles { openedFiles = [] }
             return
         }
+        let later = openedFiles.filter { !files.contains($0) }
+        openedFiles = []
+        showingOpenedFiles = false
+        addOpenedFiles = false
+        openedFilesLibraryId = nil
+        if !add { ImportedFileStaging.discardViewingCopies(files) }
+        guard add || !later.isEmpty else { return }
         Task { @MainActor in
-            let inWorkspace = await ImportedFileStaging.copyIntoWorkspaceOffMainActor(files)
-            if inWorkspace.count == files.count {
-                ImportedFileStaging.discardViewingCopies(files)
-            } else {
-                Log.error(
-                    "[OpenIn] \(files.count - inWorkspace.count) opened file(s) could not be copied into the library; the copies are kept",
-                    category: .ingestion)
-            }
-            importOpenedFiles(inWorkspace, into: library)
+            if add { await addOpened(files, to: library) }
+            guard !later.isEmpty else { return }
+            // The review of what was added is an alert, and the viewer can't open over one.
+            while documentsAlertIsUp { try? await Task.sleep(for: .milliseconds(300)) }
+            showOpenedFiles(later)
+        }
+    }
+
+    @MainActor
+    private func addOpened(_ files: [URL], to library: UUID?) async {
+        let staged = await ImportedFileStaging.stageOpened(files)
+        if !staged.failures.isEmpty {
+            Log.error(
+                "[OpenIn] \(staged.failures.count) opened file(s) could not be copied into the library; the copies are kept",
+                category: .ingestion)
+        }
+        if staged.files.isEmpty {
+            takeStaged(staged)
+        } else {
+            importOpenedFiles(staged.files, into: library, notAdded: staged.shortfall(folderLimit: 500))
         }
     }
 
@@ -125,18 +202,34 @@ extension DocumentLibraryView {
     private func enqueueDocumentIngestion(_ urls: [URL], into library: UUID? = nil) {
         guard !urls.isEmpty else { return }
         DSHaptics.drop()  // Files dropped/selected feedback
+        ImportedFileStaging.release(urls)
+        // A file past the plan's room fails in the queue, so its viewing copy stays.
+        let count = ragService.countedDocumentCount
+        var viewed: [URL] = []
+        for (place, url) in urls.enumerated() where entitlementStore.canAddDocument(currentCount: count + place) {
+            viewed += ImportedFileStaging.viewingCopies(behind: [url])
+        }
         ragService.enqueueDocuments(urls, containerId: library)
+        // The queue is saved by now, so these files are imported even if the app closes here.
+        ImportedFileStaging.discardViewingCopies(viewed)
         Task { @MainActor in
             onboardingStore.markSamplesImported()
         }
     }
 
+    /// `notAdded` says which files of the same choice or drop couldn't be brought in, if any.
     @MainActor
-    func reviewAndEnqueueDocuments(_ urls: [URL], into library: UUID? = nil) {
+    func reviewAndEnqueueDocuments(_ urls: [URL], into library: UUID? = nil, notAdded: [String] = []) {
         guard !urls.isEmpty else { return }
 
-        let review = DocumentImportReview(urls: urls)
+        let review = DocumentImportReview(urls: urls, notAdded: notAdded)
         if review.needsReview {
+            ImportedFileStaging.hold(urls)
+            guard !documentsAlertIsUp else {
+                waitingAlerts.append(.review(files: urls, library: library ?? libraryForNewFiles, notAdded: notAdded))
+                showNextWaitingAlert()
+                return
+            }
             pendingImportURLs = urls
             pendingImportLibraryId = library
             pendingImportReview = review
@@ -145,15 +238,22 @@ extension DocumentLibraryView {
         }
 
         enqueueDocumentIngestion(urls, into: library)
+        if !notAdded.isEmpty {
+            show(DocumentsNotice(title: "Some Files Weren't Added", detail: notAdded.joined(separator: "\n\n")))
+        }
     }
 
+    /// Imports the reviewed files that can be read. The copies of the others, which the review said are left out, go, as
+    /// Cancel removes them all.
     @MainActor
     func confirmPendingImport() {
-        let urls = pendingImportURLs
+        let urls = pendingImportReview?.importable ?? pendingImportURLs
+        let leftOut = pendingImportReview?.unreadable ?? []
         let library = pendingImportLibraryId
         pendingImportURLs = []
         pendingImportLibraryId = nil
         pendingImportReview = nil
+        leftOut.forEach { try? FileManager.default.removeItem(at: $0) }
         enqueueDocumentIngestion(urls, into: library)
     }
 
@@ -173,6 +273,19 @@ extension DocumentLibraryView {
         guard !isImportingSamples else { return }
         sampleImportError = nil
         sampleImportStatusMessage = nil
+
+        // Nothing is imported when no guide is missing, so the library that has them is opened instead. Through 5.9 this
+        // said "imported successfully" and the open library stayed empty (2026-12-24).
+        if let library = SampleDocumentManager.shared.libraryWithEveryGuide(in: ragService) {
+            onboardingStore.markSamplesImported()
+            containerService.setActive(library)
+            return
+        }
+        // Every guide is recorded in a library this device doesn't list yet, so importing would add nothing.
+        guard !SampleDocumentManager.shared.everyGuideIsRecorded(in: ragService) else {
+            sampleImportStatusMessage = "The guides are in a library that isn't on this device yet."
+            return
+        }
 
         // The guides use none of the plan's documents (5.8): they go in their own library, which counts toward neither
         // limit, so importing them needs no room. Through 5.7 they took three of a free plan's five.
@@ -195,7 +308,7 @@ extension DocumentLibraryView {
         // The guide library isn't one of the plan's libraries (5.8).
         let currentCount = containerService.countedLibraryCount
         guard entitlementStore.canAddLibrary(currentCount: currentCount) else {
-            presentPlanSheet(for: .libraryCreation)
+            presentLibraryLimit()
             return
         }
 
@@ -205,6 +318,20 @@ extension DocumentLibraryView {
         pendingNewLibraryName = ""
         shouldShowStorageChoiceAfterDismissal = false
         showingNewLibraryPrompt = true
+    }
+
+    /// The plans, or on Lifetime, which has the most libraries a plan gives, the number itself: the plans screen has
+    /// nothing left to sell there and doesn't say the limit is reached.
+    @MainActor
+    private func presentLibraryLimit() {
+        guard entitlementStore.effectiveTier == .lifetime else {
+            presentPlanSheet(for: .libraryCreation)
+            return
+        }
+        show(
+            DocumentsNotice(
+                title: "You Have \(entitlementStore.libraryLimit) Libraries",
+                detail: "That's the most any plan has. Delete one to make room for another."))
     }
 
     @MainActor
@@ -235,7 +362,7 @@ extension DocumentLibraryView {
             )
         } catch is LibraryQuotaError {
             pendingNewLibraryName = ""
-            presentPlanSheet(for: .libraryCreation)
+            presentLibraryLimit()
             return
         } catch {
             pendingNewLibraryName = ""
@@ -248,7 +375,7 @@ extension DocumentLibraryView {
 
         if syncMode == .iCloudShared {
             Task { @MainActor in
-                await publishExplicitICloudOptIn(libraryName: newContainer.name)
+                await publishExplicitICloudOptIn(library: newContainer.id, libraryName: newContainer.name)
             }
         }
     }
@@ -259,57 +386,104 @@ extension DocumentLibraryView {
         _ syncMode: LibrarySyncMode,
         confirmed: Bool = false
     ) {
-        guard container.syncMode != syncMode else { return }
+        // The guide library stays on each device whatever the plan (`ContainerService.updateContainer`).
+        guard container.syncMode != syncMode, !containerService.isGuideLibrary(container.id) else { return }
 
         if syncMode == .iCloudShared, !hasICloudSyncAccess {
             presentPlanSheet(for: .iCloudSync)
             return
         }
 
-        // Leaving iCloud removes this library's copy from iCloud. Ask first.
+        // Leaving iCloud takes this library's copy out of iCloud. Ask first.
         if syncMode == .localOnly, container.syncMode == .iCloudShared, !confirmed {
             pendingLocalOnlyLibrary = container
             return
         }
 
+        guard syncMode == .iCloudShared else {
+            Task { @MainActor in await moveOffICloud(container) }
+            return
+        }
         var updatedContainer = container
         updatedContainer.syncMode = syncMode
+        workspaceSyncService.noteSyncModeChosen(syncMode, for: container.id)
         containerService.updateContainer(updatedContainer)
-
         Task { @MainActor in
-            if syncMode == .iCloudShared {
-                await publishExplicitICloudOptIn(libraryName: updatedContainer.name)
-            } else {
-                isRefreshingSharedWorkspace = true
-                defer { isRefreshingSharedWorkspace = false }
+            await publishExplicitICloudOptIn(library: updatedContainer.id, libraryName: updatedContainer.name)
+        }
+    }
 
-                _ = await workspaceSyncService.reconfigureIfNeeded()
-                containerService.reloadFromDisk()
-                ragService.reloadWorkspaceData()
+    /// The library stays iCloud Sync until its files have been checked (`WorkspaceSyncService.moveLibraryOffICloud`).
+    @MainActor
+    private func moveOffICloud(_ library: KnowledgeContainer) async {
+        isRefreshingSharedWorkspace = true
+        sharedWorkspaceRefreshMessage = "Checking that all of \(library.name) is on this device..."
+        defer { isRefreshingSharedWorkspace = false }
 
-                sharedWorkspaceRefreshMessage = "\(updatedContainer.name) is now Local Only and stays on this device."
-            }
+        let outcome = await workspaceSyncService.moveLibraryOffICloud(library) {
+            containerService.setLocalOnly(library.id)
+        }
+        _ = await workspaceSyncService.reconfigureIfNeeded()
+        containerService.reloadFromDisk()
+        ragService.reloadWorkspaceData()
+        sharedWorkspaceRefreshMessage = outcome
+    }
+
+    /// Adds the libraries found in iCloud to this device, as many as the plan has room for.
+    @MainActor
+    func addLibrariesFromICloud() {
+        guard !isRefreshingSharedWorkspace else { return }
+        guard !ragService.importHoldsBackReload else {
+            sharedWorkspaceRefreshMessage = "Finish the current import before adding libraries from iCloud."
+            return
+        }
+        isRefreshingSharedWorkspace = true
+        sharedWorkspaceRefreshMessage = nil
+        Task { @MainActor in
+            defer { isRefreshingSharedWorkspace = false }
+            _ = await workspaceSyncService.connectExistingICloudLibraries()
+            containerService.reloadFromDisk()
+            ragService.reloadWorkspaceData()
+            sharedWorkspaceRefreshMessage = workspaceSyncService.isUsingSharedWorkspace
+                ? "Libraries from iCloud were added here, and they stay in sync."
+                : workspaceSyncService.lastErrorMessage ?? workspaceSyncService.statusMessage
         }
     }
 
     @MainActor
-    private func publishExplicitICloudOptIn(libraryName: String) async {
+    private func publishExplicitICloudOptIn(library: UUID, libraryName: String) async {
         guard !isRefreshingSharedWorkspace else { return }
 
         isRefreshingSharedWorkspace = true
         sharedWorkspaceRefreshMessage = nil
         defer { isRefreshingSharedWorkspace = false }
 
+        // While a pass runs, that call returns at once and the running pass has not looked at this library, so what is
+        // said below could be untrue (2026-12-24).
+        while workspaceSyncService.isReconfigureInProgress, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(200))
+        }
         _ = await workspaceSyncService.reconfigureForExplicitICloudOptIn()
 
         containerService.reloadFromDisk()
         ragService.reloadWorkspaceData()
 
-        if workspaceSyncService.isUsingSharedWorkspace {
+        if let kept = keptLocalMessage(for: [library]) {
+            sharedWorkspaceRefreshMessage = kept
+        } else if workspaceSyncService.isUsingSharedWorkspace {
             sharedWorkspaceRefreshMessage = "\(libraryName) now syncs through iCloud Sync."
         } else {
             sharedWorkspaceRefreshMessage = workspaceSyncService.lastErrorMessage ?? workspaceSyncService.statusMessage
         }
+    }
+
+    /// Why libraries asked to sync are Local Only after the pass that ran, or nil when they sync. Another device deleted
+    /// them from iCloud. Read from the libraries, because a repeat pass clears `lastErrorMessage` (2026-12-24).
+    @MainActor
+    func keptLocalMessage(for libraries: Set<UUID>) -> String? {
+        guard hasICloudSyncAccess else { return nil }
+        return WorkspaceSyncService.keptLocalMessage(
+            containerService.containers.filter { libraries.contains($0.id) && $0.syncMode != .iCloudShared }.map(\.name))
     }
 
     @MainActor
@@ -324,36 +498,21 @@ extension DocumentLibraryView {
                 isRefreshingSharedWorkspace = true
                 sharedWorkspaceRefreshMessage = nil
             }
-            // A deletion still in its undo seconds runs first (5.7): its documents are out of the list.
-            await ragService.commitPendingRemovals()
-
-            // Their queued imports go too (5.8), as `LibraryDeletion` does: left queued, one ran after its library was
-            // gone, and through the first 5.8 builds that put it in the open library.
-            for containerId in targetContainerIDs {
-                await ragService.cancelAndPurgeIngestion(for: containerId)
+            // Through `LibraryDeletion`, which refuses the person's only library before it touches a document. Through 5.9
+            // this emptied it, kept it and said it was deleted (2026-12-24).
+            var deleted = 0
+            var kept: [String] = []
+            for library in containerService.containers.filter({ targetContainerIDs.contains($0.id) }) {
+                let outcome = await LibraryDeletion.delete(
+                    library,
+                    ragService: ragService,
+                    containerService: containerService,
+                    workspaceSyncService: workspaceSyncService,
+                    iCloudCopyIsGone: true
+                )
+                if outcome == .deleted { deleted += 1 } else { kept.append(library.name) }
             }
-
-            let docsToRemove = await MainActor.run {
-                ragService.documents.filter { document in
-                    guard let containerId = document.containerId else { return false }
-                    return targetContainerIDs.contains(containerId)
-                }
-            }
-
-            for doc in docsToRemove {
-                try? await ragService.removeDocument(doc)
-            }
-
-            await MainActor.run {
-                for containerId in targetContainerIDs {
-                    containerService.deleteContainer(id: containerId)
-                    LibraryVisualizationEngine.shared.invalidateCache(for: containerId)
-                }
-            }
-
-            for containerId in targetContainerIDs {
-                await EntityIndexService.shared.removeContainer(containerId)
-            }
+            let message = Self.conflictDeletionMessage(deleted: deleted, kept: kept)
 
             _ = await workspaceSyncService.reconfigureIfNeeded()
 
@@ -361,11 +520,22 @@ extension DocumentLibraryView {
                 containerService.reloadFromDisk()
                 ragService.reloadWorkspaceData()
                 isRefreshingSharedWorkspace = false
-                sharedWorkspaceRefreshMessage = targetContainerIDs.count == 1
-                    ? "Deleted the library removed from iCloud on this device too."
-                    : "Deleted the libraries removed from iCloud on this device too."
+                sharedWorkspaceRefreshMessage = message
             }
         }
+    }
+
+    /// What Delete Here Too did: the libraries it deleted, and the person's only library, which it can't.
+    static func conflictDeletionMessage(deleted: Int, kept: [String]) -> String? {
+        var parts: [String] = []
+        if deleted > 0 {
+            parts.append(
+                deleted == 1
+                    ? "Deleted the library removed from iCloud on this device too."
+                    : "Deleted the libraries removed from iCloud on this device too.")
+        }
+        parts += kept.map { "\($0) is your only library, so it wasn't deleted." }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
     /// Reads the documentation cache size.
@@ -422,7 +592,7 @@ extension DocumentLibraryView {
             case .iCloudDeleteFailed(let message):
                 sharedWorkspaceRefreshMessage = message
             case .refusedLastLibrary:
-                sharedWorkspaceRefreshMessage = "\(container.name) is your only library, so it was not deleted."
+                sharedWorkspaceRefreshMessage = "\(container.name) is your only library, so it wasn't deleted."
             }
         }
     }

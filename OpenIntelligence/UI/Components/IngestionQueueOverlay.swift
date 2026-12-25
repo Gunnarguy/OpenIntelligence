@@ -371,36 +371,69 @@ struct IngestionQueueOverlay: View {
         case .queued: return 1
         case .loading, .transcribing, .extracting, .chunking, .analyzing, .embedding, .storing,
              .adapting, .reindexing, .indexing: return 0
-        case .complete, .cancelled, .failed: return 2
+        case .failed: return 2
+        case .complete, .cancelled: return 3
         }
+    }
+
+    /// Five rows, and when nothing is importing here the failed files past them too, up to 25 rows: a failed file's name
+    /// and reason are nowhere else. Paused files and another device's can fill the first five.
+    var listedItems: [IngestionItem] {
+        let sorted = sortedItems
+        let firstRows = Array(sorted.prefix(5))
+        guard runningItems.isEmpty else { return firstRows }
+        return firstRows + sorted.dropFirst(5).filter { $0.stage == .failed }.prefix(20)
     }
 
     private var activeCount: Int {
         shownItems.filter { !$0.stage.isTerminal }.count
     }
 
+    /// The files Pause would stop: not the paused ones, not another device's, and not a rebuild's document that
+    /// finishes first after Pause or Cancel.
+    private var runningItems: [IngestionItem] {
+        let device = WorkspaceSyncService.currentDeviceID()
+        return shownItems.filter {
+            !$0.stage.isTerminal && $0.stage != .paused && !RAGService.isAnotherDevicesItem($0, device: device)
+                && RAGService.rebuildsInHand[$0.id]?.finishesFirst != true
+        }
+    }
+
+    /// The files the title, the status and the totals are about. A file that failed in an earlier import keeps its row
+    /// until the panel is closed, and counted here it ended an import that worked on "Upload failed" (2026-12-24).
+    private var countedItems: [IngestionItem] {
+        shownItems.filter { !RAGService.failedInEarlierImports.contains($0.id) }
+    }
+
+    /// How many files failed in an earlier import, once theirs are the only rows left.
+    private var earlierFailuresLeft: Int {
+        countedItems.isEmpty ? shownItems.count : 0
+    }
+
     /// Three or more files, or a file of 50 pages or 10 MB, still importing, and asked for by the person (not a
     /// watched folder's): the import the tour's Pause tip is for.
     private var isLargeImport: Bool {
         guard !isAutomatic, !hasPausedItems else { return false }
-        let running = shownItems.filter { !$0.stage.isTerminal }
+        let running = runningItems
         return running.count >= 3 || running.contains { $0.metrics.pageCount >= 50 || $0.metrics.fileSizeMB >= 10 }
     }
 
     private var completedCount: Int {
-        shownItems.filter { $0.stage == .complete }.count
+        countedItems.filter { $0.stage == .complete }.count
     }
 
     private var failedCount: Int {
-        shownItems.filter { $0.stage == .failed }.count
+        countedItems.filter { $0.stage == .failed }.count
     }
 
     private var cancelledCount: Int {
-        shownItems.filter { $0.stage == .cancelled }.count
+        countedItems.filter { $0.stage == .cancelled }.count
     }
 
+    /// Whether closing the panel stops anything. Another device's import goes on there.
     private var hasCancelableItems: Bool {
-        shownItems.contains { !$0.stage.isTerminal }
+        let device = WorkspaceSyncService.currentDeviceID()
+        return shownItems.contains { !$0.stage.isTerminal && !RAGService.isAnotherDevicesItem($0, device: device) }
     }
 
     private var pausedItems: [IngestionItem] {
@@ -415,7 +448,7 @@ struct IngestionQueueOverlay: View {
 
     private var totalMetrics: AggregatedMetrics {
         var agg = AggregatedMetrics()
-        for item in shownItems {
+        for item in countedItems {
             let m = item.metrics
             agg.totalFiles += 1
             agg.totalChunks += m.chunkCount
@@ -461,7 +494,7 @@ struct IngestionQueueOverlay: View {
             return .orange
         }
         if activeCount == 0 {
-            if failedCount > 0 {
+            if failedCount > 0 || earlierFailuresLeft > 0 {
                 return .red
             }
             if cancelledCount > 0 {
@@ -478,7 +511,8 @@ struct IngestionQueueOverlay: View {
 
     /// The panel itself, drawn only while it is visible (`body`).
     private var panel: some View {
-        let visibleItems = Array(sortedItems.prefix(5))
+        let visibleItems = listedItems
+        let thisDevice = WorkspaceSyncService.currentDeviceID()
         let hiddenCount = max(0, shownItems.count - visibleItems.count)
 
         return VStack(alignment: .leading, spacing: isMinimized ? 0 : DSSpacing.lg) {
@@ -501,7 +535,7 @@ struct IngestionQueueOverlay: View {
                                 TotalsSummaryCard(
                                     metrics: totalMetrics,
                                     completedCount: completedCount,
-                                    totalCount: shownItems.count
+                                    totalCount: countedItems.count
                                 )
                             }
 
@@ -509,13 +543,15 @@ struct IngestionQueueOverlay: View {
                                 ForEach(visibleItems) { item in
                                     IngestionQueueRow(
                                         item: item,
-                                        onCancel: item.stage.isTerminal ? nil : { onCancelItem?(item.id) }
+                                        onCancel: item.stage.isTerminal
+                                            || RAGService.isAnotherDevicesItem(item, device: thisDevice)
+                                            ? nil : { onCancelItem?(item.id) }
                                     )
                                 }
                             }
 
                             if hiddenCount > 0 {
-                                Text("+\(hiddenCount) more files in queue")
+                                Text(hiddenCount == 1 ? "+1 more file" : "+\(hiddenCount) more files")
                                     .scaledFont(size: 11, weight: .medium)
                                     .monospacedDigit()
                                     .foregroundStyle(DSColors.secondaryText)
@@ -664,7 +700,7 @@ struct IngestionQueueOverlay: View {
                 .minimumScaleFactor(0.8)
                 .truncationMode(.tail)
 
-            if !isMinimized {
+            if showsStatusLine(minimized: isMinimized) {
                 Text(statusLine)
                     .scaledFont(size: 11, weight: .medium)
                     .monospacedDigit()
@@ -679,9 +715,9 @@ struct IngestionQueueOverlay: View {
 
     /// The header shows the import's own controls while files are importing (5.7): Pause, and the processing mode while
     /// the panel is open. Paused, the panel under the header has Continue and Discard in words, which the header
-    /// repeated as two unlabeled circles.
-    private var showsImportControls: Bool {
-        activeCount > 0 && !hasPausedItems
+    /// repeated as two unlabeled circles. A file added after a pause imports beside the paused ones, so it has them too.
+    var showsImportControls: Bool {
+        !runningItems.isEmpty
     }
 
     private var importControls: some View {
@@ -787,8 +823,12 @@ struct IngestionQueueOverlay: View {
                         .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(hasCancelableItems ? "Stop and dismiss ingestion" : "Dismiss ingestion summary")
-            .accessibilityHint(hasCancelableItems ? "Stops the current queue and prevents automatic restoration of these items." : "Closes the completed ingestion summary.")
+            .accessibilityLabel(hasCancelableItems ? "Stop the import and close this panel" : "Close the import summary")
+            .accessibilityHint(
+                hasCancelableItems
+                    ? "Stops the work on these files, so it doesn't resume later."
+                    : activeCount > 0
+                        ? "Closes this panel. The import on your other device goes on." : "Closes this panel.")
             .tour(.importStop, in: Tour.importQueue, when: hasCancelableItems && !isMinimized)
             }
         }
@@ -806,8 +846,8 @@ struct IngestionQueueOverlay: View {
                 VStack(alignment: .leading, spacing: DSSpacing.xxs) {
                     Text(
                         pausedByPerson
-                            ? (pausedItems.count == 1 ? "Upload paused" : "\(pausedItems.count) uploads paused")
-                            : (pausedItems.count == 1 ? "Interrupted upload paused" : "\(pausedItems.count) interrupted uploads paused"))
+                            ? (pausedItems.count == 1 ? "Import paused" : "\(pausedItems.count) imports paused")
+                            : (pausedItems.count == 1 ? "Interrupted import paused" : "\(pausedItems.count) interrupted imports paused"))
                         .scaledFont(size: 13, weight: .bold)
                         .monospacedDigit()
                         .foregroundStyle(DSColors.primaryText)
@@ -816,7 +856,7 @@ struct IngestionQueueOverlay: View {
                     Text(
                         pausedByPerson
                             ? "Continue picks up where it stopped. A file that isn't saved in pieces starts over."
-                            : "Continue processing or discard the saved queue.")
+                            : "Continue the import, or discard the files still waiting.")
                         .scaledFont(size: 11, weight: .medium)
                         // The label color on the orange tint, where gray measured 4.48 to 1 (5.7).
                         .foregroundStyle(DSColors.primaryText)
@@ -877,13 +917,23 @@ struct IngestionQueueOverlay: View {
         .clipShape(RoundedRectangle(cornerRadius: DSCorners.card, style: .continuous))
     }
 
-    private var statusLine: String {
+    /// Minimized, only while files import beside paused ones: the title is about the import, so this line is what says
+    /// that some are waiting.
+    func showsStatusLine(minimized: Bool) -> Bool {
+        !minimized || (hasPausedItems && !runningItems.isEmpty)
+    }
+
+    var statusLine: String {
         if hasPausedItems {
             let count = pausedItems.count
-            return count == 1 ? "1 upload waiting for a decision" : "\(count) uploads waiting for a decision"
+            let running = runningItems.count
+            if running > 0 { return "\(running) importing • \(count) paused" }
+            return count == 1 ? "1 import waiting for a decision" : "\(count) imports waiting for a decision"
         }
 
-        let total = shownItems.count
+        if earlierFailuresLeft > 0 { return "Not part of the last import" }
+
+        let total = countedItems.count
         let completed = completedCount
         var segments = ["\(completed)/\(total) complete"]
         if cancelledCount > 0 {
@@ -895,32 +945,35 @@ struct IngestionQueueOverlay: View {
         return segments.joined(separator: " • ")
     }
 
-    private var headerTitle: String {
-        if hasPausedItems {
-            return pausedByPerson ? "Uploads paused" : "Resume interrupted upload?"
+    var headerTitle: String {
+        if hasPausedItems, runningItems.isEmpty {
+            return pausedByPerson ? "Imports paused" : "Resume interrupted import?"
         }
 
         if activeCount > 0 {
-            return "Processing uploads"
+            return ImportProgress.isRebuild(countedItems) ? "Rebuilding a library" : "Processing files"
+        }
+        if earlierFailuresLeft > 0 {
+            return earlierFailuresLeft == 1 ? "1 earlier import failed" : "\(earlierFailuresLeft) earlier imports failed"
         }
         if failedCount > 0 {
-            return "Upload failed"
+            return ImportProgress.isRebuild(countedItems) ? "Rebuild failed" : "Import failed"
         }
         if cancelledCount > 0 {
-            return "Upload cancelled"
+            return ImportProgress.isRebuild(countedItems) ? "Rebuild cancelled" : "Import cancelled"
         }
-        return "Upload complete"
+        return "Finished"
     }
 
     private var headerIcon: String {
-        if hasPausedItems {
+        if hasPausedItems, runningItems.isEmpty {
             return "pause.circle.fill"
         }
 
         if activeCount > 0 {
             return "tray.and.arrow.down.fill"
         }
-        if failedCount > 0 {
+        if failedCount > 0 || earlierFailuresLeft > 0 {
             return "xmark.octagon.fill"
         }
         if cancelledCount > 0 {
@@ -1310,7 +1363,6 @@ private struct IngestionQueueRow: View {
                     statBox(value: "\(m.maxChunkWords)", unit: "w", label: "Max")
                 }
                 chunkingAtomicInfo(m)
-                chunkingBoundaries(m)
                 if m.chunkingTimeMs > 0 {
                     timingBadge(label: "Chunking", ms: m.chunkingTimeMs, throughput: Double(m.chunkCount) / (Double(m.chunkingTimeMs) / 1000.0), unit: "chk/s")
                 }
@@ -1340,26 +1392,9 @@ private struct IngestionQueueRow: View {
     }
 
     @ViewBuilder
-    private func chunkingBoundaries(_ m: PipelineMetrics) -> some View {
-        if m.sectionsDetected > 0 || m.topicBoundaries > 0 || m.embeddingBoundaries > 0 {
-            VStack(alignment: .leading, spacing: DSSpacing.xs) {
-                Text("BOUNDARIES").scaledFont(size: 8, weight: .bold, design: .monospaced).foregroundStyle(DSColors.readable(DSColors.accent))
-                HStack(spacing: DSSpacing.sm) {
-                    if m.sectionsDetected > 0 { boundaryItem(icon: "list.bullet.indent", value: m.sectionsDetected, label: "Sections", desc: "Heading") }
-                    if m.topicBoundaries > 0 { boundaryItem(icon: "arrow.triangle.branch", value: m.topicBoundaries, label: "Topics", desc: "TF-IDF") }
-                    if m.embeddingBoundaries > 0 { boundaryItem(icon: "waveform.path.ecg", value: m.embeddingBoundaries, label: "∇Sim", desc: "Cosine") }
-                }
-            }
-            .padding(DSSpacing.xs)
-            .background(DSColors.accent.opacity(0.05))
-            .clipShape(RoundedRectangle(cornerRadius: DSCorners.chip, style: .continuous))
-        }
-    }
-
-    @ViewBuilder
     private func corpusIntelligenceSection(_ m: PipelineMetrics) -> some View {
         if m.isAutoAdaptive || m.vocabularyRichness > 0 || m.entitiesExtracted > 0 {
-            detailSection(title: "🧠 Corpus Intel", icon: "brain") {
+            detailSection(title: "🧠 Document analysis", icon: "brain") {
                 corpusMetrics(m)
                 corpusEntities(m)
                 if m.analysisTimeMs > 0 { timingBadge(label: "Analysis", ms: m.analysisTimeMs, throughput: nil, unit: nil) }
@@ -1619,23 +1654,6 @@ private struct IngestionQueueRow: View {
         .padding(.vertical, DSSpacing.xxs)
         .background(DSColors.surface)
         .clipShape(Capsule())
-    }
-
-    @ViewBuilder
-    private func boundaryItem(icon: String, value: Int, label: String, desc: String) -> some View {
-        VStack(alignment: .leading, spacing: DSSpacing.xxs) {
-            HStack(spacing: DSSpacing.xxs) {
-                Image(systemName: icon)
-                    .scaledFont(size: 8)
-                Text("\(value)")
-                    .scaledFont(size: 10, weight: .bold, design: .monospaced)
-                Text(label)
-                    .scaledFont(size: 8, weight: .medium)
-            }
-            Text(desc)
-                .scaledFont(size: 7)
-                .foregroundStyle(DSColors.secondaryText)
-        }
     }
 
     @ViewBuilder

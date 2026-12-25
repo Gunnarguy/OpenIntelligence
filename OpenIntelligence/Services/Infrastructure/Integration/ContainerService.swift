@@ -20,6 +20,8 @@ final class ContainerService: ObservableObject {
         // Load containers from disk, or create a default container
         let loaded = Self.loadContainers()
         if loaded.isEmpty {
+            // Also where a list is there and could not be read: `saveContainers` then leaves the file alone, and the
+            // next reload that can read it brings the libraries back.
             let def = Self.defaultContainer()
             containers = [def]
             activeContainerId = def.id
@@ -35,6 +37,7 @@ final class ContainerService: ObservableObject {
                 activeContainerId = loaded[0].id
             }
         }
+        keepAnOwnLibrary()
         // Persist active ID
         UserDefaults.standard.set(activeContainerId.uuidString, forKey: "activeContainerId")
     }
@@ -58,16 +61,36 @@ final class ContainerService: ObservableObject {
 
     func reloadFromDisk() {
         let loaded = Self.loadContainers()
+        // The libraries on screen stay when their list could not be read. Through 5.9 a failed read put one new,
+        // empty library in their place and saved that over the list (found 2026-12-24).
+        if loaded.isEmpty, Self.listCouldNotBeRead { return }
+        // A damaged file, kept aside by now, is replaced with the libraries on screen.
+        if loaded.isEmpty, Self.listWasDamaged {
+            Self.saveContainers(containers)
+            return
+        }
         if loaded.isEmpty {
             let def = Self.defaultContainer()
             containers = [def]
             activeContainerId = def.id
             Self.saveContainers(containers)
         } else {
+            let openBefore = activeContainerId
             apply(loaded: loaded)
+            keepAnOwnLibrary(openIfGone: openBefore)
         }
 
         UserDefaults.standard.set(activeContainerId.uuidString, forKey: "activeContainerId")
+    }
+
+    /// An empty library of the person's own beside the guide library, when another device deleted the only one they had.
+    /// What they added after that went into the guide library, where nothing can be deleted (found 2026-12-24).
+    private func keepAnOwnLibrary(openIfGone open: UUID? = nil) {
+        guard countedLibraryCount == 0 else { return }
+        let own = Self.defaultContainer()
+        containers.append(own)
+        if let open, !containers.contains(where: { $0.id == open }) { activeContainerId = own.id }
+        Self.saveContainers(containers)
     }
 
     /// A non-empty saved list put in place of this one, keeping the open library where it still exists.
@@ -251,16 +274,22 @@ final class ContainerService: ObservableObject {
         }
         Self.saveContainers(containers)
         Self.forgetLocalFingerprint(for: id)
+        Self.forgetSettings(ofDeletedLibrary: id)
         // Always deindex on delete regardless of setting
         SpotlightIndexService.shared.deindexAllDocuments(in: id)
         SpotlightIndexService.shared.deindexContainer(id: id)
         // The analysis and the vocabulary kept on disk for the library hold previews and
         // snippets of its documents.
         LibraryIntelligenceCache.remove(containerId: id)
+        // So do the words learned from them, also for a library the SDK deletes, which doesn't go through `LibraryDeletion`.
+        Task { await ContainerVocabularyService.shared.clearVocabulary(for: id) }
         // Its conversation memory holds its questions and answers, and stayed on the device through 5.8's first builds.
         if #available(iOS 26.0, *) {
             ConversationMemoryService.shared.removeMemory(for: id)
+            TranscriptPersistenceService.shared.deleteTranscript(for: id)
         }
+        // So do its saved conversations, which stayed through 5.9.
+        EvidenceThreadStore().deleteThreads(ofDeletedLibrary: id)
 
         // Optionally, clean up per-container files (documents + vectors)
         // Leave files in place for safety unless we add a confirmed destructive action elsewhere.
@@ -330,15 +359,14 @@ final class ContainerService: ObservableObject {
         return "\(container.embeddingProviderId)|\(container.embeddingDim)|\(fingerprint)"
     }
 
-    /// `containers` with a missing fingerprint filled from `record` where the provider and dimension
-    /// still match. A library that has a fingerprint keeps it.
+    /// `containers` with the fingerprints in `record` where the provider and dimension still match. The record wins over
+    /// a fingerprint the list carries: every save here updates it, while a list merged from iCloud can hold an older
+    /// one, which flagged a library for a rebuild again after each pass (found 2026-12-24).
     nonisolated static func restoringLocalFingerprints(
         in containers: [KnowledgeContainer], record: [String: String]
     ) -> [KnowledgeContainer] {
         containers.map { container in
-            guard container.embeddingFingerprint == nil, let entry = record[container.id.uuidString] else {
-                return container
-            }
+            guard let entry = record[container.id.uuidString] else { return container }
             let parts = entry.split(separator: "|", maxSplits: 2).map(String.init)
             guard parts.count == 3, parts[0] == container.embeddingProviderId,
                 Int(parts[1]) == container.embeddingDim, !parts[2].isEmpty
@@ -370,7 +398,7 @@ final class ContainerService: ObservableObject {
         if count > 0 {
             Log.info(
                 "[ContainerService] Restored the embedding fingerprint of \(count) library(ies) from this device's record; "
-                    + "the library list on disk did not carry it.",
+                    + "the library list on disk held none or another one.",
                 category: .initialization)
         }
         return restored
@@ -381,6 +409,17 @@ final class ContainerService: ObservableObject {
         let updated = updatingLocalFingerprintRecord(record, with: containers)
         if updated != record {
             UserDefaults.standard.set(updated, forKey: localFingerprintsKey)
+        }
+    }
+
+    /// The rest of what this device keeps under a library's id in its defaults: the Atlas's point limit, the stored
+    /// vectors' check, and which model wrote them.
+    nonisolated static func forgetSettings(ofDeletedLibrary id: UUID, defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: "viz.sampleLimit.\(id.uuidString)")
+        defaults.removeObject(forKey: "storedVectorModelCheck.\(id.uuidString)")
+        var models = defaults.dictionary(forKey: EmbeddingModelRecord.defaultsKey) as? [String: String] ?? [:]
+        if models.removeValue(forKey: id.uuidString) != nil {
+            defaults.set(models, forKey: EmbeddingModelRecord.defaultsKey)
         }
     }
 
@@ -437,22 +476,28 @@ final class ContainerService: ObservableObject {
         return containers.contains(where: { $0.id == id }) ? .listed : .notHereYet
     }
 
-    /// The saved libraries and the one last open, for a surface with no engine of its own: the Mac's menu bar
-    /// item lists them to ask one by name (5.8).
-    static func savedLibraries() -> (libraries: [KnowledgeContainer], openId: UUID?) {
-        (loadContainers(), UserDefaults.standard.string(forKey: "activeContainerId").flatMap(UUID.init(uuidString:)))
-    }
-
     private static func loadContainers() -> [KnowledgeContainer] {
         // Every write queued before this read lands first: the queue is serial, so an empty block
         // on it returns once they have. Without it, a reload right after a delete read the list
         // from before the delete.
         listWriteQueue.sync {}
         let url = AppSupportPaths.containersListURL()
+        listCouldNotBeRead = false
+        listWasDamaged = false
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
         do {
             let data = try WorkspaceSyncService.coordinatedReadData(from: url)
-            var decoded = try JSONDecoder().decode([KnowledgeContainer].self, from: data)
+            var decoded = try UnreadableList.entries(KnowledgeContainer.self, in: data, of: url)
+            // A list with entries of which none can be read is a failed read, not a list of no libraries. A file that is
+            // no list at all is damaged, and written over now that a copy is kept: left there, it stopped every save for
+            // good (2026-12-24).
+            if decoded.isEmpty {
+                if (try? JSONSerialization.jsonObject(with: data)) is [Any] {
+                    decoded = try JSONDecoder().decode([KnowledgeContainer].self, from: data)
+                } else {
+                    listWasDamaged = true
+                }
+            }
             // A library deleted here is left out, and the list is saved without it.
             let deleted = deletedContainerIds()
             let countBefore = decoded.count
@@ -501,16 +546,23 @@ final class ContainerService: ObservableObject {
             }
 
             if needsSave {
-                saveContainers(decoded)
+                // With this device's fingerprints, which a save writes to their record.
+                saveContainers(restoringLocalFingerprints(in: decoded))
                 Log.info("[ContainerService] Migration complete - saved corrected containers", category: .initialization)
             }
 
             return decoded
         } catch {
             Log.error("[ContainerService] Failed to load containers: \(error.localizedDescription)", category: .initialization)
+            listCouldNotBeRead = true
             return []
         }
     }
+
+    /// Whether the last read of the saved list failed. While it is set nothing is written over the list.
+    private static var listCouldNotBeRead = false
+    /// Whether the last read found a file that is no list of libraries. `UnreadableList` has kept a copy of it.
+    private static var listWasDamaged = false
 
     /// The order a person dragged the libraries into on this device (5.7): a library's chip dragged
     /// in a picker on iOS and macOS 27. It is kept apart from the stored list, in this device's
@@ -591,11 +643,11 @@ final class ContainerService: ObservableObject {
     /// and loading leave out every id here, and a load waits for the writes queued before it. A
     /// library's id is never reused, so an id stays; the newest 500 are kept. Its documents were
     /// already kept deleted (`deleted_documents.json`), so a library that came back came back empty.
-    private static let deletedIdsKey = "deletedContainerIds"
+    nonisolated private static let deletedIdsKey = "deletedContainerIds"
     private static let deletedIdsLimit = 500
 
-    nonisolated static func deletedContainerIds() -> Set<UUID> {
-        Set((UserDefaults.standard.stringArray(forKey: deletedIdsKey) ?? []).compactMap(UUID.init(uuidString:)))
+    nonisolated static func deletedContainerIds(defaults: UserDefaults = .standard) -> Set<UUID> {
+        Set((defaults.stringArray(forKey: deletedIdsKey) ?? []).compactMap(UUID.init(uuidString:)))
     }
 
     private static func rememberDeleted(_ id: UUID) {
@@ -606,6 +658,10 @@ final class ContainerService: ObservableObject {
 
     private static func saveContainers(_ containers: [KnowledgeContainer]) {
         let url = AppSupportPaths.containersListURL()
+        guard !listCouldNotBeRead else {
+            Log.error("[ContainerService] The saved libraries could not be read, so they are not written over", category: .initialization)
+            return
+        }
         let deleted = deletedContainerIds()
         let droppedDeleted = containers.count
         let containers = deleted.isEmpty ? containers : containers.filter { !deleted.contains($0.id) }

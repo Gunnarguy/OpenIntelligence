@@ -29,7 +29,7 @@ final class DeletedDuringEnrichmentTests: XCTestCase {
         let importing = Task { @MainActor in await engine.ingestDocuments([url], containerId: library) }
         for _ in 0..<1200 {
             let writingOverview = engine.ingestionItems.contains {
-                $0.filename.hasPrefix(name) && $0.detail == "Optimizing overview..."
+                $0.filename.hasPrefix(name) && $0.detail == "Writing the overview..."
             }
             if writingOverview, let document = engine.documents.first(where: { $0.filename.hasPrefix(name) }) {
                 return (document, importing, url)

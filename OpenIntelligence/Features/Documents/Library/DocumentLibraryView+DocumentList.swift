@@ -37,6 +37,7 @@ extension DocumentLibraryView {
             EmptyDocumentsView(
                 isImportingSamples: isImportingSamples,
                 hasImportedSamples: onboardingStore.hasImportedSamples,
+                guidesAreImported: SampleDocumentManager.shared.libraryWithEveryGuide(in: ragService) != nil,
                 isAtDocumentLimit: isAtDocumentLimit,
                 documentLimit: documentLimit,
                 statusMessage: sampleImportStatusMessage,
@@ -189,11 +190,11 @@ extension DocumentLibraryView {
                     }
                 } message: {
                     if let activeLibrary, activeLibrary.syncMode == .iCloudShared {
-                        Text("Deletes all \(ragService.documents.filter { $0.containerId == activeLibrary.id }.count) documents in this library, here and in iCloud, on every device signed in to it. The library itself stays. This cannot be undone.")
+                        Text("Deletes all \(ragService.documents.filter { $0.containerId == activeLibrary.id }.count) documents in this library, here and in iCloud, on every device signed in to it. The library itself stays. This can't be undone.")
                     } else if let activeLibrary {
-                        Text("Deletes all \(ragService.documents.filter { $0.containerId == activeLibrary.id }.count) documents in \"\(activeLibrary.name)\". The library itself stays. This cannot be undone.")
+                        Text("Deletes all \(ragService.documents.filter { $0.containerId == activeLibrary.id }.count) documents in \"\(activeLibrary.name)\". The library itself stays. This can't be undone.")
                     } else {
-                        Text("Deletes every document in this library. The library itself stays. This cannot be undone.")
+                        Text("Deletes every document in this library. The library itself stays. This can't be undone.")
                     }
                 }
                 .alert(
@@ -211,7 +212,7 @@ extension DocumentLibraryView {
                         }
                     }
                 } message: {
-                    Text("This library's copy in iCloud is removed, and it stops appearing on your other devices. The documents stay on this device. Switching back to iCloud Sync uploads them again.")
+                    Text(WorkspaceSyncService.movingOffExplanation)
                 }
 
             // The watched folder, on the page itself (5.8). Not for the guide library, which holds the app's guides only.
@@ -302,9 +303,9 @@ extension DocumentLibraryView {
             if let lib = libraryToDelete {
                 let docCount = ragService.documents.filter { $0.containerId == lib.id }.count
                 if lib.syncMode == .iCloudShared {
-                    Text("This will permanently delete \"\(lib.name)\" from iCloud Sync and remove it from every device using that shared library, along with all \(docCount) document\(docCount == 1 ? "" : "s"). This cannot be undone.")
+                    Text("This will permanently delete \"\(lib.name)\" from iCloud Sync and remove it from every device using that shared library, along with all \(docCount) document\(docCount == 1 ? "" : "s"). This can't be undone.")
                 } else {
-                    Text("This will permanently delete \"\(lib.name)\" only on this device, along with all \(docCount) document\(docCount == 1 ? "" : "s") inside it. This cannot be undone.")
+                    Text("This will permanently delete \"\(lib.name)\" only on this device, along with all \(docCount) document\(docCount == 1 ? "" : "s") inside it. This can't be undone.")
                 }
             } else {
                 Text("This will permanently delete this library and all documents inside it.")
@@ -316,6 +317,9 @@ extension DocumentLibraryView {
     @ViewBuilder
     var documentBanners: some View {
         sharedWorkspaceBanner
+            .padding(.horizontal, DSSpacing.lg)
+
+        syncNoticeCards
             .padding(.horizontal, DSSpacing.lg)
 
         // The guide library (5.8): what it is, and where the person's own files go.
@@ -391,7 +395,8 @@ extension DocumentLibraryView {
                     .pickerStyle(.segmented)
                     .frame(width: 120)
                     .labelsHidden()
-                    .disabled(isRefreshingSharedWorkspace)
+                    // The guide library stays on each device (5.8), so there is no choice to make for it.
+                    .disabled(isRefreshingSharedWorkspace || isGuideLibraryOpen)
                 }
 
                 if hasConfiguredICloudLibraries {

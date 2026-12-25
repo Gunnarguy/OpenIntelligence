@@ -56,9 +56,9 @@ enum SpeechAnalysisError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unavailable:
-            return "SpeechAnalyzer is not available on this device."
+            return "SpeechAnalyzer isn't available on this device."
         case .analysisUnavailable:
-            return "Speech analysis is not available for the requested configuration."
+            return "Speech analysis isn't available for the requested configuration."
         case .analysisFailed(let reason):
             return "Speech analysis failed: \(reason)"
         case .cancelled:
@@ -82,7 +82,9 @@ final class SpeechAnalyzerService: ObservableObject {
 
     // MARK: - Configuration
 
-    let supportedExtensions: Set<String> = ["m4a", "mp3", "wav", "caf", "aiff", "mp4", "mov", "m4v"]
+    let supportedExtensions: Set<String> = [
+        "m4a", "aac", "mp3", "wav", "wave", "caf", "aiff", "aif", "mp4", "mov", "m4v",
+    ]
     let maxDurationSeconds: Int = 7200  // 2 hours
 
     // MARK: - State
@@ -97,6 +99,152 @@ final class SpeechAnalyzerService: ObservableObject {
     /// missing; `analyze` finds that out per file.
     var isSpeechAnalyzerAvailable: Bool {
         SpeechTranscriber.isAvailable
+    }
+
+    /// Whether a recording can be transcribed in this language on this device, with nothing to download: by the newer
+    /// transcriber, or by the older recognizer.
+    func canTranscribe(in language: String) async -> Bool {
+        let locale = Locale(identifier: language)
+        if SFSpeechRecognizer(locale: locale)?.supportsOnDeviceRecognition == true { return true }
+        guard SFSpeechRecognizer.authorizationStatus() == .authorized, SpeechTranscriber.isAvailable,
+            let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale)
+        else { return false }
+        let transcriber = SpeechTranscriber(
+            locale: supported, transcriptionOptions: [], reportingOptions: [],
+            attributeOptions: [.transcriptionConfidence])
+        do {
+            return try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) == nil
+        } catch {
+            return false
+        }
+    }
+
+    // MARK: - The language of a recording
+
+    /// The most of a recording one sample of its language reads.
+    nonisolated static let languageSampleSeconds = 20.0
+
+    /// Where a recording's language is sampled: a third and two thirds of the way in, since one often starts with
+    /// silence, music or a greeting. The two never overlap. One no longer than a sample is read whole.
+    nonisolated static func languageSamples(of duration: TimeInterval) -> [(start: TimeInterval, seconds: TimeInterval)] {
+        guard duration > languageSampleSeconds else { return [(0, duration)] }
+        let seconds = min(languageSampleSeconds, duration / 3)
+        return [duration / 3, duration * 2 / 3].map { ($0 - seconds / 2, seconds) }
+    }
+
+    /// The first language, unless every sample is clearly surer of the same other one. One sample alone can be a quoted
+    /// clip, and the rest of the recording would then be read in the clip's language and lost. The next sample is heard
+    /// only when the one before it points to another language.
+    static func agreedLanguage(
+        first: String, samples: Int, hear: (Int) async throws -> [(language: String, confidence: Float)]
+    ) async rethrows -> String {
+        var chosen = first
+        for sample in 0..<samples {
+            guard let surer = surerLanguage(try await hear(sample)), surer != first, sample == 0 || surer == chosen
+            else { return first }
+            chosen = surer
+        }
+        return chosen
+    }
+
+    /// Which of these languages a recording is most likely in, by transcribing short samples of it in each and comparing
+    /// how sure the transcriber is. The first is the answer unless the samples agree on another (`agreedLanguage`), and
+    /// also when only one can be tried here. Nothing is downloaded and nothing leaves the device.
+    ///
+    /// An unmarked recording was read in the device's language, so an English lecture on a German iPhone came out as
+    /// German words nobody said (2026-12-24).
+    func likeliestLanguage(of url: URL, among languages: [String]) async throws -> String? {
+        guard let first = languages.first, languages.count > 1 else { return languages.first }
+        // Asked here as the older recognizer asks: without permission neither transcriber reads the sample.
+        guard canAnalyze(url: url), await AudioTranscriptionService.shared.checkAuthorization() else { return first }
+
+        let asset = AVURLAsset(url: url)
+        guard let duration = try? await asset.load(.duration).seconds, duration.isFinite, duration > 0,
+            duration <= Double(maxDurationSeconds)
+        else { return first }
+        let spans = Self.languageSamples(of: duration)
+        let chosen = try await Self.agreedLanguage(first: first, samples: spans.count) { index in
+            let span = spans[index]
+            var sample = url
+            if span.seconds < duration {
+                do {
+                    sample = try await AudioTranscriptionService.shared.exportSegment(
+                        asset: asset, startSeconds: span.start, duration: span.seconds)
+                } catch {
+                    if Task.isCancelled { throw CancellationError() }
+                    Log.warning(
+                        "[SpeechAnalyzer] No sample could be taken of \(url.lastPathComponent): "
+                            + error.localizedDescription, category: .retrieval)
+                    return []
+                }
+            }
+            defer { if sample != url { try? FileManager.default.removeItem(at: sample) } }
+            return try await confidences(in: sample, duration: span.seconds, languages: languages)
+        }
+        Log.info("[SpeechAnalyzer] Language of \(url.lastPathComponent): \(chosen)", category: .retrieval)
+        return chosen
+    }
+
+    /// How sure a transcriber is of a sample in each language, the first language's figure first, or nothing when it and
+    /// another can't both be heard here. One transcriber for all of them, since each has a scale of its own: the newer
+    /// one, or the older one when the newer has no model for the first language or for any other.
+    private func confidences(
+        in sample: URL, duration: TimeInterval, languages: [String]
+    ) async throws -> [(language: String, confidence: Float)] {
+        for newer in [true, false] {
+            var heard: [(language: String, confidence: Float)] = []
+            for language in languages {
+                try Task.checkCancellation()
+                let confidence = try await sampleConfidence(
+                    of: sample, duration: duration, language: language, newer: newer)
+                if let confidence { heard.append((language, confidence)) } else if language == languages.first { break }
+            }
+            guard heard.count > 1 else { continue }
+            let figures = heard.map { "\($0.language) \(Int($0.confidence * 100))%" }.joined(separator: ", ")
+            Log.info("[SpeechAnalyzer] A sample was heard as \(figures)", category: .retrieval)
+            VerificationJournal.record(
+                "speech.language", .ok,
+                ["engine": newer ? "SpeechAnalyzer" : "SFSpeechRecognizer", "heard": figures])
+            return heard
+        }
+        return []
+    }
+
+    /// The first language, unless another is surer by a tenth and at least 55% sure.
+    ///
+    /// Measured with the English model on a Mac (macOS 27.2, 2026-12-24), 12 to 18 s clips of the system's voices: English
+    /// speech scored 59 to 97%, the lowest with a strong French accent, and German, French, Spanish, Dutch, Portuguese,
+    /// Swedish and Japanese speech 2 to 42%. No other language's model was on that Mac.
+    nonisolated static func surerLanguage(_ heard: [(language: String, confidence: Float)]) -> String? {
+        guard let first = heard.first else { return nil }
+        guard let other = heard.dropFirst().max(by: { $0.confidence < $1.confidence }),
+            other.confidence >= 0.55, other.confidence >= first.confidence + 0.1
+        else { return first.language }
+        return other.language
+    }
+
+    /// How sure a transcriber is of a sample in a language: 0 when it hears no speech, nil when it can't read it here
+    /// or gives its words no confidence.
+    private func sampleConfidence(
+        of url: URL, duration: TimeInterval, language: String, newer: Bool
+    ) async throws -> Float? {
+        do {
+            if newer {
+                guard let result = try await performSpeechAnalysis(url: url, duration: duration, language: language)
+                else { return nil }
+                return result.isSuccessful && result.confidence == 0 ? nil : result.confidence
+            }
+            guard SFSpeechRecognizer(locale: Locale(identifier: language))?.supportsOnDeviceRecognition == true else {
+                return nil
+            }
+            let result = try await AudioTranscriptionService.shared.transcribe(
+                url: url, language: .init(rawValue: language))
+            guard result.isSuccessful else { return 0 }
+            return result.confidence == 0 ? nil : result.confidence
+        } catch {
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
+            return AudioTranscriptionService.shared.isNoSpeechError(error) ? 0 : nil
+        }
     }
 
     // MARK: - Public API
@@ -157,7 +305,13 @@ final class SpeechAnalyzerService: ObservableObject {
                 category: .retrieval)
         }
 
-        return try await legacyTranscription(url: url, duration: duration, language: language)
+        do {
+            return try await legacyTranscription(url: url, duration: duration, language: language)
+        } catch {
+            // The recognizer reports its own error when it is stopped; an import that was cancelled did not fail.
+            if Task.isCancelled { throw CancellationError() }
+            throw error
+        }
     }
 
     /// Cancel current analysis
@@ -414,7 +568,9 @@ extension SpeechAnalyzerService {
         if result.confidence > 0 {
             header.append("Confidence: \(Int(result.confidence * 100))%")
         }
-        header.append("Speakers: \(result.speakerCount)")
+        // Written only when speakers were told apart, which neither transcriber does: every transcript said "Speakers: 1",
+        // an interview's too (2026-12-24).
+        if result.speakerCount > 1 { header.append("Speakers: \(result.speakerCount)") }
         var output = header.joined(separator: "\n") + "\n\n---\n"
 
         output += result.text

@@ -30,7 +30,7 @@ enum OpenIntelligenceRuntimePaths {
     /// Non-recursive is safe and must stay so: no method below calls another while holding it.
     /// `baseDirectory` and `localCacheDirectory` deliberately read the override, release, and only
     /// then touch the filesystem — file I/O must never happen under this lock.
-    private static let overridesLock = NSLock()
+    nonisolated private static let overridesLock = NSLock()
 
     /// Set both overrides and refuse every later mutation for the life of the process.
     ///
@@ -124,6 +124,21 @@ enum OpenIntelligenceRuntimePaths {
         }
 
         return applicationSupportRoot(defaultFolderName: defaultFolderName)
+    }
+
+    /// The folder of a service that keeps one of its own in Application Support: under the storage folder when a host of
+    /// the engine gave one, and where it has always been otherwise. A benchmark's pinned folders do not move it.
+    nonisolated static func serviceFolder(_ path: String) -> URL {
+        overridesLock.lock()
+        let storage = overridesPinned ? nil : overrideBaseDirectory
+        overridesLock.unlock()
+
+        let root =
+            storage ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL.temporaryDirectory
+        let folder = root.appendingPathComponent(path, isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
     }
 
     nonisolated static func localCacheDirectory(defaultFolderName: String = "OpenIntelligence") -> URL {

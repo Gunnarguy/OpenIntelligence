@@ -145,7 +145,7 @@ extension AgenticOrchestrator {
             type: .analyzing,
             input: "Self-critique",
             output: isGrounded
-                ? "✅ Answer verified: \(critiqueReason)"
+                ? (needsRetrieval ? "✅ Answer verified: \(critiqueReason)" : critiqueReason)
                 : "⚠️ Needs improvement: \(critiqueReason)",
             tokensUsed: 50,
             duration: 0.1,
@@ -255,7 +255,7 @@ extension AgenticOrchestrator {
             } else if answer.count < 50 {
                 return (false, "Answer too brief - may be incomplete")
             } else {
-                return (true, "Answer appears confident and complete")
+                return (true, "Answered without your documents")
             }
         }
     }
@@ -608,6 +608,8 @@ extension AgenticOrchestrator {
                         logAnswerReplacement(
                             previous: currentAnswer, replacement: newAnswer, reason: "semantic delta below 0.10")
                         currentAnswer = newAnswer
+                        // Its citations number research's own passages.
+                        currentSources = recursiveResult.retrievedChunks
                     } else {
                         // The research answer set aside is logged (5.9), so a kept answer can be judged against it.
                         Log.warning(
@@ -629,6 +631,8 @@ extension AgenticOrchestrator {
                             previous: currentAnswer, replacement: newAnswer,
                             reason: "recursive research returned an answer")
                         currentAnswer = newAnswer
+                        // Its citations number research's own passages.
+                        currentSources = recursiveResult.retrievedChunks
                     } else {
                         Log.warning(
                             "[Agentic] Self-RAG: kept the answer (\(currentAnswer.count) chars) over research's "
@@ -1053,12 +1057,21 @@ extension AgenticOrchestrator {
             )
             await onStep?(candidateStep)
 
-            let response = try await generateCandidateAnswer(
-                query: query,
-                context: sourceContext,
-                temperature: temp,
-                ragService: ragService
-            )
+            let response: LLMResponse
+            do {
+                response = try await generateCandidateAnswer(
+                    query: query,
+                    context: sourceContext,
+                    temperature: temp,
+                    ragService: ragService
+                )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                Log.warning(
+                    "[Speculative-RAG] Candidate \(i + 1) failed (\(type(of: error))); going on without it", category: .llm)
+                continue
+            }
 
             candidates.append((response.text, response.tokensGenerated))
             totalTokens += response.tokensGenerated
@@ -1079,6 +1092,19 @@ extension AgenticOrchestrator {
         // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
         // STEP 3: Score each candidate against source documents
         // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+        // With no draft at all, zero confidence sends the caller on to deeper retrieval (2026-12-24).
+        if candidates.isEmpty {
+            return AgenticResult(
+                finalAnswer: "",
+                steps: steps,
+                totalTokens: totalTokens,
+                totalDuration: Date().timeIntervalSince(startTime),
+                confidence: 0,
+                sourcesUsed: allRetrievedChunks.count,
+                retrievedChunks: allRetrievedChunks
+            )
+        }
+
         Log.info("[Speculative-RAG] Scoring candidates for grounding", category: .llm)
 
         var scoredCandidates: [(answer: String, score: Float, reason: String)] = []

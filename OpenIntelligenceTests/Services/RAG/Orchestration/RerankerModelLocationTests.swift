@@ -5,6 +5,7 @@
 //  The reranker loads from one fixed path, so Core ML's compiled form is found again (5.8).
 //
 
+import CoreML
 import XCTest
 
 @testable import OpenIntelligence
@@ -81,7 +82,27 @@ final class RerankerModelLocationTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: again.appendingPathComponent("weights/weight.bin").path))
     }
 
-    func testAPackageLoadsFromTheBundle() {
+    /// The Swift package ships its models uncompiled, a form Core ML refuses. Through 5.9 they were passed on as they were.
+    func testAnUncompiledModelIsCompiledOnceAndLoads() throws {
+        var checkout = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { checkout.deleteLastPathComponent() }
+        let package = checkout.appendingPathComponent("OpenIntelligence/Resources/MLModels/EmbeddingModel.mlpackage")
+        guard FileManager.default.fileExists(atPath: package.path) else {
+            throw XCTSkip("The checkout isn't on this machine.")
+        }
+        let support = root.appendingPathComponent("support")
+        let compiled = try XCTUnwrap(RerankerModelLocation.stableCopy(of: package, under: support))
+        XCTAssertEqual(compiled.pathExtension, "mlmodelc")
+        let configuration = MLModelConfiguration()
+        configuration.computeUnits = .cpuOnly
+        XCTAssertNoThrow(try MLModel(contentsOf: compiled, configuration: configuration))
+
+        let made = try FileManager.default.attributesOfItem(atPath: compiled.path)[.creationDate] as? Date
+        XCTAssertEqual(RerankerModelLocation.stableCopy(of: package, under: support), compiled)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: compiled.path)[.creationDate] as? Date, made)
+    }
+
+    func testAPackageThatIsNotThereIsPassedOn() {
         let package = root.appendingPathComponent("ReRankerModel.mlpackage")
         let result = RerankerModelLocation.loadURL(for: package)
         XCTAssertEqual(result.url, package)

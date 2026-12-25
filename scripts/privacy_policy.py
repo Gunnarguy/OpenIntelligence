@@ -9,7 +9,7 @@
 # statement is true of) is in Docs/ai/RUNBOOK.md, "Changing the privacy policy". Added 2026-10-15.
 import html, os, re, subprocess, sys
 OI, GZ = sys.argv[1], sys.argv[2]
-DATE = "November 24, 2026"
+DATE = "December 24, 2026"
 
 INTRO = ("This policy describes how OpenIntelligence handles information. OpenIntelligence is an on-device RAG app built "
          "on Apple Intelligence: your documents are read, indexed, searched and answered from on your device unless you "
@@ -31,7 +31,8 @@ SECTIONS = [
         "it into passages, and the embeddings used to search it.",
         "- Searching, ranking, checking an answer against your documents, and answers written by Apple's on-device model.",
         "- Dictation in the chat field, from 5.7 (Apple's on-device speech recognition).",
-        "- The Spotlight entries the app adds (a document's name and a short preview), notifications, Live Activities and "
+        "- The Spotlight entries the app adds (the names of your libraries and documents, a document's opening text, and "
+        "the start of its passages with their section titles, page numbers and keywords), notifications, Live Activities and "
         "widgets. From 5.7, turning off Spotlight Indexing in Settings removes the entries.",
         "- The app's own diagnostics and timings.",
     ]),
@@ -61,10 +62,13 @@ SECTIONS = [
         "Spanish, Turkish or Chinese and your device doesn't have that language's word classes yet, the Atlas asks your "
         "device's system to load them, which it may download, so its labels leave out words such as \"gently\". The "
         "request carries the language and nothing from your library.",
+        "**Speech model for dictation (from 5.7):** the first time you dictate in a language your device has no speech "
+        "model for, the app asks your device's system to download Apple's. The request carries the language and nothing "
+        "you say or have in your library.",
         "**Handoff:** what you have open in Chat or Documents (which library, which document, and the document's name) "
         "can be picked up on your other devices through Apple's Handoff.",
-        "**The App Store rating:** about once a day the app asks Apple's public App Store lookup for its own rating. The "
-        "request names the app and carries nothing about you or your documents.",
+        "**The App Store rating:** when you open the plans screen, at most once a day, the app asks Apple's public App "
+        "Store lookup for its own rating. The request names the app and carries nothing about you or your documents.",
         "**Crash reports (from 5.7, on iOS and macOS 27):** when the app closes unexpectedly it keeps a report on your device and can "
         "offer to email it to the developer, and Settings, About can share the whole report. The report holds the app and "
         "system versions, the device model and the part of the app's code that was running, and none of your documents, "

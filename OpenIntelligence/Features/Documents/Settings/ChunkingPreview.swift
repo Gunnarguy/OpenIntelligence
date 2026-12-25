@@ -21,11 +21,11 @@ struct ChunkingPreview: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                // Semantic chunking indicator
+                // How chunks are cut: at headings, tables and sentence ends, not by comparing meaning.
                 HStack(spacing: DSSpacing.xs) {
-                    Image(systemName: "brain")
+                    Image(systemName: "list.bullet.indent")
                         .font(.caption2)
-                    Text("Semantic")
+                    Text("Structural")
                         .font(.caption2.weight(.medium))
                 }
                 .foregroundStyle(Color.accentColor)
@@ -88,7 +88,7 @@ struct ChunkingPreview: View {
                     .foregroundStyle(Color.accentColor)
             }
 
-            // Estimated chunks with semantic features
+            // Estimated chunks
             let estimatedChunks = max(1, 2000 / max(1, targetWords - overlap))
 
             VStack(alignment: .leading, spacing: DSSpacing.xs) {

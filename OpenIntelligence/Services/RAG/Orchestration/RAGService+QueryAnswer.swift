@@ -56,7 +56,8 @@ extension RAGService {
     ) async -> (responseText: String, preserveStreamingResponse: Bool) {
         var responseText = llmResponse.text
         // A paper's own reference numbers, copied from its passages, come out before the answer's labels are looked for.
-        let references = Self.removingCopiedReferenceNumbers(responseText, sources: generationChunks.map(\.content))
+        let references = Self.removingCopiedReferenceNumbers(
+            responseText, sources: generationChunks.map(\.contextText))
         // The text is taken whether or not anything was removed: a bare "[2]" written out as "[S2]" changes it too (on
         // the owner's iPhone at 17:20 the labels were written out only after this step had already found none).
         responseText = references.text
@@ -153,13 +154,16 @@ extension RAGService {
                 detail: "Detected malformed answer shape; repairing"
             )
 
-            // Deterministic cleanup first (cheap, no extra model call)
+            // Deterministic cleanup first (cheap, no extra model call). Only an answer that repeats itself is condensed:
+            // through 5.9 one unfinished "**" at the end had the whole answer cut up and put in another order.
             var cleanedResponse = normalizeMalformedResponseArtifacts(responseText)
-            cleanedResponse = compactDegenerateResponse(
-                cleanedResponse,
-                question: question,
-                answerIntent: answerIntent
-            )
+            if Self.isRepetition(responseIntegrityIssues(cleanedResponse)) {
+                cleanedResponse = compactDegenerateResponse(
+                    cleanedResponse,
+                    question: question,
+                    answerIntent: answerIntent
+                )
+            }
             let cleanedIssues = responseIntegrityIssues(cleanedResponse)
 
             // If still malformed, perform a grounded one-shot repair ONLY for non-repetition issues.
@@ -187,11 +191,11 @@ extension RAGService {
                     config: repairConfig,
                     sourceChunks: generationChunks
                 ) {
-                    let candidate = compactDegenerateResponse(
-                        normalizeMalformedResponseArtifacts(repaired.text),
-                        question: question,
-                        answerIntent: answerIntent
-                    )
+                    var candidate = normalizeMalformedResponseArtifacts(repaired.text)
+                    if Self.isRepetition(responseIntegrityIssues(candidate)) {
+                        candidate = compactDegenerateResponse(
+                            candidate, question: question, answerIntent: answerIntent)
+                    }
                     if isResponseIntegrityImproved(original: responseText, candidate: candidate) {
                         llmResponse = repaired
                         responseText = candidate
@@ -421,6 +425,7 @@ extension RAGService {
                     category: .llm
                 )
             }
+            lastSourceOnlyUnsupportedClaims = nil
             if #available(iOS 26.0, *),
                 sourceOnlyApplies,
                 !standardGatesPassed,
@@ -449,6 +454,16 @@ extension RAGService {
                     sourceOnlyOutcome.shouldAbstain
                     ? min(confidenceScore, 0.35)
                     : min(confidenceScore, max(sourceOnlyOutcome.fidelityScore, 0.75))
+            } else if let unsupported = lastSourceOnlyUnsupportedClaims {
+                // The check supported none of the claims and kept the answer: labelled as in Deep Think and Maximum
+                // (`queryAgentic`). Standard dropped this until 2026-12-24.
+                gatingSummary = appendedGatingDecision(gatingSummary, "source_only_unsupported")
+                finalWarnings.append(
+                    "Not verified: the source check found none of this answer's claims in the passages it cites.")
+                for claim in unsupported.prefix(3) {
+                    finalWarnings.append("Not found in the sources: \(claim)")
+                }
+                finalConfidenceScore = min(confidenceScore, 0.5)
             }
         #endif
     }
@@ -1058,16 +1073,7 @@ extension RAGService {
             qualityModeName: qualityMode.displayName,
             originalQuery: question,  // For "Go Deeper" re-query
             reasoningTrace: reasoningTraceForMetadata,  // Chained session insights
-            executionRoute: llmResponse.executionReceipt.map { receipt in
-                ResponseMetadata.ExecutionRoute(
-                    path: receipt.completedTarget == .privateCloudCompute
-                        ? "Private Cloud Compute"
-                        : "On-Device",
-                    reason: receipt.summary,
-                    policyApplied: receipt.policyVersion,
-                    emoji: receipt.completedTarget == .privateCloudCompute ? "☁️" : "📱"
-                )
-            } ?? runtimeContext.executionRoute,
+            executionRoute: llmResponse.executionReceipt?.route ?? runtimeContext.executionRoute,
             tokenBudget: ResponseMetadata.TokenBudget(
                 totalLimit: runtimeContext.tokenBudget.totalLimit,
                 systemPrompt: runtimeContext.tokenBudget.systemPrompt,

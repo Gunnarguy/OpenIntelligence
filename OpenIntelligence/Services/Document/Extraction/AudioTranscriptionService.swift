@@ -49,11 +49,11 @@ enum TranscriptionError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .authorizationDenied:
-            return "Speech recognition permission denied. Enable in Settings → Privacy → Speech Recognition."
+            return "Speech recognition isn't allowed. Turn it on in Settings → Privacy & Security → Speech Recognition."
         case .recognizerUnavailable:
-            return "Speech recognizer not available for this language."
+            return "This device can't read speech in the recording's language right now."
         case .unsupportedFormat:
-            return "Unsupported audio format. Supported: M4A, MP3, WAV, CAF, MP4, MOV."
+            return "Unsupported audio format. Supported: M4A, AAC, MP3, WAV, AIFF, CAF, MP4, M4V, MOV."
         case let .fileTooLarge(max):
             return "Audio file too long. Maximum duration: \(max / 60) minutes."
         case let .transcriptionFailed(reason):
@@ -84,11 +84,15 @@ final class AudioTranscriptionService: ObservableObject {
     let maxTotalDurationSeconds: Int = 7200
 
     /// Supported file extensions
-    let supportedExtensions: Set<String> = ["m4a", "mp3", "wav", "caf", "aiff", "mp4", "mov", "m4v"]
+    let supportedExtensions: Set<String> = [
+        "m4a", "aac", "mp3", "wav", "wave", "caf", "aiff", "aif", "mp4", "mov", "m4v",
+    ]
 
     // MARK: - State
 
     private var currentTask: SFSpeechRecognitionTask?
+    /// Stops a recognition and ends the wait for it, whether or not the recognizer reports being stopped.
+    private var stopHandlers: [UUID: () -> Void] = [:]
     private var recognizer: SFSpeechRecognizer?
 
     private init() {
@@ -161,12 +165,16 @@ final class AudioTranscriptionService: ObservableObject {
         {
             recognizer = speechRecognizer
         } else {
-            // Fall back to English if target language unavailable
+            // English in any region falls back to "en-US". Another language read as English is English words that nobody
+            // said, stored under that language's name (2026-12-24).
+            guard locale.language.languageCode == .english else {
+                Log.warning("[AudioTranscription] No recognizer for \(language.rawValue) now", category: .retrieval)
+                throw TranscriptionError.recognizerUnavailable
+            }
             recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
             guard recognizer?.isAvailable == true else {
                 throw TranscriptionError.recognizerUnavailable
             }
-            Log.warning("[AudioTranscription] Language \(language.rawValue) unavailable, falling back to English", category: .retrieval)
         }
 
         // Update UI state
@@ -220,19 +228,46 @@ final class AudioTranscriptionService: ObservableObject {
         // Add context hints if available
         request.taskHint = .dictation
 
-        return try await withCheckedThrowingContinuation { continuation in
+        // A cancelled import stops the recognizer. It ran on to the end of the recording (2026-12-24).
+        let id = UUID()
+        defer { stopHandlers[id] = nil }
+        return try await withTaskCancellationHandler {
+            try await recognize(request, with: recognizer, duration: duration, language: language, id: id)
+        } onCancel: {
+            Task { @MainActor in self.stopHandlers[id]?() }
+        }
+    }
+
+    private func recognize(
+        _ request: SFSpeechURLRecognitionRequest,
+        with recognizer: SFSpeechRecognizer,
+        duration: TimeInterval,
+        language: NLLanguage,
+        id: UUID
+    ) async throws -> TranscriptionResult {
+        try await withCheckedThrowingContinuation { continuation in
+            var isFinished = false
+            let finish: (Result<TranscriptionResult, Error>) -> Void = { result in
+                guard !isFinished else { return }
+                isFinished = true
+                continuation.resume(with: result)
+            }
             var segments: [TranscriptionSegment] = []
             var totalConfidence: Float = 0
             var segmentCount = 0
 
-            currentTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            let task = recognizer.recognitionTask(with: request) { [weak self] result, error in
                 if let error = error {
                     let nsError = error as NSError
                     if nsError.domain == "kAFAssistantErrorDomain" && nsError.code == 1 {
                         // User cancelled
-                        continuation.resume(throwing: TranscriptionError.cancelled)
+                        finish(.failure(TranscriptionError.cancelled))
+                    } else if Self.saysNoSpeech(nsError) {
+                        // In the app's own words: the system's are in the device's language, and its code is gone once
+                        // it is wrapped.
+                        finish(.failure(TranscriptionError.transcriptionFailed("No speech detected")))
                     } else {
-                        continuation.resume(throwing: TranscriptionError.transcriptionFailed(error.localizedDescription))
+                        finish(.failure(TranscriptionError.transcriptionFailed(error.localizedDescription)))
                     }
                     return
                 }
@@ -267,13 +302,18 @@ final class AudioTranscriptionService: ObservableObject {
                         confidence: avgConfidence
                     )
 
-                    continuation.resume(returning: transcriptionResult)
+                    finish(.success(transcriptionResult))
                 } else {
                     // Update progress
                     Task { @MainActor in
                         self?.progress = Double(result.bestTranscription.segments.count) / max(1, duration / 2)
                     }
                 }
+            }
+            currentTask = task
+            stopHandlers[id] = {
+                task.cancel()
+                finish(.failure(CancellationError()))
             }
         }
     }
@@ -293,6 +333,7 @@ final class AudioTranscriptionService: ObservableObject {
         var totalWordCount = 0
 
         for index in 0 ..< segmentCount {
+            try Task.checkCancellation()
             let startSeconds = Double(index) * segmentLength
             let segmentDuration = min(segmentLength, duration - startSeconds)
             let exportURL = try await exportSegment(asset: asset, startSeconds: startSeconds, duration: segmentDuration)
@@ -347,7 +388,8 @@ final class AudioTranscriptionService: ObservableObject {
         )
     }
 
-    private func exportSegment(
+    /// A stretch of a recording as a file of its own, which the caller removes.
+    func exportSegment(
         asset: AVURLAsset,
         startSeconds: TimeInterval,
         duration: TimeInterval
@@ -387,19 +429,25 @@ final class AudioTranscriptionService: ObservableObject {
         }
     }
 
-    private func isNoSpeechError(_ error: Error) -> Bool {
+    func isNoSpeechError(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        if Self.saysNoSpeech(nsError) { return true }
+
         if let transcriptionError = error as? TranscriptionError {
             if case let .transcriptionFailed(reason) = transcriptionError {
                 return reason.lowercased().contains("no speech")
             }
         }
 
-        let nsError = error as NSError
-        if nsError.domain == "SFSpeechErrorDomain" && nsError.code == 1110 {
-            return true
-        }
-
         return nsError.localizedDescription.lowercased().contains("no speech")
+    }
+
+    /// The recognizer's "Failed to recognize any speech.", by the domain and code Apple lists for it
+    /// (`SFSpeechRecognitionTask.h`, iOS 27.0 SDK). Through 5.9 the code was looked for in `SFSpeechErrorDomain`, which
+    /// has no 1110, so only the English words matched, and on a device in another language one silent stretch of a long
+    /// recording failed all of it (2026-12-24).
+    nonisolated static func saysNoSpeech(_ error: NSError) -> Bool {
+        error.domain == "kAFAssistantErrorDomain" && error.code == 1110
     }
 }
 

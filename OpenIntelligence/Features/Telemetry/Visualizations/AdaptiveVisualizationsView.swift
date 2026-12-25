@@ -24,13 +24,40 @@ struct AtlasContentKey: Hashable {
     let containerId: UUID
     /// The number of documents in every library, or nil while an import runs.
     let settledDocumentCount: Int?
+    /// What those documents are (`contents(documents:libraries:)`), or nil while an import runs. Until 2026-12-24 only
+    /// their number was compared, so deleting one file and importing another left the page describing the deleted one.
+    let settledContents: Int?
     /// What else the view draws by, such as its projection method.
     let variant: String
 
-    init(containerId: UUID, documentCount: Int, importing: Bool, variant: String = "") {
+    init(
+        containerId: UUID, documentCount: Int, importing: Bool, variant: String = "",
+        contents: @autoclosure () -> Int = 0
+    ) {
         self.containerId = containerId
         self.settledDocumentCount = importing ? nil : documentCount
+        self.settledContents = importing ? nil : contents()
         self.variant = variant
+    }
+
+    /// Which documents there are, how many passages each has and when it was indexed, and which model made each
+    /// library's vectors, whatever order they are listed in. For comparing within one launch: `Hasher` changes its seed.
+    static func contents(documents: [Document], libraries: [KnowledgeContainer]) -> Int {
+        var total = 0
+        for document in documents {
+            var hasher = Hasher()
+            hasher.combine(document.id)
+            hasher.combine(document.totalChunks)
+            hasher.combine(document.addedAt)
+            total &+= hasher.finalize()
+        }
+        for library in libraries {
+            var hasher = Hasher()
+            hasher.combine(library.id)
+            hasher.combine(library.embeddingFingerprint)
+            total &+= hasher.finalize()
+        }
+        return total
     }
 
     /// True when this key only says that an import has started in what the view last loaded: nothing new is in the
@@ -40,7 +67,7 @@ struct AtlasContentKey: Hashable {
         return loaded.containerId == containerId && loaded.variant == variant
     }
 
-    /// True when only the document count has moved since what the view last loaded, in the same library and view: an
+    /// True when only the documents have moved since what the view last loaded, in the same library and view: an
     /// import or a re-embed step has just ended, or a document was deleted. The view waits `settleDelay` first, and a
     /// change in that time cancels the wait.
     func settlesFirst(after loaded: AtlasContentKey?) -> Bool {
@@ -130,6 +157,13 @@ enum AtlasSceneLabels {
         if count >= 2000 { return 0.85 }
         return 1.0
     }
+
+    /// The smallest a point is drawn, for the point size slider's value: 0.02 from 1.0x up, as always, and less in
+    /// step with the slider below it. A fixed 0.02 left the slider's lower steps with nothing to change in a library of
+    /// 167 passages or more (2026-12-24).
+    static func smallestPointRadius(for slider: Double) -> CGFloat {
+        0.02 * CGFloat(min(1, max(0, slider)))
+    }
 }
 
 struct AdaptiveVisualizationsView: View {
@@ -141,7 +175,6 @@ struct AdaptiveVisualizationsView: View {
     @EnvironmentObject private var settings: SettingsStore
     @StateObject private var engine = LibraryVisualizationEngine.shared
 
-    @State private var selectedInsight: VisualizationInsight?
     @State private var expandedView: LibraryVisualizationEngine.RecommendedView.ViewType?
     @State private var showAllViews = false
     @State private var showAllInsights = false
@@ -161,6 +194,8 @@ struct AdaptiveVisualizationsView: View {
     @State private var atlasBackground: AtlasBackgroundStyle = .midnight // Dark for contrast
     /// What the profile was last built for (`AtlasContentKey`).
     @State private var atlasLoadedKey: AtlasContentKey?
+    /// The library whose passages could not be read on the last try (`couldNotRead`).
+    @State private var unreadableLibrary: UUID?
 
     enum AtlasProjectionMethod: String, CaseIterable {
         case pca = "PCA"
@@ -222,6 +257,33 @@ struct AdaptiveVisualizationsView: View {
         containerService.containers.first { $0.id == containerService.activeContainerId }
     }
 
+    /// The open library's profile. The engine keeps the last library's until this one's is ready, and through 5.9 the
+    /// page showed those figures under the new library's name (2026-12-24). One made while the library was empty is not
+    /// its profile once it holds a document: its zeros stood there until the import ended.
+    private var openProfile: LibraryProfile? {
+        guard let profile = engine.currentProfile, profile.containerId == containerService.activeContainerId else { return nil }
+        if profile.documentCount == 0, !documents(in: profile.containerId).isEmpty { return nil }
+        return profile
+    }
+
+    /// Whether the open library holds enough passages for a map: by its profile, or by its documents until that is
+    /// ready, so the map loads beside the analysis and not after it.
+    private var showsMap: Bool {
+        if let profile = openProfile { return profile.chunkCount >= 10 }
+        if unreadableLibrary == containerService.activeContainerId { return false }
+        return documents(in: containerService.activeContainerId).reduce(0) { $0 + $1.totalChunks } >= 10
+    }
+
+    /// A library's documents; one recorded with no library belongs to the first.
+    private func documents(in containerId: UUID) -> [Document] {
+        ragService.documents.filter { doc in
+            if let cid = doc.containerId {
+                return cid == containerId
+            }
+            return containerId == containerService.containers.first?.id
+        }
+    }
+
     enum AtlasMode: String, CaseIterable {
         case compact = "Compact"
         case expanded = "Expanded"
@@ -235,8 +297,8 @@ struct AdaptiveVisualizationsView: View {
                 // Are says what the Atlas shows.
 
                 // HERO: 3D Atlas (always visible for libraries with content)
-                if let profile = engine.currentProfile, profile.chunkCount >= 10 {
-                    hero3DAtlasSection(profile: profile)
+                if showsMap {
+                    hero3DAtlasSection(profile: openProfile)
                 }
 
                 libraryHeader
@@ -248,11 +310,14 @@ struct AdaptiveVisualizationsView: View {
                 // result was re-derived.
                 //
                 // Nothing is hidden by this. The first analysis of a library still shows the
-                // card, because `currentProfile` is nil then. A refresh over existing data now
+                // card, because `openProfile` is nil then. A refresh over existing data now
                 // keeps the old profile on screen until the new one replaces it.
-                if engine.isAnalyzing, engine.currentProfile == nil {
-                    analyzeLoadingCard
-                } else if let profile = engine.currentProfile {
+                //
+                // The empty card is for a library with no documents (2026-12-24). Through 5.9 a full library showed it
+                // while its passages were read, and an empty one showed tiles of zeros instead.
+                if documents(in: containerService.activeContainerId).isEmpty {
+                    emptyStateCard()
+                } else if let profile = openProfile {
                     // Insights row (horizontal scroll for space efficiency)
                     if !engine.insights.isEmpty {
                         insightsHorizontalSection
@@ -268,8 +333,12 @@ struct AdaptiveVisualizationsView: View {
                     }
 
                     libraryStatsSection(profile: profile)
+                } else if unreadableLibrary == containerService.activeContainerId {
+                    emptyStateCard(
+                        icon: "exclamationmark.circle", title: "Can't read this library right now",
+                        text: "Its passages may be getting indexed again. Open the Atlas again in a moment.")
                 } else {
-                    emptyStateCard
+                    analyzeLoadingCard
                 }
             }
             .padding(DSSpacing.lg)
@@ -351,7 +420,8 @@ struct AdaptiveVisualizationsView: View {
 
     // MARK: - Hero 3D Atlas
 
-    private func hero3DAtlasSection(profile: LibraryProfile) -> some View {
+    /// `profile` is nil until the library has been analysed; the map doesn't need it, only what is written under it.
+    private func hero3DAtlasSection(profile: LibraryProfile?) -> some View {
         VStack(spacing: 0) {
             // Compact header with controls
             atlasHeader
@@ -363,7 +433,6 @@ struct AdaptiveVisualizationsView: View {
 
             // The 3D scene with all settings passed through
             CompactAtlasSceneView(
-                profile: profile,
                 // The chart is taller (5.7): its axis key sits under it, inside this height. The scene names its axes
                 // in the map, at the heights it had through 5.6.
                 height: atlasStyle == .chart ? (atlasMode == .expanded ? 470 : 340) : (atlasMode == .expanded ? 420 : 280),
@@ -379,12 +448,14 @@ struct AdaptiveVisualizationsView: View {
             .padding(.vertical, DSSpacing.sm)
 
             // Topic legend (makes the dots meaningful)
-            if !profile.dominantTopics.isEmpty {
+            if let profile, !profile.dominantTopics.isEmpty {
                 atlasTopicLegend(topics: profile.dominantTopics)
             }
 
             // Quick stats bar
-            atlas3DStatsBar(profile: profile)
+            if let profile {
+                atlas3DStatsBar(profile: profile)
+            }
         }
         .background(
             RoundedRectangle(cornerRadius: DSCorners.sheet, style: .continuous)
@@ -435,6 +506,8 @@ struct AdaptiveVisualizationsView: View {
                     )
                     .foregroundStyle(.white.opacity(showAtlasSettings ? 1 : 0.7))
             }
+            .accessibilityLabel("Map settings")
+            .accessibilityAddTraits(showAtlasSettings ? .isSelected : [])
 
             // Compact/Expanded toggle
             HStack(spacing: DSSpacing.xxs) {
@@ -453,6 +526,8 @@ struct AdaptiveVisualizationsView: View {
                             )
                             .foregroundStyle(.white.opacity(atlasMode == mode ? 1 : 0.5))
                     }
+                    .accessibilityLabel(mode == .compact ? "Compact map" : "Expanded map")
+                    .accessibilityAddTraits(atlasMode == mode ? .isSelected : [])
                 }
             }
             .tour(.atlasMode, in: Tour.atlas)
@@ -506,6 +581,7 @@ struct AdaptiveVisualizationsView: View {
                         )
                         .foregroundStyle(atlasProjection == method ? .white : .white.opacity(0.7))
                     }
+                    .accessibilityAddTraits(atlasProjection == method ? .isSelected : [])
                 }
             }
 
@@ -634,7 +710,11 @@ struct AdaptiveVisualizationsView: View {
             }
 
             if profile.topicDiversity > 0.5 {
-                AtlasStatPill(icon: "arrow.triangle.branch", value: "High", label: "Diversity", color: .orange)
+                // How evenly the passages are spread over the topics. It read "High Diversity", which it doesn't
+                // measure: one manual cut into two topics of the same size scored 100% (2026-12-24).
+                AtlasStatPill(
+                    icon: "arrow.triangle.branch", value: String(format: "%.0f%%", profile.topicDiversity * 100),
+                    label: "Balance", color: .orange)
             }
 
             Spacer()
@@ -672,7 +752,7 @@ struct AdaptiveVisualizationsView: View {
                         .fontWeight(.bold)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    if let profile = engine.currentProfile {
+                    if let profile = openProfile {
                         HStack(spacing: DSSpacing.sm) {
                             Label(profile.sizeCategory.rawValue, systemImage: profile.sizeCategory.icon)
                             Text("•")
@@ -685,7 +765,7 @@ struct AdaptiveVisualizationsView: View {
 
                     // Under the name, one line (5.8 premium pass); as a column at the trailing edge it squeezed
                     // "No queries yet" onto three lines. "7 minutes ago", not a clock that ticks every second (5.8).
-                    if !engine.isAnalyzing, let lastAnalyzed = engine.lastAnalyzed {
+                    if !engine.isAnalyzing, openProfile != nil, let lastAnalyzed = engine.lastAnalyzed {
                         Text("Updated \(lastAnalyzed.formatted(.relative(presentation: .named)))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -701,7 +781,7 @@ struct AdaptiveVisualizationsView: View {
             }
 
             // Quick metrics strip
-            if let profile = engine.currentProfile {
+            if let profile = openProfile {
                 quickMetricsStrip(profile: profile)
             }
         }
@@ -726,7 +806,7 @@ struct AdaptiveVisualizationsView: View {
                 }
 
                 if profile.isHighlyActive {
-                    QuickMetric(icon: "flame.fill", label: "Hot Chunks", value: "\(profile.hotChunks.count)", color: .orange)
+                    QuickMetric(icon: "flame.fill", label: "Most Used", value: "\(profile.hotChunks.count)", color: .orange)
                 }
             }
             .padding(.horizontal, DSSpacing.xs)
@@ -734,6 +814,12 @@ struct AdaptiveVisualizationsView: View {
     }
 
     // MARK: - Insights Horizontal
+
+    /// The card the insights tip points at: the first that opens something, or the first of all when none does, since a
+    /// tip with no card to point at holds back the Atlas's other tips.
+    private var insightWithTip: UUID? {
+        (engine.insights.first { $0.action != .expandDetail } ?? engine.insights.first)?.id
+    }
 
     private var insightsHorizontalSection: some View {
         VStack(alignment: .leading, spacing: DSSpacing.sm) {
@@ -746,11 +832,17 @@ struct AdaptiveVisualizationsView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: DSSpacing.md) {
                     ForEach(engine.insights.prefix(5)) { insight in
-                        CompactInsightCard(insight: insight) {
-                            Tour.used(.insights)
-                            handleInsightTap(insight)
+                        if insight.action == .expandDetail {
+                            // The card already says all of it, so it isn't a button (2026-12-24).
+                            CompactInsightCard(insight: insight, onTap: nil)
+                                .tour(.insights, in: Tour.atlas, when: insight.id == insightWithTip)
+                        } else {
+                            CompactInsightCard(insight: insight) {
+                                Tour.used(.insights)
+                                handleInsightTap(insight)
+                            }
+                            .tour(.insights, in: Tour.atlas, when: insight.id == insightWithTip)
                         }
-                        .tour(.insights, in: Tour.atlas, when: insight.id == engine.insights.first?.id)
                     }
                 }
                 .padding(.horizontal, DSSpacing.xxs)
@@ -910,7 +1002,7 @@ struct AdaptiveVisualizationsView: View {
                 embeddingDimension: activeContainer?.embeddingDim ?? 384
             )
         case .retrievalFlow:
-            RetrievalFlowView(hotChunks: profile.hotChunks, coldZones: profile.coldZones, totalChunks: profile.chunkCount)
+            RetrievalFlowView(profile: profile)
         case .timelineView:
             LibraryTimelineView(additions: profile.recentAdditions, libraryAge: profile.libraryAge)
         }
@@ -931,9 +1023,9 @@ struct AdaptiveVisualizationsView: View {
                 StatTile(icon: "doc.text.fill", label: "Documents", value: "\(profile.documentCount)", color: DSColors.accent)
                 StatTile(icon: "square.stack.3d.down.right.fill", label: "Passages", value: profile.libraryPassageCount.formatted(), color: DSColors.accent)
                 StatTile(icon: "character.cursor.ibeam", label: "Avg Chunk", value: "\(profile.avgChunkSize)w", color: .green)
-                StatTile(icon: "chart.pie.fill", label: "Diversity", value: String(format: "%.0f%%", profile.topicDiversity * 100), color: .orange)
+                StatTile(icon: "chart.pie.fill", label: "Balance", value: profile.balanceText, color: .orange)
                 StatTile(icon: "circle.hexagongrid.fill", label: "Topics", value: "\(profile.dominantTopics.count)", color: DSColors.accent)
-                StatTile(icon: "eye.slash.fill", label: "Unused", value: "\(profile.coldZones)", color: .secondary)
+                StatTile(icon: "eye.slash.fill", label: "Unused", value: profile.unusedText, color: .secondary)
             }
         }
     }
@@ -948,7 +1040,7 @@ struct AdaptiveVisualizationsView: View {
             Text("Analyzing your library...")
                 .font(.headline)
 
-            Text("Detecting topics, patterns, and insights")
+            Text("Finding its topics and the passages your answers used")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -960,17 +1052,21 @@ struct AdaptiveVisualizationsView: View {
         )
     }
 
-    private var emptyStateCard: some View {
+    private func emptyStateCard(
+        icon: String = "books.vertical.circle",
+        title: LocalizedStringKey = "Add documents to visualize",
+        text: LocalizedStringKey = "Add files to see their passages mapped by topic"
+    ) -> some View {
         VStack(spacing: DSSpacing.lg) {
-            Image(systemName: "books.vertical.circle")
+            Image(systemName: icon)
                 .scaledFont(size: 44)
                 .imageScale(.large)
                 .foregroundStyle(.secondary)
 
-            Text("Add documents to visualize")
+            Text(title)
                 .font(.headline)
 
-            Text("Add files to see their passages mapped by topic")
+            Text(text)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -985,11 +1081,21 @@ struct AdaptiveVisualizationsView: View {
 
     // MARK: - Actions
 
-    /// The open library, and the number of documents in every library once no import runs (`AtlasContentKey`).
+    /// The open library, and the number of documents in every library once no import runs (`AtlasContentKey`). An empty
+    /// library is a view of its own, so the page loads when an import brings its first document, not when it ends.
     private var atlasContentKey: AtlasContentKey {
         AtlasContentKey(
             containerId: containerService.activeContainerId, documentCount: ragService.documents.count,
-            importing: ragService.isProcessing)
+            importing: ragService.isProcessing,
+            variant: documents(in: containerService.activeContainerId).isEmpty ? "empty" : "",
+            contents: AtlasContentKey.contents(
+                documents: ragService.documents, libraries: activeContainer.map { [$0] } ?? []))
+    }
+
+    /// Nothing came back from a library that holds passages: they can't be read now, or are being indexed again. A
+    /// store that can't be read counts none either, so the documents' own counts are asked too.
+    static func couldNotRead(_ chunks: [DocumentChunk], libraryPassageCount: Int, documents: [Document]) -> Bool {
+        chunks.isEmpty && (libraryPassageCount > 0 || documents.contains { $0.totalChunks > 0 })
     }
 
     private func refreshAnalysis() async {
@@ -1005,25 +1111,32 @@ struct AdaptiveVisualizationsView: View {
             await engine.waitForRunningAnalysis()
             return
         }
-        let documents = ragService.documents.filter { doc in
-            if let cid = doc.containerId {
-                return cid == containerId
-            }
-            return containerId == containerService.containers.first?.id
-        }
+        let documents = self.documents(in: containerId)
         // The profile kept on disk, when the library hasn't changed since it was made (5.8): the Atlas then opens with
         // it at once instead of reading and analysing every passage again.
         let libraryPassageCount = await ragService.passageCountForActiveContainer()
+        // The count, and the passages below, are the open library's, so they are this one's only while it is open: a
+        // pull to refresh can outlast a switch (2026-12-24).
+        guard !Task.isCancelled, containerId == containerService.activeContainerId else { return }
         let diskKey = LibraryVisualizationEngine.diskKey(
             containerId: containerId, documents: documents, libraryPassageCount: libraryPassageCount,
             // By time, not id: an entry's id is made again each time the history is loaded.
-            historyCount: history.count, newestHistory: history.last.map { "\($0.timestamp.timeIntervalSince1970)" })
-        if await engine.showStoredProfile(containerId: containerId, key: diskKey, inputs: inputs) { return }
+            historyCount: history.count, newestHistory: history.last.map { "\($0.timestamp.timeIntervalSince1970)" },
+            embeddingFingerprint: containerService.containers.first { $0.id == containerId }?.embeddingFingerprint)
+        if await engine.showStoredProfile(containerId: containerId, key: diskKey, inputs: inputs) {
+            unreadableLibrary = nil
+            return
+        }
         let chunks = await ragService.allChunksForActiveContainer()
         // Leaving the Atlas cancels this task, and nothing checked it between the reads and the analysis (5.8): on
         // his iPhone on 2026-11-05 a 3 s visit started a 61.5 s analysis of 6,000 passages while a Deep Think answer
         // ran, with Chat the selected tab.
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, containerId == containerService.activeContainerId else { return }
+        // A profile built from nothing is all zeros, so the library's earlier one stays, or a card says why there is
+        // none. The next visit reads the library again.
+        let couldNotRead = Self.couldNotRead(chunks, libraryPassageCount: libraryPassageCount, documents: documents)
+        unreadableLibrary = couldNotRead ? containerId : nil
+        guard !couldNotRead else { return }
 
         await engine.analyze(
             containerId: containerId,
@@ -1049,7 +1162,7 @@ struct AdaptiveVisualizationsView: View {
         case .showTimeline:
             expandedView = .timelineView
         case .expandDetail:
-            selectedInsight = insight
+            break
         }
     }
 

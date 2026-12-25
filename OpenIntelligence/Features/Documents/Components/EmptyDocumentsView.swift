@@ -10,6 +10,8 @@ import SwiftUI
 struct EmptyDocumentsView: View {
     let isImportingSamples: Bool
     let hasImportedSamples: Bool
+    /// Every guide is in a library already, so the button opens that library instead of importing.
+    var guidesAreImported = false
     let isAtDocumentLimit: Bool
     let documentLimit: Int
     let statusMessage: String?
@@ -98,7 +100,11 @@ struct EmptyDocumentsView: View {
                                     .padding(.trailing, DSSpacing.xxs)
                             }
                             // Primary text on the gray button: the button's own gray label "failed" the audit.
-                            Text(hasImportedSamples ? "Re-import Samples" : "Import Sample Workspace")
+                            Text(
+                                guidesAreImported
+                                    ? "Open the Guides"
+                                    : hasImportedSamples ? "Re-import Samples" : "Import Sample Workspace"
+                            )
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(DSColors.primaryText)
                         }
@@ -136,7 +142,7 @@ struct EmptyDocumentsView: View {
                         icon: "lock.shield.fill",
                         // Was "Content never leaves your device for processing", which an answer sent to Private Cloud
                         // Compute, with the person's permission, contradicts (5.8 premium pass).
-                        title: "Private by Design",
+                        title: "Works Offline",
                         description: "Import, indexing and search need no network"
                     )
                 }
@@ -150,7 +156,7 @@ struct EmptyDocumentsView: View {
                 )
                 .padding(.horizontal, DSSpacing.xs)
                 
-                Text("PDFs, DOCX/XLSX/PPTX, TXT/MD, CSV, images, and transcripts import cleanly. Legacy formats and dense scientific tables may need conversion first.")
+                Text("PDFs, DOCX/XLSX/PPTX, TXT/MD, CSV, images, and transcripts import cleanly. Export old Office files (.doc, .xls, .ppt) and Pages, Numbers and Keynote files to PDF or modern Office first: they can't be read as they are. Dense scientific tables may need conversion too.")
                     .font(DSTypography.caption)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(DSColors.secondaryText)

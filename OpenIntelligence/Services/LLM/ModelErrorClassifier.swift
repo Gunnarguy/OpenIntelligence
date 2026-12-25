@@ -41,7 +41,7 @@ nonisolated enum ModelErrorClassifier {
     static let emptyResponseMessage = "Apple Intelligence ended the session without producing a response."
     static let unparsedResponseMessage = "Apple Intelligence returned a response that could not be parsed."
     static let legacyDecodeFailureMessage =
-        "Failed to decode model response. This is an internal error—please try again."
+        "The app couldn't decode the model's response. Please try again."
     /// What `AppleFoundationLLMService` throws when Apple's guardrail stopped a streamed answer. `kind(of:)` reads it
     /// back as `contentFiltered` (5.8): it read `other`, so a partial answer the guardrail cut off was kept as an answer.
     static let guardrailMessage =
@@ -50,6 +50,20 @@ nonisolated enum ModelErrorClassifier {
     /// refuses. Both read as `contentFiltered` too (5.8).
     static let structuredGuardrailMessage = "Structured answer was filtered by Apple Intelligence guardrails."
     static let declinedMessage = "Apple Intelligence declined this request. Try rephrasing your question."
+    /// What `FoundationModelErrorMapper` throws when a structured call is refused for its language.
+    /// `FoundationModelStructuredGenerator` reads it back to resend the text without accents.
+    static let structuredLanguageMessage =
+        "Apple Intelligence does not support the current language/locale for structured generation."
+
+    /// How a refusal for a language the model lacks names it (`AppleFoundationLLMService.languageRefusalMessage`).
+    static let unsupportedLanguageWords = "Apple's model on this device doesn't support"
+
+    /// The sentence that names the language, for an answer that has to say why it holds only quoted passages.
+    static func languageReason(in message: String) -> String? {
+        guard let words = message.range(of: unsupportedLanguageWords) else { return nil }
+        let rest = message[words.lowerBound...]
+        return String(rest.prefix { $0 != "." }) + "."
+    }
 
     static func kind(of error: Error) -> Kind {
         if let known = typedKind(of: error) { return known }

@@ -1246,6 +1246,8 @@ extension SuggestedQuestionsService {
         ]
 
         for token in tokens {
+            // Without spaces a clause and its number are one token ("保証期間は2年ですか"), which isn't junk.
+            if VerificationGateService.usesUnspacedScript(token) { continue }
             let tokenLower = token.lowercased()
 
             // A: Period in the middle of token

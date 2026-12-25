@@ -6,14 +6,13 @@
 //
 //  ## Semantic Boundary Detection
 //
-//  This chunker implements research-paper-level semantic boundary detection:
-//  1. **Embedding-Based Topic Detection**: Computes sentence embeddings and detects
-//     topic shifts where cosine similarity between adjacent sentences drops below threshold.
-//  2. **Linguistic Cue Detection**: Uses transition phrases as secondary boundary signals.
-//  3. **Section Header Detection**: Recognizes markdown headers, numbered sections, etc.
+//  A passage is cut near its target size, at the best place the text offers:
+//  1. **Section Header Detection**: Recognizes markdown headers, numbered sections, etc.
+//  2. **Linguistic Cue Detection**: Transition phrases mark a change of topic.
+//  3. **Sentence Ends**: Otherwise the nearest one.
 //
-//  The embedding approach provides semantically coherent chunks that align with actual
-//  topic boundaries rather than arbitrary word counts.
+//  A pass that compares sentence embeddings (`detectEmbeddingBoundaries`) is also here, but only
+//  `chunkTextAsync` runs it, and the app does not call that.
 //
 //  ## This is not "late chunking"
 //
@@ -21,7 +20,7 @@
 //  "Late Chunking". That names a different technique. Late chunking (Günther et al.)
 //  embeds the *entire document* through a long-context model and then mean-pools the
 //  resulting token vectors within each chunk span, so every chunk vector is computed
-//  with full-document context in the attention window. What runs here embeds individual
+//  with full-document context in the attention window. The pass above embeds individual
 //  sentences to decide *where to cut* and returns boundary positions; the chunks are
 //  then embedded independently and carry no cross-chunk context. The two are not
 //  interchangeable, and conflating them overstates what the retrieval stack does.

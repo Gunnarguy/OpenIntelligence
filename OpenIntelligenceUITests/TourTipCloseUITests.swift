@@ -13,7 +13,7 @@ final class TourTipCloseUITests: XCTestCase {
     @MainActor
     private func launch(hud: Bool, only step: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments += ["-showSiliconHUD", hud ? "YES" : "NO"]
+        app.launchArguments += ["-uiTesting", "YES", "-showSiliconHUD", hud ? "YES" : "NO"]
         app.launchArguments += step.map { ["-tourShowOnly", $0] } ?? ["-tourShowAll"]
         app.launch()
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")

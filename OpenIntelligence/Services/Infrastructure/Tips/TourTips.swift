@@ -39,6 +39,20 @@ enum TourStep: String, CaseIterable, Sendable {
 
     var id: String { "tour.\(rawValue)" }
 
+    /// Whether the control the tip points at is missing from the Mac's screens. A group shows its first eligible tip, so
+    /// through 5.9 such a tip held back every tip after it on a Mac, and one described a button the Mac doesn't have
+    /// (2026-12-24).
+    var isMissingOnMac: Bool {
+        switch self {
+        case .aiHub, .libraryPills, .sidebar, .threadSwipe, .addDocument, .librarySettings, .paste, .semanticSearch,
+            .newLibrary, .libraryMenu, .documentMenu, .removeAll, .deleteLibrary, .howItWorks, .privateCloud, .glossary,
+            .siri, .xray:
+            return true
+        default:
+            return false
+        }
+    }
+
     /// At most four words.
     var title: String {
         switch self {
@@ -103,7 +117,7 @@ enum TourStep: String, CaseIterable, Sendable {
         case .composer:
             "Answers come only from this library's files, and each one names the passage it came from."
         case .notFound:
-            "Nothing found here supports an answer, so it says so instead of guessing; Go Deeper searches harder."
+            "Nothing found here supports an answer, so it says so instead of guessing. Go Deeper searches harder."
         case .citation:
             "Tap a source in the answer, or a quote under Fact Check, to open that passage in your document, highlighted."
         case .modePicker:
@@ -115,29 +129,29 @@ enum TourStep: String, CaseIterable, Sendable {
         case .details:
             "The passages this answer used, how each claim held up against them, and where it ran."
         case .factCheck:
-            "Each claim in the answer is checked against your documents; tap one to see the quotes that back it."
+            "Each claim in the answer is checked against your documents. Tap one to see the quotes that back it."
         case .modelPill:
             "On-Device writes every answer here, Hybrid uses Private Cloud Compute when an answer needs more room, PCC always does."
         case .verdictBadge:
             "This badge says how well the answer's claims matched your documents, from Verified to Not Checked."
         case .threadSwipe:
-            "Swipe a conversation to delete it; each library keeps its own conversations."
+            "Swipe a conversation to delete it. Each library keeps its own conversations."
         case .libraryMenu:
             "Touch and hold a library to copy its link, keep it on this device or in iCloud, or delete it."
         case .removeAll:
-            "Removes every document from this library after you confirm; the library itself stays."
+            "Removes every document from this library after you confirm. The library itself stays."
         case .deleteLibrary:
-            "Deletes the open library after you confirm; it's there when you have more than one."
+            "Deletes the open library after you confirm. It's there when you have more than one."
         case .importStop:
-            "The X stops this import; the button beside it only hides the details."
+            "The X stops this import. The button beside it only hides the details."
         case .atlasMode:
-            "These two buttons make the map here smaller or larger; the next one opens it full screen."
+            "These two buttons make the map here smaller or larger. The next one opens it full screen."
         case .aiHub:
             "Turns the last answer into key facts, steps, plain English or what it's missing, or illustrates it."
         case .attach:
             "A file you attach is imported into this library, so later questions can use it too."
         case .dictation:
-            "Tap the microphone and speak; your words fill the question box, and nothing is sent until you send it."
+            "Tap the microphone and speak. Your words fill the question box, and nothing is sent until you send it."
         case .moreMenu:
             "Start a new conversation, export or clear this one, or turn on Technical Details."
         case .sidebar:
@@ -157,7 +171,7 @@ enum TourStep: String, CaseIterable, Sendable {
         case .redeemCode:
             "Redeem an offer or gift code here."
         case .routeBadge:
-            "On-device means nothing left this device; Private Cloud Compute runs only if you allow it."
+            "On-device means nothing left this device. Private Cloud Compute runs only if you allow it."
         case .libraryPills:
             "Only the selected library is searched, so the answer comes from its documents alone."
         case .keyboard:
@@ -177,17 +191,17 @@ enum TourStep: String, CaseIterable, Sendable {
         case .dragAndDrop:
             "Drag files, or a whole folder, onto this list to import them into the open library."
         case .pauseImport:
-            "Continue it later; a large file goes on from where it stopped, not from the start."
+            "Continue it later. A large file goes on from where it stopped, not from the start."
         case .processingMode:
             "Each tap picks the next mode: working harder finishes sooner, easing off keeps the device cooler."
         case .watchFolder:
             "Files you add to a linked folder in Files import by themselves, and your files are never changed (Pro and Lifetime)."
         case .searchStyle:
-            "Automatic suits most libraries; Technical Manual weighs exact words, part numbers and codes more."
+            "Automatic suits most libraries. Technical Manual weighs exact words, part numbers and codes more."
         case .translation:
             "Pick a language and passages are translated into it before they're searched."
         case .insights:
-            "Each card is a topic the map found among your passages; tap one to see that part of your library."
+            "Each card is a topic the map found among your passages. Tap one to see that part of your library."
         case .atlasSettings:
             "Projection, point size, labels and background for this map of your library."
         case .allLibraries:
@@ -197,7 +211,7 @@ enum TourStep: String, CaseIterable, Sendable {
         case .runCheck:
             "Looks through this library's index for problems and says whether a rebuild would help."
         case .privateCloud:
-            "Documents are always searched on this device; here you choose whether an answer may be written on Private Cloud Compute."
+            "Documents are always searched on this device. Here you choose whether an answer may be written on Private Cloud Compute."
         case .technicalDetails:
             "Shows the metrics bar, passage counts and badges under each answer."
         case .xray:
@@ -341,6 +355,9 @@ struct TourTip: Tip {
             let name = step.rawValue
             rules.append(#Rule(TourContext.$pace) { $0 == "open" || $0 == name })
         }
+        if step.isMissingOnMac {
+            rules.append(#Rule(TourContext.$isMac) { $0 == false })
+        }
         switch step {
         case .composer:
             rules.append(#Rule(TourContext.$answers) { $0 == 0 })
@@ -369,7 +386,6 @@ struct TourTip: Tip {
             rules.append(#Rule(TourContext.$documents) { $0 >= 3 })
         case .documentMenu:
             rules.append(#Rule(TourContext.$documents) { $0 >= 3 })
-            rules.append(#Rule(TourContext.$isMac) { $0 == false })
         case .dragAndDrop:
             rules.append(#Rule(TourContext.$isLargeScreen) { $0 == true })
         case .pauseImport:
@@ -380,12 +396,10 @@ struct TourTip: Tip {
             rules.append(#Rule(TourContext.$documents) { $0 >= 1 })
         case .libraryMenu:
             rules.append(#Rule(TourContext.$documents) { $0 >= 1 })
-            rules.append(#Rule(TourContext.$isMac) { $0 == false })
         case .privateCloud:
             rules.append(#Rule(TourContext.$privateCloudAvailable) { $0 == true })
         case .xray:
             // The X-Ray draws nothing on a Mac or on a device with no sourced place (`HardwareXRayOverlay`).
-            rules.append(#Rule(TourContext.$isMac) { $0 == false })
             rules.append(#Rule(TourContext.$xrayDrawsHere) { $0 == true })
         case .menuBar:
             rules.append(#Rule(TourContext.$isMac) { $0 == true })

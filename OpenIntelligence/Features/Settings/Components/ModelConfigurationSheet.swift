@@ -22,15 +22,23 @@ struct ModelConfigurationSheet: View {
     @State private var useFixedSeed: Bool
     @State private var seedValue: Int
 
-    /// Read by `RAGService` straight from `UserDefaults` under this key, so the toggle and the
-    /// pipeline cannot drift apart through an intermediate copy. Absent means false, which is
-    /// what makes this off for every existing install.
-    @AppStorage("adaptiveInferenceProfiles") private var adaptiveProfiles = false
+    /// Read by `RAGService` straight from `UserDefaults` under this key. Absent means false, which is
+    /// what makes this off for every existing install. Staged here and written by Apply; it was
+    /// `@AppStorage`, so Cancel kept a change (2026-12-24).
+    @State private var adaptiveProfiles = false
+    private static let adaptiveProfilesKey = "adaptiveInferenceProfiles"
 
     /// Read by `AppleFoundationModelRoute.reasoningLevel` straight from `UserDefaults` under this
-    /// key, so the field and the route cannot drift apart through an intermediate copy. Empty means
-    /// "use Apple's named levels", which is what every existing install has.
-    @AppStorage("customReasoningProfile") private var customReasoningProfile = ""
+    /// key. Empty means "use Apple's named levels", which is what every existing install has.
+    /// Staged like the rest.
+    @State private var customReasoningProfile = ""
+    private static let reasoningProfileKey = "customReasoningProfile"
+
+    /// The longest answer Standard asks for at first. Its slider went in 5.8 and its saved value stayed in use, so a
+    /// low one could not be changed (2026-12-24). No control: Restore recommended settings puts it back.
+    @State private var maxTokens: Int
+    /// What `SettingsStore` starts a new install with.
+    private static let recommendedMaxTokens = 2048
 
     /// Standard's own temperature cap, and the slider's top (`RAGService+QueryAnswer.swift`,
     /// `composeStandardGenerationConfig`).
@@ -55,6 +63,7 @@ struct ModelConfigurationSheet: View {
         _samplingStrategy = State(initialValue: RecommendedAnswerStyle.samplingStrategy)
         _useFixedSeed = State(initialValue: RecommendedAnswerStyle.seed != nil)
         _seedValue = State(initialValue: 42)
+        _maxTokens = State(initialValue: Self.recommendedMaxTokens)
     }
 
     var body: some View {
@@ -69,7 +78,7 @@ struct ModelConfigurationSheet: View {
             // `InferenceConfig` per call (`RAGService+Agentic.swift:109`, `:184`); Standard replaces the system prompt
             // before every answer (`RAGService+QueryAnswer.swift:574`, `:586`); Apple's `GenerationOptions` has no
             // penalty field, and their only reader (`LocalOpenAIServerLLMService.swift`) is `#if false`; continuations
-            // size to the window, so Max Tokens never bounded an answer's length. The stored keys stay in
+            // size to the window, so Max Tokens bounded only the first pass (see `maxTokens`). The stored keys stay in
             // `SettingsStore`, so saved values load as they did.
             ScrollView {
                 VStack(spacing: DSSpacing.lg) {
@@ -218,8 +227,8 @@ struct ModelConfigurationSheet: View {
         parameterCard(
             icon: "wand.and.stars", title: "Adaptive Profiles",
             footer: adaptiveProfiles
-                ? "Temperature and length are chosen per question and override the temperature below. Deep Think and Maximum use the temperature but keep their own per-step lengths. Your saved settings are not changed, and turning this off restores them immediately."
-                : "Off. Every question uses the values below. Turn this on to let the app pick a temperature and length from what the question is asking for, so an open comparison gets room to work."
+                ? "Temperature and length are chosen per question and override the temperature below. Deep Think and Maximum use the temperature but keep their own per-step lengths. Your saved settings aren't changed, and turning this off brings them back."
+                : "Off. Standard answers use the values below. Turn this on to let the app pick a temperature and length from what the question is asking for, so an open comparison gets room to work."
         ) {
             Toggle(isOn: $adaptiveProfiles) {
                 Text("Adapt to the question")
@@ -358,7 +367,7 @@ struct ModelConfigurationSheet: View {
                     samplingStrategy == .greedy
                         ? "No effect on Predictable sampling, which always takes the most likely next word. Choose Balanced or Adaptive below to use this."
                         // Definitional, not measured: a lower temperature makes the likelier words likelier still.
-                        : "How much the wording varies. Lower picks the most likely words more often; higher allows "
+                        : "How much the wording varies. Lower picks the most likely words more often. Higher allows "
                             + "more variety. Up to 0.4, Standard's own limit."
                 )
             }
@@ -461,10 +470,11 @@ struct ModelConfigurationSheet: View {
     @ViewBuilder
     private var restoreRecommendedRow: some View {
         let changed = changedFromRecommended(
-            temperature: temperature, strategy: samplingStrategy, topK: topK, topP: topP, seeded: useFixedSeed)
+            temperature: temperature, strategy: samplingStrategy, topK: topK, topP: topP, seeded: useFixedSeed,
+            maxTokens: maxTokens)
         let savedChanged = changedFromRecommended(
             temperature: min(max(settings.temperature, 0), Self.temperatureCap), strategy: settings.samplingStrategy,
-            topK: settings.topK, topP: settings.topP, seeded: settings.seed != nil)
+            topK: settings.topK, topP: settings.topP, seeded: settings.seed != nil, maxTokens: settings.maxTokens)
         VStack(alignment: .leading, spacing: DSSpacing.sm) {
             if !changed.isEmpty {
                 Label("Changed from recommended: \(changed.joined(separator: ", ")).", systemImage: "exclamationmark.circle")
@@ -485,14 +495,14 @@ struct ModelConfigurationSheet: View {
             }
             .buttonStyle(.bordered)
             .disabled(changed.isEmpty)
-            .accessibilityHint("Sets temperature, sampling and the seed back to what a new install starts with. Apply saves them.")
+            .accessibilityHint("Sets temperature, sampling, answer length and the seed back to what a new install starts with. Apply saves them.")
         }
     }
 
     /// The names of the staged values that differ from `RecommendedAnswerStyle`. Top-K and Top-P count even in builds
     /// that hide their sliders, because a saved value still reaches Standard answers there.
     private func changedFromRecommended(
-        temperature: Double, strategy: SamplingStrategy, topK: Int, topP: Double, seeded: Bool
+        temperature: Double, strategy: SamplingStrategy, topK: Int, topP: Double, seeded: Bool, maxTokens: Int
     ) -> [String] {
         var changed: [String] = []
         if abs(temperature - Self.recommendedTemperature) > 0.001 { changed.append("temperature") }
@@ -500,6 +510,7 @@ struct ModelConfigurationSheet: View {
         if topK != RecommendedAnswerStyle.topK { changed.append("Top-K") }
         if abs(topP - RecommendedAnswerStyle.topP) > 0.001 { changed.append("Top-P") }
         if seeded != (RecommendedAnswerStyle.seed != nil) { changed.append("same wording each time") }
+        if maxTokens != Self.recommendedMaxTokens { changed.append("answer length") }
         return changed
     }
 
@@ -509,6 +520,7 @@ struct ModelConfigurationSheet: View {
         topK = RecommendedAnswerStyle.topK
         topP = RecommendedAnswerStyle.topP
         useFixedSeed = RecommendedAnswerStyle.seed != nil
+        maxTokens = Self.recommendedMaxTokens
     }
 
     /// Hidden where the device reports no window (`reportedOnDeviceContextSize` is nil when the model is unavailable),
@@ -543,13 +555,16 @@ struct ModelConfigurationSheet: View {
         topK = settings.topK
         useFixedSeed = settings.seed != nil
         seedValue = settings.seed.map { Int($0 % 10000) } ?? 42
+        maxTokens = settings.maxTokens
+        adaptiveProfiles = UserDefaults.standard.bool(forKey: Self.adaptiveProfilesKey)
+        customReasoningProfile = UserDefaults.standard.string(forKey: Self.reasoningProfileKey) ?? ""
     }
 
     /// Says what the device's window means for an answer.
     private func contextGuidance(window: Int) -> String {
         let model = FoundationModelTokenBudget.reportedOnDeviceModelName.map { "\($0) reports" } ?? "Apple's model reports"
-        return "\(model) \(window.formatted()) tokens on this device, and the app uses all of it for your "
-            + "question, the passages it found and the answer. Private Cloud Compute has its own, larger window."
+        return "\(model) \(window.formatted()) tokens on this device. Your question, the passages the "
+            + "app found and the answer share it, and the app sends a limited amount of passage text at a time. Private Cloud Compute has its own, larger window."
     }
 
     private func applySettings() {
@@ -558,6 +573,9 @@ struct ModelConfigurationSheet: View {
         settings.samplingStrategy = samplingStrategy
         settings.topK = topK
         settings.seed = useFixedSeed ? UInt64(seedValue) : nil
+        settings.maxTokens = maxTokens
+        UserDefaults.standard.set(adaptiveProfiles, forKey: Self.adaptiveProfilesKey)
+        UserDefaults.standard.set(customReasoningProfile, forKey: Self.reasoningProfileKey)
 
         DSHaptics.success()
     }

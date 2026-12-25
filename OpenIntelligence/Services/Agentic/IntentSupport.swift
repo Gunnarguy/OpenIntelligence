@@ -4,6 +4,7 @@
 //
 
 import AppIntents
+import CryptoKit
 import Foundation
 
 /// An error an action shows to the person and hands to the shortcut as a failure.
@@ -65,6 +66,67 @@ enum IntentSupport {
     @MainActor
     static func engine() -> RAGService {
         RAGService.activePresentedInstance ?? RAGService()
+    }
+
+    /// Every document, once the engine has read the saved list: at most three seconds for an engine made for the
+    /// action. Through 5.9 an action run with the app closed read the list before it had loaded, and said there were
+    /// no documents (found 2026-12-24).
+    @MainActor
+    static func loadedDocuments() async throws -> [Document] {
+        let engine = engine()
+        for _ in 0..<30 where !engine.hasLoadedDocumentsFromDisk {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        guard engine.hasLoadedDocumentsFromDisk || !engine.documents.isEmpty else {
+            throw OIIntentError("Your documents couldn't be read just now. Try again in a moment.")
+        }
+        return engine.documents
+    }
+
+    /// Throws the plan's document limit when it is already reached, before anything is stored or queued. The import
+    /// checks it too, but with the app closed its refusal showed nowhere, and the action had said the file was added
+    /// (2026-12-24). A file the library already holds passes, as it does in the import.
+    @MainActor
+    static func refuseIfPlanIsFull(adding file: IntentFile? = nil, to library: UUID? = nil) async throws {
+        let engine = engine()
+        for _ in 0..<30 where !engine.hasLoadedDocumentsFromDisk {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let count = engine.countedDocumentCount
+        let limit: Int
+        if let store = engine.entitlementStore {
+            guard !store.canAddDocument(currentCount: count) else { return }
+            limit = store.documentLimit
+        } else {
+            let saved = EntitlementStore.savedDocumentAllowance()
+            guard !saved.isUnlimited, count >= saved.limit else { return }
+            limit = saved.limit
+        }
+        // Off the main actor: a recording can be gigabytes, and the screen stood still while it was read.
+        if let file, let hash = await Task.detached(operation: { contentHash(of: file) }).value,
+            engine.existingImportedDocument(
+                in: library ?? engine.containerService.activeContainerId, storageRelativePath: nil, fileHash: hash) != nil
+        {
+            return
+        }
+        let error = DocumentQuotaError(limit: limit)
+        throw OIIntentError(
+            ["Nothing was added.", error.errorDescription, error.recoverySuggestion].compactMap { $0 }
+                .joined(separator: " "))
+    }
+
+    /// The file's SHA-256 as a document's record keeps it (`RAGService.computeDocumentHash`).
+    nonisolated static func contentHash(of file: IntentFile) -> String? {
+        let data: Data
+        if let url = file.fileURL {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let mapped = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+            data = mapped
+        } else {
+            data = file.data
+        }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     /// The library list the app's screens are using when the app is open, otherwise one read from disk.

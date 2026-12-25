@@ -702,7 +702,7 @@ extension UnifiedMetricsBar {
                         Image(systemName: "checkmark.circle.fill")
                             .scaledFont(size: SettingsStatusPanel.minimumTextSize)
                             .foregroundStyle(.green)
-                        Text("Smart chunking preserves topic boundaries")
+                        Text("Split at headings, tables and sentence ends")
                             .scaledFont(size: SettingsStatusPanel.minimumTextSize)
                             .foregroundStyle(DSColors.secondaryText)
                     }
@@ -744,7 +744,7 @@ extension UnifiedMetricsBar {
                     Image(systemName: "sparkles")
                         .scaledFont(size: SettingsStatusPanel.minimumTextSize, weight: .semibold)
                         .foregroundStyle(.yellow)
-                    Text("Advanced RAG")
+                    Text("Extra Search Steps")
                         .scaledFont(size: SettingsStatusPanel.minimumTextSize, weight: .semibold)
                         .foregroundStyle(.yellow)
                 }
@@ -829,9 +829,9 @@ extension UnifiedMetricsBar {
     }
 
     private var diversityDescriptionFull: String {
-        if mmrDiversity >= 0.8 { return "High – pulls from varied sources to give broader perspective" }
-        if mmrDiversity >= 0.5 { return "Balanced – mix of relevance and source variety" }
-        return "Low – focuses on most relevant matches only"
+        if mmrDiversity >= 0.8 { return "Low: mostly the passages that match best" }
+        if mmrDiversity >= 0.5 { return "Balanced: best matches and some variety" }
+        return "High: more passages that differ from each other"
     }
 
 }

@@ -146,7 +146,7 @@ extension WorkspaceSyncService {
         await prepareWorkspaceDownloads(from: workspaceItems)
 
         if publishObservedChange {
-            recordSuccessfulSync()
+            // The pass this starts records the sync time once it finishes; a change seen here is not a sync (2026-12-24).
             observedWorkspaceChangeCount += 1
             statusMessage = "Detected shared workspace changes from iCloud Sync."
         } else if isUsingSharedWorkspace {
@@ -252,7 +252,7 @@ extension WorkspaceSyncService {
     nonisolated static func syncFilesToWaitFor(in root: URL, fileManager: FileManager = .default) -> [URL] {
         let lists: Set<String> = [
             "containers.json", "documents_metadata.json", "deleted_documents.json", "deleted_containers.json",
-            "ingestion_queue.json", EvidenceThreadStore.deletedThreadsFileName,
+            "ingestion_queue.json", EvidenceThreadStore.deletedThreadsFileName, movedOffLibrariesFileName,
         ]
         guard let items = try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else {
             return []

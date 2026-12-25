@@ -7,11 +7,10 @@ import Foundation
 
 /// Turns the source labels in an answer (`[S2]`, `[S2, S5]`, `[3]`) into links the answer view opens.
 ///
-/// An answer can number its sources two ways. Text rendered from claims labels them by position in
-/// `StructuredAnswer.evidence` (`StructuredAnswer.citationLabels`). Text kept as the model wrote it
-/// labels them by position in the retrieved chunks, the order the prompt listed them in. A label is
-/// resolved to a chunk here, when the link is built, and the chunk's id goes into the link, so a tap
-/// never has to guess which numbering the text used.
+/// An answer labels its sources by position in the retrieved chunks, the order the prompt listed them in. Some answers
+/// saved by older versions were rendered from claims and labelled by position in `StructuredAnswer.evidence`
+/// (`StructuredAnswer.citationLabels`). A label is resolved to a chunk here, when the link is built, and the chunk's
+/// id goes into the link, so a tap never has to guess which numbering the text used.
 ///
 /// In `Services/` since 5.7, so the engine target has it too: an answer handed to another app lists
 /// what its labels point at (`AnswerShareFormatter`), by the resolution a tap uses.
@@ -20,14 +19,15 @@ nonisolated enum CitationLinker {
     private static let chunkHost = "chunk"
 
     /// Returns the answer as markdown with every resolvable source label turned into a link.
-    /// Labels that resolve to no chunk are left as plain text.
+    /// Labels that resolve to no chunk are left as plain text, and so is a bracket that is not a citation: a time, an
+    /// interval, an index in code, or a paper's own "[3]" inside an excerpt, whose labels name their file ("[S1: a.pdf]").
     static func linkedMarkdown(
         _ answer: String,
         evidence: [StructuredAnswer.Evidence],
         retrievedChunks: [RetrievedChunk]
     ) -> String {
         guard !retrievedChunks.isEmpty,
-            let regex = try? NSRegularExpression(pattern: #"\[([^\[\]\n]{1,80})\](?!\()"#)
+            let regex = try? NSRegularExpression(pattern: #"\[([^\[\]\n]{1,300})\](?!\()"#)
         else {
             return answer
         }
@@ -35,12 +35,8 @@ nonisolated enum CitationLinker {
         let text = answer as NSString
         let matches = regex.matches(in: answer, range: NSRange(location: 0, length: text.length))
         guard !matches.isEmpty else { return answer }
-
-        let labelExceedsEvidence = matches.contains { match in
-            labels(in: text.substring(with: match.range(at: 1)))?.contains {
-                $0.isSourceLabel && $0.number > evidence.count
-            } ?? false
-        }
+        let code = RAGService.codeRanges(in: answer)
+        let isExcerpt = answer.range(of: #"\[[Ss]\d{1,3}\s*:"#, options: .regularExpression) != nil
 
         var result = ""
         var cursor = 0
@@ -50,20 +46,33 @@ nonisolated enum CitationLinker {
             cursor = whole.location + whole.length
 
             let inner = text.substring(with: match.range(at: 1))
-            guard let parsed = labels(in: inner) else {
+            guard let parsed = labels(in: inner),
+                !code.contains(where: { NSIntersectionRange($0, whole).length > 0 })
+            else {
                 result += text.substring(with: whole)
                 continue
             }
 
             let context = sentence(endingAt: whole.location, in: text)
-            let rendered = parsed.map { label -> String in
-                let chunk = resolve(
-                    label,
-                    sentence: context,
-                    evidence: evidence,
-                    retrievedChunks: retrievedChunks,
-                    preferPromptOrder: labelExceedsEvidence
-                )
+            let chunks = parsed.map { label in
+                resolve(label, sentence: context, evidence: evidence, retrievedChunks: retrievedChunks)
+            }
+            // Bare numbers are sources only when each of them is one: "95% CI [12, 45]" is an interval. The test is the
+            // one that left the bracket in the answer (`removingCopiedReferenceNumbers`), so what it kept is no link.
+            let isBare = parsed.allSatisfy { !$0.isSourceLabel }
+            let isInterval =
+                isBare && parsed.count == 2
+                && RAGService.isRangeOrInterval(
+                    inner, before: text.substring(to: whole.location),
+                    after: text.substring(from: whole.location + whole.length),
+                    isOwnCitation: !isWritten(inner, in: retrievedChunks))
+            guard chunks.contains(where: { $0 != nil }),
+                !isBare || (!isExcerpt && !isInterval && chunks.allSatisfy { $0 != nil })
+            else {
+                result += text.substring(with: whole)
+                continue
+            }
+            let rendered = zip(parsed, chunks).map { label, chunk -> String in
                 guard let chunk else { return "[\(label.text)]" }
                 return "[[\(label.text)]](\(scheme)://\(chunkHost)/\(chunk.chunk.id.uuidString))"
             }
@@ -123,24 +132,38 @@ nonisolated enum CitationLinker {
         let isSourceLabel: Bool
     }
 
-    /// Parses the inside of a bracket. Returns nil unless every comma-separated part is a source
-    /// label, so ordinary bracketed text is left alone.
+    /// Whether a passage writes the same bracket itself, spaces aside.
+    private static func isWritten(_ inner: String, in chunks: [RetrievedChunk]) -> Bool {
+        let bracket = "[" + inner.filter { !$0.isWhitespace } + "]"
+        return chunks.contains { retrieved in
+            let text: String = retrieved.chunk.contextText.filter { !$0.isWhitespace }
+            return text.contains(bracket)
+        }
+    }
+
+    /// Parses the inside of a bracket. Returns nil unless every comma-separated part is a source label or the rest of
+    /// a file name ("S1: Smith, John Lease.pdf"), so ordinary bracketed text is left alone.
     static func labels(in inner: String) -> [Label]? {
         let parts = inner.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
         guard !parts.isEmpty else { return nil }
 
         var labels: [Label] = []
+        var isInName = false
         for part in parts {
-            // "S2: Lease.pdf" carries a name after the number; the label is the part before it.
+            // "S2: Lease.pdf" carries a name after the number; the label is the part before it. Only a label with an "S"
+            // carries one: "10:30" is a time and "1:4" a ratio (2026-12-24).
+            let isNamed = part.contains(":")
             let head = part.split(separator: ":", maxSplits: 1).first.map(String.init) ?? part
             let token = head.trimmingCharacters(in: .whitespaces)
             let isSourceLabel = token.first == "S" || token.first == "s"
             let digits = isSourceLabel ? String(token.dropFirst()) : token
             guard !digits.isEmpty, digits.count <= 3, digits.allSatisfy(\.isNumber),
-                let number = Int(digits), number > 0
+                let number = Int(digits), number > 0, isSourceLabel || !(isNamed || isInName)
             else {
+                if isInName { continue }
                 return nil
             }
+            isInName = isNamed
             labels.append(Label(text: token, number: number, isSourceLabel: isSourceLabel))
         }
         return labels
@@ -152,8 +175,7 @@ nonisolated enum CitationLinker {
         _ label: Label,
         sentence: String,
         evidence: [StructuredAnswer.Evidence],
-        retrievedChunks: [RetrievedChunk],
-        preferPromptOrder: Bool
+        retrievedChunks: [RetrievedChunk]
     ) -> RetrievedChunk? {
         let index = label.number - 1
         let byPrompt = retrievedChunks.indices.contains(index) ? retrievedChunks[index] : nil
@@ -171,13 +193,11 @@ nonisolated enum CitationLinker {
         guard let byEvidence else { return byPrompt }
         if byPrompt.chunk.id == byEvidence.chunk.id { return byPrompt }
 
-        // The two numberings disagree. Take the passage the sentence was written from.
-        let promptScore = overlap(of: sentence, with: byPrompt)
-        let evidenceScore = overlap(of: sentence, with: byEvidence)
-        if promptScore != evidenceScore {
-            return promptScore > evidenceScore ? byPrompt : byEvidence
-        }
-        return preferPromptOrder ? byPrompt : byEvidence
+        // The two numberings disagree. The label means the prompt's passage, unless the sentence shares no word with it
+        // and does with the evidence one, as in an old claim-numbered answer. Through 5.9 the passage sharing more words
+        // won, and the evidence one on a tie, so a tap could open another document (found 2026-12-24).
+        if overlap(of: sentence, with: byPrompt) == 0, overlap(of: sentence, with: byEvidence) > 0 { return byEvidence }
+        return byPrompt
     }
 
     /// The sentence a label closes: the text before it, back to the last sentence end or line break.
@@ -193,10 +213,21 @@ nonisolated enum CitationLinker {
         return before.substring(from: start)
     }
 
+    /// Words found in almost any passage, so sharing one says nothing about where a sentence came from.
+    private static let commonWords: Set<String> = [
+        "about", "after", "also", "been", "before", "both", "could", "does", "each", "from", "have", "into", "more",
+        "most", "must", "only", "other", "over", "same", "should", "some", "such", "than", "that", "their", "them",
+        "then", "there", "these", "they", "this", "those", "very", "were", "what", "when", "where", "which", "while",
+        "will", "with", "would", "your",
+    ]
+
     private static func overlap(of sentence: String, with chunk: RetrievedChunk) -> Int {
         let words = sentence.lowercased()
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
-            .filter { $0.count >= 4 && !($0.first == "s" && $0.dropFirst().allSatisfy(\.isNumber)) }
+            .filter {
+                $0.count >= 4 && !commonWords.contains($0)
+                    && !($0.first == "s" && $0.dropFirst().allSatisfy(\.isNumber))
+            }
         guard !words.isEmpty else { return 0 }
         let content = chunk.chunk.contextText.lowercased()
         return Set(words).reduce(0) { $0 + (content.contains($1) ? 1 : 0) }

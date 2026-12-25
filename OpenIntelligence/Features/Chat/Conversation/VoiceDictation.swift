@@ -73,9 +73,10 @@ final class VoiceDictation: ObservableObject {
         phase = .preparing
         do {
             guard await AVAudioApplication.requestRecordPermission() else { throw Problem.microphoneDenied }
-            guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: Locale.current) else {
-                throw Problem.languageUnsupported
+            let spoken = await Self.spokenLocale(preferred: Locale.preferredLanguages, current: .current) {
+                await DictationTranscriber.supportedLocale(equivalentTo: $0)
             }
+            guard let locale = spoken else { throw Problem.languageUnsupported }
             let transcriber = DictationTranscriber(locale: locale, preset: .progressiveShortDictation)
             if let installation = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
                 try await installation.downloadAndInstall()
@@ -120,6 +121,17 @@ final class VoiceDictation: ObservableObject {
             phase = .idle
             Log.warning("[Dictation] Could not start: \(error.localizedDescription)", category: .ui)
         }
+    }
+
+    /// The language to listen for: the first of the person's own that Apple's dictation knows. `Locale.current` is the
+    /// language the app is shown in, always English, so a German iPhone's dictation listened for English (2026-12-24).
+    static func spokenLocale(
+        preferred: [String], current: Locale, supported: (Locale) async -> Locale?
+    ) async -> Locale? {
+        for language in preferred {
+            if let locale = await supported(Locale(identifier: language)) { return locale }
+        }
+        return await supported(current)
     }
 
     /// Stops listening, waits for the last words to be recognised, and leaves the text in the field.

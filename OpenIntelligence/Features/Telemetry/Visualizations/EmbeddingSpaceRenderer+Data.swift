@@ -53,7 +53,8 @@ extension EmbeddingSpaceRenderer {
                 }
             }
             let activeDocIdsSet = Set(activeDocs.map { $0.id })
-            let nameById: [UUID: String] = Dictionary(uniqueKeysWithValues: activeDocs.map { ($0.id, $0.filename) })
+            let nameById: [UUID: String] = Dictionary(
+                activeDocs.map { ($0.id, $0.filename) }, uniquingKeysWith: { first, _ in first })
 
             // Pull chunks from the active container's vector DB
             let allChunks = await ragService.allChunksForActiveContainer()

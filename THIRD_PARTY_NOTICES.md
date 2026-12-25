@@ -51,6 +51,20 @@ Used for: the Swift-to-Rust bridge of swift-tokenizers, linked as a prebuilt sta
 
 ## Rust crates in swift-tokenizers' static library
 
-About 150 further crates (Hugging Face `tokenizers` and its dependencies) are under MIT and/or Apache 2.0, with a few under Unlicense, Zlib, BSD-2-Clause, BSL-1.0 or Unicode-3.0, all permissive. The per-crate list was read on 2026-11-12 from the package's Cargo.lock; their copyright notices are not yet shown in the app (Future Backlog).
+69 packages, listed with their license texts in the app under Settings, About, Acknowledgements (from 5.9.1):
+
+- 62 of the 158 in the package's Cargo.lock, which are Hugging Face `tokenizers`, its dependencies on Apple platforms, and uniffi and uniffi_core from above. The built library names 41 of them. It doesn't name the other 21, so some of those may add no code.
+- 7 that come with Rust: its standard library, and 6 packages inside that.
+
+The other 96 in Cargo.lock aren't in the library as packages of their own: they run while it's built, are for other systems, or are its own root package. uniffi and uniffi_core are MPL 2.0. The rest are MIT, Apache 2.0 or a choice that includes one of them, and regex-syntax carries Unicode's tables under Unicode's own license. Cargo.lock was read on 2026-11-12, and the counts were checked against the built library on 2026-12-24.
+
+## Methods rewritten in Swift
+
+None of these projects' own code is in the app. Parts of how they read a page were written again for it.
+
+- pdffigures2, commit 3d7ad467 (https://github.com/allenai/pdffigures2), Apache 2.0: finds a figure from its caption
+- pdfplumber (https://github.com/jsvine/pdfplumber), MIT: finds a table's columns from where its words sit (off by default)
+- Marker, commit 71dd5fd7 (https://github.com/datalab-to/marker), Apache 2.0: tells a running header or footer from the text
+- Docling (https://github.com/docling-project/docling), MIT: joins a sentence cut by a page or column break
 
 Verified 2026-11-12 (license audit, read-only): no bundled model, package or asset is under a non-commercial license. One image in the asset catalog, LogicBoard_A18Pro, had no recorded source or license and no code read it; it was removed the same day.

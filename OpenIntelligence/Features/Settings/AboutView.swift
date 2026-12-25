@@ -12,9 +12,17 @@ enum OpenIntelligenceLinks {
     /// repository README's link; `ct` is the campaign tag App Store Connect reports under Acquisition.
     nonisolated static let sharedAppStoreURL = URL(
         string: "https://apps.apple.com/app/apple-store/id\(appStoreID)?pt=127101782&ct=\(shareCampaignTag)&mt=8")!
-    static let writeReviewURL = URL(string: "https://apps.apple.com/app/id\(appStoreID)?action=write-review")!
+    #if os(macOS)
+        /// The App Store's own scheme: on a Mac the web address opens in the browser, on the iPhone page, which has no way
+        /// to write a review (2026-12-24).
+        static let writeReviewURL = URL(string: "macappstore://apps.apple.com/app/id\(appStoreID)?action=write-review")!
+    #else
+        static let writeReviewURL = URL(string: "https://apps.apple.com/app/id\(appStoreID)?action=write-review")!
+    #endif
     static let feedbackEmailAddress = "gunnarguy@me.com"
-    static let notionRoadmapURL = URL(string: "https://app.notion.com/p/gunzino/37f49a74d54f81b79424dae1288c0043")!
+    /// The public page, the README's address. The workspace address stopped at "Continue to external site" (2026-12-24).
+    static let notionRoadmapURL = URL(
+        string: "https://gunzino.notion.site/OpenIntelligence-Public-Roadmap-e4446012bb8940e6b78a745aee688075")!
 
     static func feedbackMailtoURL(source: String) -> URL {
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
@@ -40,6 +48,8 @@ struct AboutView: View {
     /// The privacy policy in the app (`PrivacyPolicyView`, 5.7). Its only way in, a button on the Plans
     /// screen, became a link to the website on 2026-05-28, and nothing opened it after that.
     @State private var showingPrivacyPolicy = false
+    @State private var showingTerms = false
+    @State private var showingAcknowledgements = false
     /// The crash report being emailed, with its file attached (`CrashReportMail`, 5.9).
     @State private var crashReportMail: CrashReportMail?
     /// Whether Private Cloud Compute is available, from the same live snapshot the Private Cloud Compute page reads
@@ -97,7 +107,7 @@ struct AboutView: View {
                         VStack(alignment: .leading, spacing: DSSpacing.sm) {
                             Text("OpenIntelligence")
                                 .font(.title.bold())
-                            Text("Privacy-First RAG Application")
+                            Text("Answers questions from your documents")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                             Text(
@@ -130,7 +140,11 @@ struct AboutView: View {
                             capabilityRow(
                                 title: "Private Cloud Compute",
                                 condition: pccAvailable ?? deviceCapabilities.supportsPrivateCloudCompute)
-                            capabilityRow(title: "Writing Tools", condition: deviceCapabilities.supportsWritingTools)
+                            // It needs Apple Intelligence as the rows above do. Through 5.9 it had a checkmark on every device.
+                            capabilityRow(
+                                title: "Writing Tools",
+                                condition: AppleFeatureAvailability.current(capabilities: deviceCapabilities, settings: nil)
+                                    .writingTools == nil)
                         }
                     }
 
@@ -140,16 +154,16 @@ struct AboutView: View {
                         VStack(alignment: .leading, spacing: DSSpacing.sm) {
                             FeatureRow(
                                 icon: "doc.text.fill", title: "Document Processing",
-                                description: "Import PDFs, text files, and more")
+                                description: "PDFs, Office files, scans, images, code, audio and video")
                             FeatureRow(
                                 icon: "cpu", title: "On-Device Processing",
-                                description: "OCR, chunking, and embeddings run locally")
+                                description: "Reading, splitting and indexing documents happen on this device")
                             FeatureRow(
-                                icon: "brain", title: "Multiple AI Pathways",
-                                description: "Apple Foundation Models or extractive QA")
+                                icon: "brain", title: "Two Ways to Answer",
+                                description: "Apple's model, or quotes from your documents with no model")
                             FeatureRow(
-                                icon: "lock.shield.fill", title: "Privacy First",
-                                description: "Your data stays on your device by default")
+                                icon: "lock.shield.fill", title: "Your Documents",
+                                description: "They stay on this device unless you allow otherwise")
                         }
                     }
 
@@ -211,8 +225,24 @@ struct AboutView: View {
                                 showingPrivacyPolicy = true
                             }
                             externalLinkRow(
+                                title: "Terms of Service",
+                                subtitle: "The terms for using the app and its plans",
+                                icon: "doc.plaintext.fill",
+                                tint: .accentColor
+                            ) {
+                                showingTerms = true
+                            }
+                            externalLinkRow(
+                                title: "Acknowledgements",
+                                subtitle: "Other people's models and code in the app, and their licenses",
+                                icon: "text.badge.checkmark",
+                                tint: .secondary
+                            ) {
+                                showingAcknowledgements = true
+                            }
+                            externalLinkRow(
                                 title: "GitHub Repository",
-                                subtitle: "Browse the codebase, releases, and implementation details",
+                                subtitle: "The app's source code and its releases",
                                 icon: "chevron.left.forwardslash.chevron.right",
                                 tint: .secondary
                             ) {
@@ -220,7 +250,7 @@ struct AboutView: View {
                             }
                             externalLinkRow(
                                 title: "Notion Roadmap",
-                                subtitle: "Track the features, tasks, and future technical roadmap milestones",
+                                subtitle: "The features and tasks planned for the app",
                                 icon: "map.fill",
                                 tint: .secondary
                             ) {
@@ -228,7 +258,7 @@ struct AboutView: View {
                             }
                             externalLinkRow(
                                 title: "App Store Listing",
-                                subtitle: "Browse the public listing, screenshots, and release notes",
+                                subtitle: "The store page, with screenshots and release notes",
                                 icon: "apple.logo",
                                 tint: .accentColor
                             ) {
@@ -252,6 +282,13 @@ struct AboutView: View {
         .sheet(isPresented: $showingPrivacyPolicy) {
             PrivacyPolicyView()
         }
+        .sheet(isPresented: $showingTerms) {
+            TermsOfServiceView()
+                .macSheetFrame()
+        }
+        .sheet(isPresented: $showingAcknowledgements) {
+            AcknowledgementsView()
+        }
         .crashReportMail($crashReportMail)
         .task {
             #if canImport(FoundationModels)
@@ -269,23 +306,6 @@ struct AboutView: View {
             Spacer()
             Image(systemName: condition ? "checkmark.circle.fill" : "xmark.circle.fill")
                 .foregroundStyle(condition ? .green : .secondary)
-        }
-    }
-
-    private func releaseHighlight(icon: String, tint: Color, title: String, detail: String) -> some View {
-        HStack(alignment: .top, spacing: DSSpacing.sm) {
-            Image(systemName: icon)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(tint)
-                .frame(width: 18, alignment: .center)
-
-            VStack(alignment: .leading, spacing: DSSpacing.xxs) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
         }
     }
 

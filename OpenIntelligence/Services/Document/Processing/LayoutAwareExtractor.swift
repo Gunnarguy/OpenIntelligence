@@ -434,6 +434,13 @@ actor LayoutAwareExtractor {
 
     // MARK: - Column Detection Algorithm
 
+    /// The column a line belongs to: the last one that starts at or before its left edge, with 2% of the page's width to
+    /// spare, and the first for a line further left than every column. Such a line joined no column and was lost, and a
+    /// line just left of the second column was in both (2026-12-24).
+    nonisolated static func columnIndex(leftEdge: CGFloat, columnStarts: [CGFloat]) -> Int {
+        columnStarts.lastIndex { leftEdge >= $0 - 0.02 } ?? 0
+    }
+
     /// Detect columns using X-coordinate histogram clustering
     /// Uses LEFT EDGE of bounding boxes for more reliable column detection
     private func detectColumns(from blocks: [TextBlock]) -> [DetectedColumn] {
@@ -479,9 +486,8 @@ actor LayoutAwareExtractor {
                 for (idx, start) in columnStarts.enumerated() {
                     let end: CGFloat = idx + 1 < columnStarts.count ? columnStarts[idx + 1] - 0.01 : 1.0
 
-                    let columnBlocks = blocks.filter { block in
-                        let leftEdge = block.boundingBox.minX
-                        return leftEdge >= start - 0.02 && leftEdge < end
+                    let columnBlocks = blocks.filter {
+                        Self.columnIndex(leftEdge: $0.boundingBox.minX, columnStarts: columnStarts) == idx
                     }
 
                     if !columnBlocks.isEmpty {

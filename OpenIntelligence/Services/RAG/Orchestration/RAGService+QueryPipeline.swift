@@ -56,8 +56,11 @@ extension RAGService {
     ) async throws -> RAGResponse {
         resetThinkingTimeline()
         finishAnswerNowRequested = false
+        let stayedOnDeviceWhenAsked = SavedAnswerRoute.staysOnDevice(store: settingsStore)
         // A model that became ready after launch is connected before the question runs (5.8).
-        await reconnectAppleModelIfNowAvailable()
+        let modelBecameReady = await reconnectAppleModelIfNowAvailable(startWaitingOverviews: false)
+        // Set before `answerEnded` below, so it runs after it.
+        defer { if modelBecameReady { runDeferredEnrichmentsIfNeeded() } }
         // A question asked while search is being set up waits here, before anything else runs, and says so (5.8). It
         // used to start, run the question's understanding, embedding and search, and stop silently at the reranker, so
         // the bar read "Working" through most of the wait (the owner's iPhone, 2026-11-10).
@@ -71,6 +74,12 @@ extension RAGService {
             VerificationJournal.record("answer.waitedForSetup", durationMs: waited * 1000)
             emitThinkingEvent(.planning, title: "Search is ready", detail: "Starting your question")
         }
+        // A caller that names no route gets the saved one, decided here once for every path below (5.9.1). Read after the
+        // wait above, which takes up to a minute after an install: On-Device picked meanwhile applies to this question,
+        // the chat's too, whose own route was read when it was asked.
+        let routedConfig = SavedAnswerRoute.applied(
+            to: config, staysOnDevice: SavedAnswerRoute.staysOnDevice(store: settingsStore),
+            sinceAsked: !stayedOnDeviceWhenAsked)
         // While this answer runs, the app's side jobs leave the on-device model to it (5.8, `AnswerModelPriority`).
         AnswerModelPriority.answerStarted()
         defer { AnswerModelPriority.answerEnded() }
@@ -82,7 +91,7 @@ extension RAGService {
                 try await self.queryInternal(
                     question,
                     topK: topK,
-                    config: config,
+                    config: routedConfig,
                     containerId: containerId,
                     qualityModeOverride: qualityModeOverride,
                     externalEvidence: externalEvidence,
@@ -122,6 +131,8 @@ extension RAGService {
         // has to become a task-local value rather than a property.
         activeRetrievalTrace = trace
         defer { activeRetrievalTrace = nil }
+        // A question that ends before a search records nothing, and the last question's counts came back with it.
+        lastAuditSnapshot = nil
 
         let response = try await query(
             question,
@@ -175,7 +186,6 @@ extension RAGService {
         // Delegates mode resolution, PCC eligibility, adaptive config, query profiling,
         // and agentic routing decisions to the dedicated coordinator.
         let isAppleFMService = _llmService is AppleFoundationLLMService
-        let pccSuppressed = await MainActor.run { self.isPCCSuppressed() }
         let initialCloudConsentState: CloudConsentState = await MainActor.run {
             cloudConsent[.applePCC] ?? .notDetermined
         }
@@ -197,7 +207,6 @@ extension RAGService {
             question: question,
             qualityModeOverride: qualityModeOverride,
             isAppleFMService: isAppleFMService,
-            isPCCSuppressed: pccSuppressed,
             cloudConsent: initialCloudConsentState,
             forceAgentic: forceAgentic,
             inferenceConfig: config ?? InferenceConfig()
@@ -240,6 +249,19 @@ extension RAGService {
                     "consent.grantCleared",
                     ["mode": "\(qualityMode.canonical)", "had": "\(!self.transientConsentGrants.isEmpty)"])
                 self.transientConsentGrants.removeAll()
+            }
+            // With no passages there is nothing to search, so a library that holds none is answered as Standard answers
+            // it, before any model call (5.9.1). A count that failed says nothing, and the run goes on.
+            if let passages = try? await dbFor(selectedId).count(), passages == 0 {
+                let library = await resolveQueryContainer(
+                    reliabilityModeEnabled: reliabilityModeEnabled, selectedId: selectedId)
+                defer { Task { await MainActor.run { self.currentQueryContainerId = nil } } }
+                return try await answerWithoutDocuments(
+                    allowUngroundedFallback: library.allowUngroundedFallback, asksForAnAction: library.asksForAnAction,
+                    question: question, ragQueryValue: RAGQuery(query: question, topK: topK),
+                    retrievalConfig: library.retrievalConfig, embeddingProviderId: embeddingProviderId,
+                    selectedId: selectedId, selectedName: selectedName, inferenceConfig: inferenceConfig,
+                    pipelineStartTime: Date())
             }
             return try await executeAgenticQuery(
                 question: question,
@@ -344,17 +366,19 @@ extension RAGService {
             ragQuery = ragQueryValue
 
             // Check if we have documents for RAG or just direct LLM chat (use live DB count)
-            let hasDocuments = totalStored > 0
+            // Text a question brings with it, such as an image's, is a passage of its own, so an empty library can answer
+            // from it (2026-12-24: the image's text was left out and the model answered alone).
+            let hasDocuments = totalStored > 0 || !(externalEvidence ?? []).isEmpty
 
             if hasDocuments {
                 // ENHANCED RAG pipeline with LLM query understanding + iterative retrieval
 
-                let __lookUpSemanticQueryCacheResult = await lookUpSemanticQueryCache(question: question, embeddingProviderId: embeddingProviderId, selectedDim: selectedDim, selectedId: selectedId)
+                let __lookUpSemanticQueryCacheResult = await lookUpSemanticQueryCache(question: question, embeddingProviderId: embeddingProviderId, selectedDim: selectedDim, selectedId: selectedId, retrievalConfig: retrievalConfig)
                 let exactCacheHit = __lookUpSemanticQueryCacheResult.exactCacheHit
                 let cachedQueryEmbedding = __lookUpSemanticQueryCacheResult.cachedQueryEmbedding
                 var retrievedChunks = __lookUpSemanticQueryCacheResult.retrievedChunks
                 let cacheKey = __lookUpSemanticQueryCacheResult.cacheKey
-                let isDocumentScoped = __lookUpSemanticQueryCacheResult.isDocumentScoped
+                let skipsCache = __lookUpSemanticQueryCacheResult.skipsCache
                 let normalizedQueryText = __lookUpSemanticQueryCacheResult.normalizedQueryText
 
                 let __loadCorpusVocabularyResult = try await loadCorpusVocabulary(totalStored: totalStored, selectedName: selectedName, selectedId: selectedId, vdb: vdb, question: question, initialQueryPlan: initialQueryPlan, selectedContainer: selectedContainer, qualityModeUsesQueryRewriting: qualityModeUsesQueryRewriting)
@@ -398,7 +422,9 @@ extension RAGService {
                 }
                 // end if !exactCacheHit (Step 3)
 
-                await writeSemanticQueryCache(exactCacheHit: exactCacheHit, isDocumentScoped: isDocumentScoped, retrievedChunks: retrievedChunks, cacheKey: cacheKey, selectedId: selectedId, queryEmbedding: queryEmbedding, normalizedQueryText: normalizedQueryText)
+                // Passages found with a question the conversation rewrote are not kept under the question as typed: asked
+                // again in another chat, the same words gave this chat's passages (2026-12-24).
+                await writeSemanticQueryCache(exactCacheHit: exactCacheHit, skipsCache: skipsCache || auditQueryWasRewritten, retrievedChunks: retrievedChunks, cacheKey: cacheKey, selectedId: selectedId, queryEmbedding: queryEmbedding, normalizedQueryText: normalizedQueryText)
 
                 try applyDocumentScope(retrievedChunks: &retrievedChunks, cachedAllChunks: &cachedAllChunks, filteredCachedChunks: &filteredCachedChunks)
 
@@ -433,6 +459,7 @@ extension RAGService {
                 let engine = __rerankCandidatesResult.engine
                 var rerankTime = __rerankCandidatesResult.rerankTime
                 var rerankedChunks = __rerankCandidatesResult.rerankedChunks
+                if totalStored == 0 { rerankedChunks = Self.asSentWithTheQuestion(rerankedChunks) }
 
                 try await runRetrievalCascade(rerankedChunks: &rerankedChunks, effectiveQueryProfile: effectiveQueryProfile, qualityMode: qualityMode, retrievalConfig: retrievalConfig, effectiveTopK: effectiveTopK, totalStored: totalStored, usedRetrievalCascade: &usedRetrievalCascade, expandedQueries: expandedQueries, question: question, vdb: vdb, originalKeywordQuery: originalKeywordQuery, queryEmbedding: queryEmbedding, docsSnapshot: docsSnapshot, engine: engine, auditCandidatesCount: &auditCandidatesCount, auditRerankedCount: &auditRerankedCount, retrievalTime: &retrievalTime, rerankTime: &rerankTime, recoveryRetrievalTime: &recoveryRetrievalTime)
 
@@ -471,7 +498,7 @@ extension RAGService {
                 let isEnumerationQuery = __prepareContextCandidatesResult.isEnumerationQuery
                 let isAppleFMOnDevice = __prepareContextCandidatesResult.isAppleFMOnDevice
 
-                addSummaryDetailHybrid(answerNeedsDocumentSummary: answerNeedsDocumentSummary, cachedAllChunks: cachedAllChunks, isEnumerationQuery: isEnumerationQuery, contextCandidates: &contextCandidates, question: question, contextStrategy: &contextStrategy)
+                addSummaryDetailHybrid(answerNeedsDocumentSummary: answerNeedsDocumentSummary && !quotesOnly, cachedAllChunks: cachedAllChunks, isEnumerationQuery: isEnumerationQuery, contextCandidates: &contextCandidates, question: question, contextStrategy: &contextStrategy)
 
                 applyFocusedNeighborWindow(diverseChunks: diverseChunks, question: question, auditAvgTop5: auditAvgTop5, auditTopSim: auditTopSim, queryWords: queryWords, rerankedChunks: rerankedChunks, uniqueDocCount: uniqueDocCount, isAppleFMOnDevice: isAppleFMOnDevice, initialWantsCloudContext: initialWantsCloudContext, effectiveTopK: effectiveTopK, contextCandidates: &contextCandidates, contextStrategy: &contextStrategy)
 
@@ -511,7 +538,6 @@ extension RAGService {
                         && networkAvailable
                         && inferenceConfig.allowPrivateCloudCompute
                         && inferenceConfig.executionContext != .onDeviceOnly
-                        && !pccSuppressed
                 #endif
                 // PCC eligibility controls how much local evidence may be prepared.
                 // Consent does not occur until the selected cloud envelope is final.
@@ -565,7 +591,7 @@ extension RAGService {
 
                 let (contextWords, contextSize, includedRetrievedChunks, includedChunks) = finishIncludedPassages(actualChunksUsed: actualChunksUsed, context: context, question: question, placedForAttention: placedForAttention, contextCandidates: contextCandidates, contextStrategy: contextStrategy, useCompactMode: useCompactMode, promptSources: promptSources, rescuedChunks: rescuedChunks, recoveryRetrievedChunks: &recoveryRetrievedChunks)
 
-                await recordContextAuditSnapshot(actualChunksUsed: actualChunksUsed, contextWords: contextWords, contextSize: contextSize, selectedName: selectedName, selectedId: selectedId, selectedContainer: selectedContainer, question: question, embeddingProviderId: embeddingProviderId, selectedDim: selectedDim, qualityModeDisplayName: qualityModeDisplayName, retrievalConfig: retrievalConfig, auditLenient: auditLenient, auditDynamicMin: auditDynamicMin, auditTopSim: auditTopSim, auditSecondSim: auditSecondSim, auditAvgTop5: auditAvgTop5, auditAcceptanceOverride: auditAcceptanceOverride, totalStored: totalStored, auditCandidatesCount: auditCandidatesCount, auditRerankedCount: auditRerankedCount, auditFilteredCount: auditFilteredCount, auditDroppedCount: auditDroppedCount, auditMMRSelectedCount: auditMMRSelectedCount, auditUniqueDocCount: auditUniqueDocCount, contextStrategy: contextStrategy, maxContextChars: maxContextChars, baseWindowTokens: baseWindowTokens, promptOverheadTokens: promptOverheadTokens, questionTokens: questionTokens, reservedOutputTokens: reservedOutputTokens, availableForContextTokens: availableForContextTokens, inferenceConfig: inferenceConfig, networkAvailable: networkAvailable, allowLargeContext: allowLargeContext, reliabilityModeEnabled: reliabilityModeEnabled, allowUngroundedFallback: allowUngroundedFallback, auditAnswerIntent: auditAnswerIntent, auditQueryWasRewritten: auditQueryWasRewritten, auditQueryExpansionCount: auditQueryExpansionCount, auditUsedHyDE: auditUsedHyDE, auditUsedIterativeRetrieval: auditUsedIterativeRetrieval, auditIterativePassCount: auditIterativePassCount, auditUsedQueryRouting: auditUsedQueryRouting, auditUsedSummaryRouting: auditUsedSummaryRouting, auditUsedParentDocumentRetrieval: auditUsedParentDocumentRetrieval, auditUsedCorrectiveRetrieval: auditUsedCorrectiveRetrieval, auditUsedContextualCompression: auditUsedContextualCompression, auditUsedGraphPacking: auditUsedGraphPacking, usedRetrievalCascade: usedRetrievalCascade, auditUsedSupplementaryVectorSearch: auditUsedSupplementaryVectorSearch)
+                await recordContextAuditSnapshot(actualChunksUsed: actualChunksUsed, contextWords: contextWords, contextSize: contextSize, selectedName: selectedName, selectedId: selectedId, selectedContainer: selectedContainer, question: question, embeddingProviderId: embeddingProviderId, selectedDim: selectedDim, qualityModeDisplayName: qualityModeDisplayName, retrievalConfig: retrievalConfig, mmrLambdaUsed: Self.mmrLambda(for: retrievalConfig, isProceduralQuery: isProceduralQuery), auditLenient: auditLenient, auditDynamicMin: auditDynamicMin, auditTopSim: auditTopSim, auditSecondSim: auditSecondSim, auditAvgTop5: auditAvgTop5, auditAcceptanceOverride: auditAcceptanceOverride, totalStored: totalStored, auditCandidatesCount: auditCandidatesCount, auditRerankedCount: auditRerankedCount, auditFilteredCount: auditFilteredCount, auditDroppedCount: auditDroppedCount, auditMMRSelectedCount: auditMMRSelectedCount, auditUniqueDocCount: auditUniqueDocCount, contextStrategy: contextStrategy, maxContextChars: maxContextChars, baseWindowTokens: baseWindowTokens, promptOverheadTokens: promptOverheadTokens, questionTokens: questionTokens, reservedOutputTokens: reservedOutputTokens, availableForContextTokens: availableForContextTokens, inferenceConfig: inferenceConfig, networkAvailable: networkAvailable, allowLargeContext: allowLargeContext, reliabilityModeEnabled: reliabilityModeEnabled, allowUngroundedFallback: allowUngroundedFallback, auditAnswerIntent: auditAnswerIntent, auditQueryWasRewritten: auditQueryWasRewritten, auditQueryExpansionCount: auditQueryExpansionCount, auditUsedHyDE: auditUsedHyDE, auditUsedIterativeRetrieval: auditUsedIterativeRetrieval, auditIterativePassCount: auditIterativePassCount, auditUsedQueryRouting: auditUsedQueryRouting, auditUsedSummaryRouting: auditUsedSummaryRouting, auditUsedParentDocumentRetrieval: auditUsedParentDocumentRetrieval, auditUsedCorrectiveRetrieval: auditUsedCorrectiveRetrieval, auditUsedContextualCompression: auditUsedContextualCompression, auditUsedGraphPacking: auditUsedGraphPacking, usedRetrievalCascade: usedRetrievalCascade, auditUsedSupplementaryVectorSearch: auditUsedSupplementaryVectorSearch)
 
                 if let exitResponse = try await handleEmptyAssembledContext(actualChunksUsed: actualChunksUsed, context: context, allowUngroundedFallback: allowUngroundedFallback, question: question, ragQueryValue: ragQueryValue, inferenceConfig: inferenceConfig, pipelineStartTime: pipelineStartTime, retrievalTime: retrievalTime, selectedId: selectedId, selectedName: selectedName, retrievalConfig: retrievalConfig, embeddingProviderId: embeddingProviderId) { return exitResponse }
 
@@ -969,8 +995,10 @@ extension RAGService {
                     VerificationJournal.record("answer.promptEchoRemoved", ["removed": "\(echoed.removed)"])
                     responseText = echoed.text
                 }
-                responseText = Self.removingCopiedReferenceNumbers(responseText, sources: generationChunks.map(\.content)).text
-                responseText = Self.strippingStrayLeadingListNumber(responseText)
+                // The passages as the model read them, with the words around each one (2026-12-24).
+                let readPassages = generationChunks.map(\.contextText)
+                responseText = Self.removingCopiedReferenceNumbers(responseText, sources: readPassages).text
+                responseText = Self.strippingStrayLeadingListNumber(responseText, sources: readPassages)
                 let headline = Self.droppingUnsupportedHeadlineNumber(
                     responseText, question: question, sources: generationChunks.map(\.content))
                 if let dropped = headline.dropped {
@@ -1001,6 +1029,13 @@ extension RAGService {
                         sourceLockedFinalResponse = false
                     }
 
+                    // The gates and Fact Check read the claims the model listed, which describe the text it wrote. Once a
+                    // value from the source replaced that text, or its headline number came off, they read the text shown:
+                    // through 5.9 Fact Check listed the claims of the answer that was thrown away (found 2026-12-24).
+                    let checkedResponse =
+                        headline.dropped == nil && responseText == responsivenessJudgedText
+                        ? llmResponse : llmResponse.replacingText(responseText, keepingClaims: false)
+
                     let (confidenceScore, qualityWarnings) = await assessAnswerQuality(generationRetrievedChunks: generationRetrievedChunks, engine: engine, question: question, auditTopSim: auditTopSim)
 
                     // Step 7.5: Verification Gates (AppleRAG Anti-Hallucination)
@@ -1012,7 +1047,7 @@ extension RAGService {
                     var verificationTime: TimeInterval = 0
 
                     if runVerificationGates {
-                        let (confidencePolicy, verificationService) = await verifyAnswerAgainstEvidence(question: question, answerIntent: answerIntent, qualityMode: qualityMode, auditAvgTop5: auditAvgTop5, auditSecondSim: auditSecondSim, auditTopSim: auditTopSim, responseText: responseText, queryEmbeddingService: queryEmbeddingService, generationRetrievedChunks: generationRetrievedChunks, vdb: vdb, verificationResult: &verificationResult, contextCandidates: contextCandidates, queryEmbedding: queryEmbedding, llmResponse: llmResponse, verificationTime: &verificationTime, passageVectorsMayBeAnotherModels: passageVectorsMayBeAnotherModels(in: selectedId, providerId: embeddingProviderId))
+                        let (confidencePolicy, verificationService) = await verifyAnswerAgainstEvidence(question: question, answerIntent: answerIntent, qualityMode: qualityMode, auditAvgTop5: auditAvgTop5, auditSecondSim: auditSecondSim, auditTopSim: auditTopSim, responseText: responseText, queryEmbeddingService: queryEmbeddingService, generationRetrievedChunks: generationRetrievedChunks, vdb: vdb, verificationResult: &verificationResult, contextCandidates: contextCandidates, queryEmbedding: queryEmbedding, llmResponse: checkedResponse, verificationTime: &verificationTime, passageVectorsMayBeAnotherModels: passageVectorsMayBeAnotherModels(in: selectedId, providerId: embeddingProviderId))
 
                         if let exitResponse = await abstainOnFailedVerification(verificationResult: verificationResult, confidencePolicy: confidencePolicy, answerIntentIsExtractive: answerIntentIsExtractive, answerIntent: answerIntent, allowUngroundedFallback: allowUngroundedFallback, qualityModeDisplayName: qualityModeDisplayName, verificationService: verificationService, question: question, generationRetrievedChunks: generationRetrievedChunks, ragQueryValue: ragQueryValue, retrievalTime: retrievalTime, retrievalConfig: retrievalConfig, embeddingProviderId: embeddingProviderId, selectedId: selectedId, selectedName: selectedName) { return exitResponse }
                     } else {
@@ -1043,7 +1078,7 @@ extension RAGService {
 
                     calibrateConfidenceAndLogCompletion(pipelineStartTime: pipelineStartTime, question: question, answerIntent: answerIntent, qualityMode: qualityMode, generationRetrievedChunks: generationRetrievedChunks, verificationResult: verificationResult, confidenceScore: confidenceScore, expansionTime: expansionTime, embeddingTime: embeddingTime, retrievalTime: retrievalTime, rerankTime: rerankTime, mmrTime: mmrTime, verificationTime: verificationTime, generationTime: generationTime, selectedName: selectedName, selectedId: selectedId)
 
-                    var (finalResponseText, structuredAnswer, gatingSummary, finalWarnings, finalConfidenceScore) = summarizeGatingAndWarnings(acceptanceOverride: acceptanceOverride, lenient: lenient, verificationResult: verificationResult, qualityWarnings: qualityWarnings, responseText: responseText, confidenceScore: confidenceScore, generationRetrievedChunks: generationRetrievedChunks, answerIntent: answerIntent, llmResponse: llmResponse, reasoningTraceForMetadata: reasoningTraceForMetadata, allowUngroundedFallback: allowUngroundedFallback)
+                    var (finalResponseText, structuredAnswer, gatingSummary, finalWarnings, finalConfidenceScore) = summarizeGatingAndWarnings(acceptanceOverride: acceptanceOverride, lenient: lenient, verificationResult: verificationResult, qualityWarnings: qualityWarnings, responseText: responseText, confidenceScore: confidenceScore, generationRetrievedChunks: generationRetrievedChunks, answerIntent: answerIntent, llmResponse: checkedResponse, reasoningTraceForMetadata: reasoningTraceForMetadata, allowUngroundedFallback: allowUngroundedFallback)
 
                     await applySourceOnlyCheck(answerIntentIsExtractive: answerIntentIsExtractive, question: question, qualityMode: qualityMode, verificationResult: verificationResult, answerIntent: answerIntent, responseText: responseText, generationRetrievedChunks: generationRetrievedChunks, sourceLockedFinalResponse: sourceLockedFinalResponse, finalResponseText: &finalResponseText, structuredAnswer: &structuredAnswer, gatingSummary: &gatingSummary, finalWarnings: &finalWarnings, finalConfidenceScore: &finalConfidenceScore, confidenceScore: confidenceScore)
 

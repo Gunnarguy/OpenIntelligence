@@ -2,44 +2,47 @@
   "schema": "codemap/1",
   "id": "apple-writing-tools",
   "name": "Apple Writing Tools",
-  "aliases": ["Apple Writing Tools", "writing tools result sheet", "rewrite tone", "summary style"],
-  "purpose": "Rewrites, changes the tone of, or summarizes an answer with Apple Writing Tools.",
+  "aliases": ["Apple Writing Tools", "writing tools result sheet", "rewrite tone", "summary style", "AI Hub", "rework an answer", "key facts", "plain English"],
+  "purpose": "Shows an answer reworked by Apple's on-device model (Key Facts, Step-by-Step, Plain English, What's Missing) in a sheet, from the chat's AI Hub menu. `WritingToolsService`, with proofread, rewrite and summary functions, also uses that model and not the system Writing Tools; nothing in the app calls it.",
   "revision": "a5511021",
   "verified_on": "2026-11-17",
-  "entry_points": ["WritingToolsService", "RewriteTone", "SummaryStyle", "WritingToolsResultSheet"],
+  "entry_points": ["WritingToolsService", "RewriteTone", "SummaryStyle", "WritingToolsResultSheet", "ChatScreen.performTransformAction"],
   "files": [
     {"path": "OpenIntelligence/Features/Chat/Response/WritingToolsResultSheet.swift", "role": "primary", "blob": "3d458218fbcda16bee790ced33660b2d2311e951"},
     {"path": "OpenIntelligence/Services/Agentic/WritingToolsService.swift", "role": "primary", "blob": "76fd5a5a2136d055b37cd03796600b0d625acd4b"},
-    {"path": "OpenIntelligence/Features/Chat/Conversation/ChatScreen+Body.swift", "role": "shared", "blob": "3596c639d1d9da3b595746fd7ad0722d224bf5f9"}
+    {"path": "OpenIntelligence/Features/Chat/Conversation/ChatScreen+Body.swift", "role": "shared", "blob": "3596c639d1d9da3b595746fd7ad0722d224bf5f9"},
+    {"path": "OpenIntelligence/Features/Chat/Conversation/ChatScreen+Actions.swift", "role": "shared"}
   ],
   "nodes": [
     {"id": "WritingToolsService", "kind": "service", "path": "OpenIntelligence/Services/Agentic/WritingToolsService.swift", "line": 30, "match": "final class WritingToolsService: Sendable {", "status": "VERIFIED", "by": "build"},
     {"id": "RewriteTone", "kind": "model", "path": "OpenIntelligence/Services/Agentic/WritingToolsService.swift", "line": 330, "match": "enum RewriteTone: String, CaseIterable {", "status": "VERIFIED", "by": "build"},
     {"id": "SummaryStyle", "kind": "model", "path": "OpenIntelligence/Services/Agentic/WritingToolsService.swift", "line": 337, "match": "enum SummaryStyle: String, CaseIterable {", "status": "VERIFIED", "by": "build"},
     {"id": "WritingToolsResultSheet", "kind": "view", "path": "OpenIntelligence/Features/Chat/Response/WritingToolsResultSheet.swift", "line": 11, "match": "struct WritingToolsResultSheet: View {", "status": "VERIFIED", "by": "build"},
-    {"id": "MarkdownText", "kind": "view", "path": "OpenIntelligence/Core/Extensions/MarkdownRenderer.swift", "line": 679, "match": "public struct MarkdownText: View {", "status": "VERIFIED", "by": "build"},
+    {"id": "MarkdownText", "kind": "view", "path": "OpenIntelligence/Core/Extensions/MarkdownRenderer.swift", "line": 926, "match": "public struct MarkdownText: View {", "status": "VERIFIED", "by": "build"},
     {"id": "View.navigationBarTitleDisplayMode", "kind": "function", "path": "OpenIntelligence/UI/DesignSystem/Theme.swift", "line": 445, "match": "func navigationBarTitleDisplayMode(_ displayMode: NavigationBarItem.TitleDisplayMode) -> some View {", "status": "VERIFIED", "by": "build"},
-    {"id": "ChatScreen.body", "kind": "model", "path": "OpenIntelligence/Features/Chat/Conversation/ChatScreen+Body.swift", "line": 703, "match": "var body: some View {", "status": "VERIFIED", "by": "build"}
+    {"id": "ChatScreen.body", "kind": "model", "path": "OpenIntelligence/Features/Chat/Conversation/ChatScreen+Body.swift", "line": 743, "match": "var body: some View {", "status": "VERIFIED", "by": "build"},
+    {"id": "ChatScreen.performTransformAction", "kind": "function", "path": "OpenIntelligence/Features/Chat/Conversation/ChatScreen+Actions.swift", "line": 919, "match": "private func performTransformAction(_ action: TransformAction, on text: String, question: String = \"\") {", "status": "VERIFIED"}
   ],
   "edges": [
-    {"from": "WritingToolsResultSheet", "type": "renders", "to": "MarkdownText", "status": "VERIFIED", "evidence": [{"path": "OpenIntelligence/Features/Chat/Response/WritingToolsResultSheet.swift", "line": 51, "match": "MarkdownText(result)"}], "by": "build", "note": "constructs it"},
-    {"from": "ChatScreen.body", "type": "renders", "to": "WritingToolsResultSheet", "status": "VERIFIED", "evidence": [{"path": "OpenIntelligence/Features/Chat/Conversation/ChatScreen+Body.swift", "line": 814, "match": "WritingToolsResultSheet("}], "by": "build", "note": "constructs it"},
-    {"from": "WritingToolsResultSheet", "type": "calls", "to": "View.navigationBarTitleDisplayMode", "status": "INFERRED", "evidence": [{"path": "OpenIntelligence/Features/Chat/Response/WritingToolsResultSheet.swift", "line": 130, "match": ".navigationBarTitleDisplayMode(.inline)"}], "by": "build", "note": "named in the body"}
+    {"from": "WritingToolsResultSheet", "type": "renders", "to": "MarkdownText", "status": "VERIFIED", "evidence": [{"path": "OpenIntelligence/Features/Chat/Response/WritingToolsResultSheet.swift", "line": 49, "match": "MarkdownText(result)"}], "by": "build", "note": "constructs it"},
+    {"from": "ChatScreen.body", "type": "renders", "to": "WritingToolsResultSheet", "status": "VERIFIED", "evidence": [{"path": "OpenIntelligence/Features/Chat/Conversation/ChatScreen+Body.swift", "line": 914, "match": "WritingToolsResultSheet("}], "by": "build", "note": "constructs it"},
+    {"from": "WritingToolsResultSheet", "type": "calls", "to": "View.navigationBarTitleDisplayMode", "status": "INFERRED", "evidence": [{"path": "OpenIntelligence/Features/Chat/Response/WritingToolsResultSheet.swift", "line": 131, "match": ".navigationBarTitleDisplayMode(.inline)"}], "by": "build", "note": "named in the body"},
+    {"from": "ChatScreen.performTransformAction", "type": "calls", "to": "quality-modes-and-agentic-orchestrator#ResponseTransformService", "status": "VERIFIED", "evidence": [{"path": "OpenIntelligence/Features/Chat/Conversation/ChatScreen+Actions.swift", "line": 937, "match": "let service = ResponseTransformService()"}], "by": "claude 2026-12-24", "note": "its keyFacts, stepByStep, simplify and whatsMissing write the text the sheet shows"}
   ],
   "docs": [],
   "unknowns": [],
-  "related": ["chat-conversation-view", "design-system-and-markdown"],
-  "entries": ["OpenIntelligence/Services/Agentic/WritingToolsService.swift::WritingToolsService", "OpenIntelligence/Services/Agentic/WritingToolsService.swift::RewriteTone", "OpenIntelligence/Services/Agentic/WritingToolsService.swift::SummaryStyle", "OpenIntelligence/Features/Chat/Response/WritingToolsResultSheet.swift::WritingToolsResultSheet"],
+  "related": ["chat-conversation-view", "design-system-and-markdown", "quality-modes-and-agentic-orchestrator"],
+  "entries": ["OpenIntelligence/Services/Agentic/WritingToolsService.swift::WritingToolsService", "OpenIntelligence/Services/Agentic/WritingToolsService.swift::RewriteTone", "OpenIntelligence/Services/Agentic/WritingToolsService.swift::SummaryStyle", "OpenIntelligence/Features/Chat/Response/WritingToolsResultSheet.swift::WritingToolsResultSheet", "OpenIntelligence/Features/Chat/Conversation/ChatScreen+Actions.swift::ChatScreen.performTransformAction"],
   "owns": ["OpenIntelligence/Services/Agentic/WritingToolsService.swift", "OpenIntelligence/Features/Chat/Response/WritingToolsResultSheet.swift"],
   "decisions": [],
-  "traps": [],
+  "traps": ["The passages a transform works from are the last answer's own (`lastAnswerPassages`), not the last run's.", "Thumbs down closes the sheet first, and the feedback email prompt opens from the sheet's onDismiss (`asksFeedbackAfterResult`), because an alert cannot show over the sheet.", "The result is text a model wrote, so it keeps `.asksBeforeHiddenLinks(in: result)`."],
   "derived": {
     "generated_by": "codemap 1.1.0 derive: declarations, type references and test mentions; edges are INFERRED",
     "nodes": [
       {"id": "WritingToolsError", "kind": "model", "path": "OpenIntelligence/Services/Agentic/WritingToolsService.swift", "line": 343, "match": "enum WritingToolsError: LocalizedError {", "status": "VERIFIED"}
     ],
     "edges": [
-      {"from": "WritingToolsResultSheet", "type": "depends_on", "to": "feature:design-system-and-markdown", "status": "INFERRED", "evidence": [{"path": "OpenIntelligence/Features/Chat/Response/WritingToolsResultSheet.swift", "line": 27, "match": "VStack(alignment: .leading, spacing: DSSpacing.lg) {"}], "note": "via DSSpacing, DSColors, MarkdownText, DSCorners"},
+      {"from": "WritingToolsResultSheet", "type": "depends_on", "to": "feature:design-system-and-markdown", "status": "INFERRED", "evidence": [{"path": "OpenIntelligence/Features/Chat/Response/WritingToolsResultSheet.swift", "line": 25, "match": "VStack(alignment: .leading, spacing: DSSpacing.lg) {"}], "note": "via DSSpacing, DSColors, MarkdownText, DSCorners"},
       {"from": "WritingToolsService", "type": "depends_on", "to": "feature:rag-orchestration-core", "status": "INFERRED", "evidence": [{"path": "OpenIntelligence/Services/Agentic/WritingToolsService.swift", "line": 202, "match": "func summarizeContext(_ chunks: [RetrievedChunk]) async throws -> String {"}], "note": "via RetrievedChunk"},
       {"from": "WritingToolsError", "type": "depends_on", "to": "feature:model-selector", "status": "INFERRED", "evidence": [{"path": "OpenIntelligence/Services/Agentic/WritingToolsService.swift", "line": 350, "match": "return \"Apple Intelligence isn't available on this device. It needs \\(AppleIntelligenceCopy.supportedDevices).\""}], "note": "via AppleIntelligenceCopy"}
     ],

@@ -33,14 +33,14 @@ import _CoreSpotlight_FoundationModels
 // a model only through `createTools`. They were removed in 5.7 (row "Six agentic tools are
 // declared but registered nowhere"); the RAGService methods they called stay, for the
 // diagnostics screens that use them.
-// TOKEN BUDGET: Apple FM has 4096 token context limit (~10K chars).
+// TOKEN BUDGET: the model's window is 8,192 tokens, and 4,096 on an iPhone before iOS 27.2.1 (~10K chars).
 // Each tool output should be ≤1500 chars to leave room for prompt + response.
 // All tools MUST truncate results to respect this budget.
 
 // MARK: - Exact Search Tools (Full-Text, Not Semantic)
 
 /// Tool for counting exact pattern occurrences across ALL documents
-/// Uses FullTextStorageService for precise counting (not semantic search)
+/// Counts in the SQLite full-text index first, then FullTextStorageService (not semantic search)
 @available(iOS 26.0, macOS 26.0, *)
 struct CountPatternTool: Tool {
     let name = "count_pattern"
@@ -74,7 +74,7 @@ struct CountPatternTool: Tool {
 }
 
 /// Tool for searching exact text patterns with surrounding context
-/// Uses FullTextStorageService for precise matching (not semantic search)
+/// Matches in the SQLite full-text index first, then FullTextStorageService (not semantic search)
 @available(iOS 26.0, macOS 26.0, *)
 struct SearchExactPatternTool: Tool {
     let name = "search_exact_pattern"
@@ -307,7 +307,7 @@ nonisolated enum SystemModelTools {
                 // Search ONLY the app's own Core Spotlight index via CoreSpotlightSource
                 // (never FileSource, which searches filesystem directories). Limit results
                 // to at most 8 items and response size to 1500 UTF-8 characters to protect
-                // the on-device model's ~4096 token budget.
+                // the on-device model's window (4,096 tokens on an iPhone before iOS 27.2.1).
                 var source = CoreSpotlightSource()
                 source.maximumResultCount = 8
                 let configuration = SpotlightSearchTool.Configuration(

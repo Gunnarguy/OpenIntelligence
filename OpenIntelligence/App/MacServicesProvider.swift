@@ -83,10 +83,20 @@
 
         /// With every window closed (the system launched the app for a request, or the app is finishing
         /// work before it quits) a request would wait for a window nobody opens. Opening one of the
-        /// app's own links makes SwiftUI open a window for it.
+        /// app's own links makes SwiftUI open a window for it. Only a main window counts: through 5.9 the
+        /// Settings or Atlas window did too, and neither takes a request (2026-12-24).
         static func showWindowIfNoneIsOpen(link: URL) {
-            guard !NSApplication.shared.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) else { return }
+            guard MacShellCommands.bringForward() == nil else { return }
             NSWorkspace.shared.open(link)
+        }
+
+        /// A clicked notification can be what launched the app, and be handled before the launch's own window is on
+        /// screen: a link opened then would open a second one. Waits for it until five seconds after the launch.
+        static func waitForLaunchWindow() async {
+            guard let launched = NSRunningApplication.current.launchDate else { return }
+            while MacShellCommands.front == nil, Date().timeIntervalSince(launched) < 5 {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            }
         }
 
         /// The text a service was handed, trimmed, or nil when there is none.
@@ -110,7 +120,7 @@
     /// Dock icon and no app menu, so the menu bar item stayed and nothing on screen could quit it
     /// (the owner's Mac, 2026-12-08: `lsappinfo` listed the windowless app as `BackgroundOnly`
     /// 15 hours after its window was closed). When the last window closes while the engine is
-    /// working on this Mac (an import or rebuild, the summaries and tags written after one, a deletion,
+    /// working on this Mac (an answer, an import or rebuild, the summaries and tags written after one, a deletion,
     /// a library's analysis), the app stays open and quits once the engine has been idle for ten
     /// seconds, unless a window is opened again. Only closing a window arms that quit: minimising a
     /// window or hiding the app never does.
@@ -147,12 +157,13 @@
         /// Work this Mac is doing that a quit would cut short: its import queue running (an import a
         /// quit stops resumes at the next launch, but closing a window should not be what stops it), the
         /// summaries and tags written after an import, a deletion waiting in its undo window or running,
-        /// and a library's analysis. Items in the shared queue that another device is importing are not
-        /// this Mac's work and do not count, so they are read from the runner, not from the queue.
+        /// a library's analysis, and an answer being written (2026-12-24; the chat holds it, not the engine).
+        /// Items in the shared queue that another device is importing are not this Mac's work and do not
+        /// count, so they are read from the runner, not from the queue.
         private static var engineIsBusy: Bool {
             let engine = AppServices.shared.ragService
             return engine.isProcessing || engine.ingestionTask != nil || deferredEnrichmentIsRunning
-                || engine.hasUnfinishedRemovals || engine.isAnalysingALibrary
+                || engine.hasUnfinishedRemovals || engine.isAnalysingALibrary || AppStateReporting.answerIsRunning
         }
 
         /// A window the person can see or bring back from the Dock.

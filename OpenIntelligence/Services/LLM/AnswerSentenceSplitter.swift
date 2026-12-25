@@ -28,6 +28,19 @@ nonisolated enum AnswerSentenceSplitter {
 
     private static let closers: Set<Character> = ["\"", "'", "”", "’", ")", "]", "*", "_"]
 
+    /// What two sentences share when one repeats the other: their letters and numbers, in any script. Empty for a piece
+    /// that is only source labels or numbers, which is never a repeat. Through 5.9 three copies of this kept a to z
+    /// only, so different sentences in Japanese, Chinese, Korean or Russian looked the same and all but one was dropped
+    /// (found 2026-12-24).
+    static func repeatKey(_ sentence: String) -> String {
+        let words = sentence.lowercased().filter { $0.isLetter || $0.isNumber || $0.isWhitespace }
+            .split(whereSeparator: \.isWhitespace)
+        let isOnlyLabels = words.allSatisfy { word in
+            (word.first == "s" ? word.dropFirst() : word).allSatisfy(\.isNumber)
+        }
+        return isOnlyLabels ? "" : words.joined(separator: " ")
+    }
+
     /// The sentences of `text`, in order, each trimmed and each with its own closing punctuation.
     /// They are consecutive runs of `text` with only whitespace between them, so joining them with a
     /// single space gives back `text` with the whitespace between sentences reduced to one space.

@@ -15,8 +15,12 @@ import Foundation
 enum IngestionLiveActivityStageText {
     static let pausedInBackground = "Paused. Open to continue"
 
+    /// A document the app reads again says so (5.9.1): a rebuild can start by itself, and through 5.9 its card looked
+    /// like an import the person had started. Not a paused one, which the card knows by the line's first word.
     static func text(for item: IngestionItem) -> String {
-        text(stage: item.stage, detail: item.detail)
+        let line = text(stage: item.stage, detail: item.detail)
+        guard item.metrics.isRebuild, !item.stage.isTerminal, !line.hasPrefix("Paused") else { return line }
+        return "Rebuild: \(line)"
     }
 
     static func text(stage: IngestionStage, detail: String) -> String {

@@ -46,7 +46,7 @@ enum OCRConfiguration {
         case authoredText
         /// One cell of a table, or one side of a key and value pair, from an extracted document.
         /// Every repair `extractedDocument` makes, without its last step, which removes a line
-        /// that is only a page number, a figure code or a page-reference cluster. That step is
+        /// that is only a page number or a page-reference cluster. That step is
         /// for a page's lines. A cell that holds only "34", "2024" or "SKU10293" is the cell's
         /// content, and through 5.6 it was emptied (measured 2026-10-10).
         case tableCell
@@ -569,7 +569,12 @@ enum OCRConfiguration {
             ])
             let vowelCount = trimmed.filter { vowels.contains($0) }.count
             let vowelRatio = Double(vowelCount) / Double(totalLetters)
-            if vowelRatio < 0.03 {
+            // A line of short all-capital words is a list of abbreviations ("HBV HCV HPV CMV"), not noise (2026-12-24).
+            let words = trimmed.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            let isAbbreviationList = words.count >= 2 && words.allSatisfy { word in
+                word.count <= 5 && word.allSatisfy { $0.isNumber || $0.isUppercase }
+            }
+            if vowelRatio < 0.03 && !isAbbreviationList {
                 return true // Almost no vowels = consonant noise
             }
         }
@@ -685,7 +690,9 @@ enum OCRConfiguration {
     /// repair pipeline; authored text files use a conservative profile that
     /// avoids content-mutating OCR repairs.
     /// Superscript runs as "^" and subscript runs as "_" followed by their plain characters ("10³" → "10^3",
-    /// "H₂O" → "H_2O"), so compatibility normalization cannot fuse them into the number before them (5.8).
+    /// "H₂O" → "H_2O"), so compatibility normalization cannot fuse them into the number before them (5.8). A fraction
+    /// gets a space after its whole number, ™ and ℠ are written "(TM)" and "(SM)", and "25 ºC" gets a degree sign:
+    /// "1½" was stored as "11/2", "Tylenol™" as "TylenolTM" and "25 ºC" as "25 oC" (2026-12-24).
     nonisolated static func markingScriptsAndFractions(_ text: String) -> String {
         let superscripts: [Character: Character] = [
             "\u{2070}": "0", "\u{00B9}": "1", "\u{00B2}": "2", "\u{00B3}": "3", "\u{2074}": "4", "\u{2075}": "5",
@@ -696,27 +703,55 @@ enum OCRConfiguration {
             "\u{2080}": "0", "\u{2081}": "1", "\u{2082}": "2", "\u{2083}": "3", "\u{2084}": "4", "\u{2085}": "5",
             "\u{2086}": "6", "\u{2087}": "7", "\u{2088}": "8", "\u{2089}": "9", "\u{208A}": "+", "\u{208B}": "-",
         ]
-        guard text.contains(where: { superscripts[$0] != nil || subscripts[$0] != nil }) else { return text }
+        func isFraction(_ value: UInt32) -> Bool {
+            (0x00BC...0x00BE).contains(value) || (0x2150...0x215F).contains(value) || value == 0x2189
+        }
+        guard text.contains(where: { character in
+            if superscripts[character] != nil || subscripts[character] != nil { return true }
+            guard let value = character.unicodeScalars.first?.value else { return false }
+            return isFraction(value) || value == 0x2122 || value == 0x2120 || value == 0x00BA
+        }) else { return text }
+        let source = text.replacingOccurrences(
+            of: #"(\d[ \u00A0]?)\u00BA(?=[CF](?!\p{L}))"#, with: "$1\u{00B0}", options: .regularExpression)
         var out = ""
         var mode: Character? = nil
-        for character in text {
+        var followsMark = false
+        for character in source {
             if let plain = superscripts[character] {
                 if mode != "^" { out.append("^"); mode = "^" }
                 out.append(plain)
-            } else if let plain = subscripts[character] {
+                followsMark = false
+                continue
+            }
+            if let plain = subscripts[character] {
                 if mode != "_" { out.append("_"); mode = "_" }
                 out.append(plain)
-            } else {
-                mode = nil
-                out.append(character)
+                followsMark = false
+                continue
             }
+            mode = nil
+            let value = character.unicodeScalars.first?.value ?? 0
+            if value == 0x2122 || value == 0x2120 {
+                if let last = out.last, !last.isWhitespace { out.append(" ") }
+                out.append(value == 0x2122 ? "(TM)" : "(SM)")
+                followsMark = true
+                continue
+            }
+            if followsMark, character.isLetter || character.isNumber {
+                out.append(" ")
+            } else if isFraction(value), out.last?.isWholeNumber == true {
+                out.append(" ")
+            }
+            followsMark = false
+            out.append(character)
         }
         return out
     }
 
     nonisolated static func normalizeExtractedText(
         _ text: String,
-        profile: TextNormalizationProfile = .extractedDocument
+        profile: TextNormalizationProfile = .extractedDocument,
+        edgeLines: (head: Int, tail: Int) = (2, 2)
     ) -> String {
         guard !text.isEmpty else { return text }
 
@@ -843,9 +878,14 @@ enum OCRConfiguration {
             result = repairLLLigature(result)
 
             // 12. Miscellaneous symbol normalization
-            //     Japanese long vowel mark ー (U+30FC) misread as dash
+            //     Japanese long vowel mark ー (U+30FC) misread as dash, only between Latin letters or digits: inside
+            //     Japanese it is part of the word, and コンピューター was stored as コンピュ-タ- (2026-12-24)
             //     CJK numeral 一 (U+4E00) used as horizontal line
-            result = result.replacingOccurrences(of: "\u{30FC}", with: "-")  // Katakana ー → -
+            result = result.replacingOccurrences(
+                of: #"(?<=[A-Za-z0-9])\x{30FC}(?=[A-Za-z0-9])"#,
+                with: "-",
+                options: .regularExpression
+            )
             // Only replace 一 when surrounded by digits (used as dash in "2一8" → "2-8")
             //     NOTE: Raw strings (#"..."#) require \x{HHHH} for ICU regex, NOT \u{HHHH}
             result = result.replacingOccurrences(
@@ -855,11 +895,11 @@ enum OCRConfiguration {
             )
 
             // 13. Strip document noise artifacts
-            //     Removes lines that are ONLY internal asset codes, orphan page numbers,
+            //     Removes lines that are ONLY orphan page numbers
             //     or cross-reference page clusters. These are structural PDF artifacts
             //     that waste chunk token budget and pollute BM25/vector search.
             if stripsPageNoise {
-                result = stripDocumentNoise(result)
+                result = stripDocumentNoise(result, edgeLines: edgeLines)
             }
         }
 
@@ -963,6 +1003,14 @@ enum OCRConfiguration {
 
         // Need strong evidence (≥5 weighted score) to avoid false positives
         guard score >= 5 else { return text }
+        // The word lists below are English. "wil", "wel", "overal" and "tal" are correct words in Dutch and Spanish,
+        // which this rewrote as "will", "well", "overall" and "tall" (2026-12-24).
+        languageRecognizerLock.lock()
+        languageRecognizer.reset()
+        languageRecognizer.processString(String(text.prefix(2000)))
+        let dominant = languageRecognizer.dominantLanguage
+        languageRecognizerLock.unlock()
+        guard dominant == .english else { return text }
 
         var result = text
 
@@ -1178,20 +1226,20 @@ enum OCRConfiguration {
     // MARK: - Document Noise Stripping
 
     /// Removes lines that consist solely of structural PDF artifacts:
-    /// internal asset/figure reference codes, orphan page numbers, and
-    /// cross-reference page clusters. These waste chunk token budget and
-    /// pollute BM25/vector search with non-content tokens.
+    /// orphan page numbers and cross-reference page clusters. These waste
+    /// chunk token budget and pollute BM25/vector search with non-content tokens.
     ///
     /// Only removes entire lines — never modifies partial lines. This ensures
     /// no real content is accidentally stripped.
     /// The indexes of lines at a page's edge: the first and last two non-empty lines of the text and of each page
     /// marked inside it ("--- Page N ---" or a form feed), where page numbers and running references are printed.
-    nonisolated static func pageEdgeLineIndexes(_ lines: [String]) -> Set<Int> {
+    /// A text that is one part of a page gives how many of its lines are at the page's edge (`pageEdgeLineCounts`).
+    nonisolated static func pageEdgeLineIndexes(_ lines: [String], head: Int = 2, tail: Int = 2) -> Set<Int> {
         var edges = Set<Int>()
         var segment: [Int] = []
         func close() {
-            edges.formUnion(segment.prefix(2))
-            edges.formUnion(segment.suffix(2))
+            edges.formUnion(segment.prefix(head))
+            edges.formUnion(segment.suffix(tail))
             segment.removeAll()
         }
         for (index, line) in lines.enumerated() {
@@ -1206,20 +1254,35 @@ enum OCRConfiguration {
         return edges
     }
 
-    private nonisolated static func stripDocumentNoise(_ text: String) -> String {
+    /// For the parts of one page in order: how many of each part's first and last lines are among the page's own first
+    /// and last two. Judged by itself a one-line part was all edge, so a "4821" printed alone in the middle of a page
+    /// was removed as a page number (2026-12-24).
+    nonisolated static func pageEdgeLineCounts(ofParts parts: [String]) -> [(head: Int, tail: Int)] {
+        let counts = parts.map { part in
+            part.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
+        }
+        var after = counts.reduce(0, +)
+        var before = 0
+        return counts.map { count in
+            after -= count
+            defer { before += count }
+            return (head: max(0, 2 - before), tail: max(0, 2 - after))
+        }
+    }
+
+    private nonisolated static func stripDocumentNoise(_ text: String, edgeLines: (head: Int, tail: Int)) -> String {
         let lines = text.components(separatedBy: "\n")
         // Page numbers and running references are only removed at a page's edge (5.8): anywhere else a line that is
         // only "120", "120 80", "1-2" or "4-38" is usually a table cell PDFKit printed on its own line.
-        let edges = pageEdgeLineIndexes(lines)
+        let edges = pageEdgeLineIndexes(lines, head: edgeLines.head, tail: edgeLines.tail)
         let cleaned = lines.enumerated().compactMap { index, line -> String? in
             let trimmed = line.trimmingCharacters(in: .whitespaces)
 
             // Preserve blank lines (paragraph structure matters for chunking)
             guard !trimmed.isEmpty else { return line }
 
-            // 1. Remove standalone asset/figure reference codes
-            //    ONQ5011001N, OCV031071, ONQ5021120N_2, etc.
-            if isStandaloneAssetCode(trimmed) { return nil }
+            // 1. A code alone on its line stays. Figure codes ("ONQ5011001N") were removed here, and with them any
+            //    serial, VIN, invoice or trial number printed on its own line: they look the same (2026-12-24).
 
             // 2. Remove orphan compound page number annotations at a page's edge
             //    "2 2", "3 - 5", "2-", "2 — 7", standalone "42"
@@ -1259,31 +1322,6 @@ enum OCRConfiguration {
             return line
         }
         return cleaned.joined(separator: "\n")
-    }
-
-    /// Detects standalone internal asset/figure reference codes.
-    /// These are alphanumeric codes used by publishers as image tags (e.g., ONQ5011001N).
-    /// Only matches lines consisting SOLELY of the code (no other words).
-    private nonisolated static func isStandaloneAssetCode(_ trimmed: String) -> Bool {
-        // Strip optional leading "* " annotation marker
-        let clean = trimmed.hasPrefix("* ") ? String(trimmed.dropFirst(2)) : trimmed
-
-        // Length guard: codes are typically 6-24 chars
-        guard clean.count >= 6, clean.count <= 24 else { return false }
-
-        // Must not contain spaces (a code is a single token)
-        guard !clean.contains(" ") else { return false }
-
-        // Must not contain any lowercase letters (codes are ALL-CAPS + digits)
-        guard !clean.contains(where: { $0.isLowercase }) else { return false }
-
-        // Must have at least 3 digits AND at least 2 uppercase letters
-        let digitCount = clean.filter(\.isNumber).count
-        let upperCount = clean.filter(\.isUppercase).count
-        guard digitCount >= 3, upperCount >= 2 else { return false }
-
-        // Only allow alphanumerics and underscores
-        return clean.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" }
     }
 
     /// Detects orphan page number annotations — structural pagination artifacts from PDFs.

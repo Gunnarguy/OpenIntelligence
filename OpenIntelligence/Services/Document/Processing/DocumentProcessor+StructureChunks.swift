@@ -45,7 +45,7 @@ extension DocumentProcessor {
         collectDetectedEntities(elements: elements)
 
         // Group paragraphs for semantic chunking, but tables and lists become atomic chunks
-        var paragraphBuffer: [(text: String, page: Int)] = []
+        var paragraphBuffer: [BufferedParagraph] = []
 
         // The section the following passages belong to, and where it ends (`SectionScope`, 5.9).
         var scope = SectionScope()
@@ -65,7 +65,13 @@ extension DocumentProcessor {
                 + marginalByPage.flatMap { page, lines in lines.map { (page, $0) } })
         var runningElementsDropped = 0
 
-        for element in elements {
+        // Which of an element's lines are at its page's edge, and the section open at the end of each page. An image
+        // is analysed after the pages and comes after all of them, so it takes its own page's section; it took the
+        // document's last one (2026-12-24).
+        let edgeLines = Self.pageEdgeLines(of: elements)
+        var scopeByPage: [Int: SectionScope] = [:]
+
+        for (element, elementEdgeLines) in zip(elements, edgeLines) {
             if element.elementType == "paragraph" || element.elementType == "title",
                 Self.isRunningElement(element.text, runningKeys: runningKeys)
             {
@@ -74,17 +80,21 @@ extension DocumentProcessor {
             }
             // A section ends on this page, or at a heading that cannot be read: the passages buffered so far are cut
             // there, so the chunker's own heading detection cannot carry the old title past it either.
-            let pageLanguage = pageLanguages[element.pageNumber]
-            let endedByPage = scope.enterPage(element.pageNumber, language: pageLanguage)
-            let endedByHeading = trackSectionTitle(element: element, scope: &scope, pageLanguage: pageLanguage)
-            for reason in [endedByPage, endedByHeading].compactMap({ $0 }) {
-                sectionEnds[reason, default: 0] += 1
-                flushStructureParagraphs(
-                    paragraphBuffer: &paragraphBuffer, chunks: &chunks, chunkIndex: &chunkIndex, documentId: documentId,
-                    config: config, documentCategory: documentCategory)
+            if element.imageAnalysis == nil {
+                let pageLanguage = pageLanguages[element.pageNumber]
+                let endedByPage = scope.enterPage(element.pageNumber, language: pageLanguage)
+                let endedByHeading = trackSectionTitle(element: element, scope: &scope, pageLanguage: pageLanguage)
+                for reason in [endedByPage, endedByHeading].compactMap({ $0 }) {
+                    sectionEnds[reason, default: 0] += 1
+                    flushStructureParagraphs(
+                        paragraphBuffer: &paragraphBuffer, chunks: &chunks, chunkIndex: &chunkIndex,
+                        documentId: documentId, config: config, documentCategory: documentCategory)
+                }
+                scopeByPage[element.pageNumber] = scope
             }
-            let currentSectionTitle = scope.title
-            let currentSectionPath = scope.path
+            let elementScope = element.imageAnalysis == nil ? scope : scopeByPage[element.pageNumber]
+            let currentSectionTitle = elementScope?.title
+            let currentSectionPath = elementScope?.path ?? []
 
             if element.isAtomicChunk {
                 // Flush any pending paragraphs first
@@ -117,25 +127,39 @@ extension DocumentProcessor {
                     continue
                 }
 
+                // A figure read by the crop rescue has no analysis, and the words in it were in no passage (2026-12-24).
+                // The "[Visual Content on Page N]" element only repeats captions the page's paragraphs hold.
+                if element.elementType == "figure", !element.text.hasPrefix("[Visual Content on Page") {
+                    appendStructureChunk(
+                        chunks: &chunks, chunkIndex: &chunkIndex, documentCategory: documentCategory,
+                        text: element.text, parentText: currentSectionTitle, pageNumber: element.pageNumber,
+                        sectionTitle: currentSectionTitle, structureType: "figure", chunkType: .prose,
+                        semanticDensity: 0.78,
+                        hasNumericData: element.text.rangeOfCharacter(from: .decimalDigits) != nil,
+                        hasListStructure: false, sectionPath: currentSectionPath)
+                    continue
+                }
+
             } else if element.elementType == "paragraph" || element.elementType == "title" {
                 // Buffer paragraphs for semantic chunking. A page read from its text layer arrives as one long element,
                 // so its running header and footer lines are taken out line by line (5.8).
                 let normalized = Self.withoutRunningLines(
-                    OCRConfiguration.normalizeExtractedText(element.text), runningKeys: runningKeys)
+                    OCRConfiguration.normalizeExtractedText(element.text, edgeLines: elementEdgeLines),
+                    runningKeys: runningKeys)
                 let trimmed = normalized.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
                     // Do not feed garbled title text into paragraph chunking path
                     if element.elementType == "title", sanitizeStructuredLabel(trimmed) == nil {
                         continue
                     }
-                    paragraphBuffer.append((text: trimmed, page: element.pageNumber))
+                    paragraphBuffer.append((text: trimmed, page: element.pageNumber, section: scope))
                 }
             } else {
                 // Lists that aren't atomic get buffered too
                 let normalized = OCRConfiguration.normalizeExtractedText(element.text)
                 let trimmed = normalized.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmed.isEmpty {
-                    paragraphBuffer.append((text: trimmed, page: element.pageNumber))
+                    paragraphBuffer.append((text: trimmed, page: element.pageNumber, section: scope))
                 }
             }
         }
@@ -163,6 +187,30 @@ extension DocumentProcessor {
 
         return chunks
     }
+
+    /// A paragraph waiting to be chunked, its page and the section open where it stands.
+    private typealias BufferedParagraph = (text: String, page: Int, section: SectionScope)
+
+    /// For each element, how many of its first and last lines are at its page's edge, counted over the page's
+    /// paragraphs, tables and lists. None where the parser's step has taken the page numbers out already, and two of each
+    /// where an element is all of its page's text.
+    static func pageEdgeLines(of elements: [StructuredElementWrapper]) -> [(head: Int, tail: Int)] {
+        var result = Array(repeating: (head: 2, tail: 2), count: elements.count)
+        for indexes in Dictionary(grouping: elements.indices, by: { elements[$0].pageNumber }).values {
+            let parts = indexes.map {
+                pageEdgeElementTypes.contains(elements[$0].elementType) ? elements[$0].text : ""
+            }
+            for (index, lines) in zip(indexes, OCRConfiguration.pageEdgeLineCounts(ofParts: parts))
+            where !elements[index].isWholePage {
+                result[index] = elements[index].edgesCleaned ? (head: 0, tail: 0) : lines
+            }
+        }
+        return result
+    }
+
+    /// The elements whose lines stand between a page's text and its edge. A title does not count, and a figure is added
+    /// after its page's text wherever it stands.
+    nonisolated static let pageEdgeElementTypes: Set<String> = ["paragraph", "table", "list"]
 
     /// Step B1: collects the entities Vision detected in the elements and keeps them for vocabulary learning.
     /// Moved unchanged from `createStructureAwareChunks` on 2026-11-06 (`BenchmarkRuns/2026-11-06-decomposition`).
@@ -509,7 +557,7 @@ extension DocumentProcessor {
     /// The nested `flushParagraphBuffer` of `createStructureAwareChunks`, lifted 2026-11-06 (step C1); its body is
     /// unchanged. The buffer, the chunk list and the running index are passed in instead of captured.
     private func flushStructureParagraphs(
-        paragraphBuffer: inout [(text: String, page: Int)],
+        paragraphBuffer: inout [BufferedParagraph],
         chunks: inout [ProcessedChunk],
         chunkIndex: inout Int,
         documentId: UUID,
@@ -527,7 +575,12 @@ extension DocumentProcessor {
         // in the combined string and build a [pageNum: Range<String.Index>] map.
         var localPageRanges: [Int: Range<String.Index>] = [:]
         var currentOffset = combinedText.startIndex
+        // The character offset each paragraph starts at, for the section it stands in.
+        var sectionStarts: [(offset: Int, section: SectionScope)] = []
+        var characterOffset = 0
         for (i, entry) in paragraphBuffer.enumerated() {
+            sectionStarts.append((offset: characterOffset, section: entry.section))
+            characterOffset += entry.text.count + 2
             let textEnd =
                 combinedText.index(currentOffset, offsetBy: entry.text.count, limitedBy: combinedText.endIndex)
                 ?? combinedText.endIndex
@@ -558,9 +611,22 @@ extension DocumentProcessor {
             documentCategory: documentCategory
         )
 
+        var previousEnd = 0
         for subChunk in subChunks {
-            let cleanedSectionTitle = subChunk.metadata.sectionTitle.flatMap { sanitizeStructuredLabel($0) }
-            let cleanedSectionPath = sanitizedSectionPath(subChunk.metadata.sectionPath)
+            var cleanedSectionTitle = subChunk.metadata.sectionTitle.flatMap { sanitizeStructuredLabel($0) }
+            var cleanedSectionPath = sanitizedSectionPath(subChunk.metadata.sectionPath)
+            // The chunker knows only the headings inside this buffer, and a buffer starts again after every table, list
+            // and figure, so the text after one had no section (2026-12-24). It takes the one open where its own text
+            // starts (past the two line breaks between paragraphs); where none is open it stays without.
+            let ownStart = max(subChunk.metadata.startOffset, previousEnd) + 2
+            previousEnd = max(previousEnd, subChunk.metadata.endOffset)
+            if cleanedSectionTitle == nil,
+                let open = sectionStarts.last(where: { $0.offset <= ownStart })?.section,
+                let title = open.title.flatMap({ sanitizeStructuredLabel($0) })
+            {
+                cleanedSectionTitle = title
+                cleanedSectionPath = sanitizedSectionPath(open.path)
+            }
             let metadata = ChunkMetadata(
                 chunkIndex: chunkIndex,
                 startPosition: subChunk.metadata.startOffset,

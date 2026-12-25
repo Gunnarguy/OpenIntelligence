@@ -34,16 +34,14 @@ import Foundation
             }
 
             let startTime = Date()
-            let sanitizedPrompt = FoundationModelPromptCompiler.sanitizeForLanguageDetection(prompt)
-            let sanitizedContext = FoundationModelPromptCompiler.sanitizeForLanguageDetection(context)
             let fullPrompt: String = {
                 switch mode {
                 case .reasoned:
                     return """
                         CONTEXT:
-                        \(sanitizedContext)
+                        \(context)
 
-                        QUESTION: \(sanitizedPrompt)
+                        QUESTION: \(prompt)
 
                         Return grounded fields only.
                         - `reasoning`: concise grounded reasoning based only on the excerpts
@@ -56,9 +54,9 @@ import Foundation
                 case .direct:
                     return """
                         CONTEXT:
-                        \(sanitizedContext)
+                        \(context)
 
-                        QUESTION: \(sanitizedPrompt)
+                        QUESTION: \(prompt)
 
                         Return grounded fields only.
                         - `answer`: direct answer from the excerpts with no extra reasoning text
@@ -68,6 +66,13 @@ import Foundation
                         - `matchedTerms`: exact query terms supported by the excerpts
                         """
                 }
+            }()
+
+            let options: GenerationOptions = {
+                var options = AppleFoundationLLMService.generationOptions(for: config)
+                // No length limit here, as before: a guided reply cut at the limit is a broken object and is lost.
+                options.maximumResponseTokens = nil
+                return options
             }()
 
             func respondStructured<GeneratedType: Generable>(
@@ -86,11 +91,12 @@ import Foundation
                             return try await session.respond(
                                 to: prompt,
                                 generating: type,
+                                options: options,
                                 contextOptions: contextOptions
                             )
                         }
                     #endif
-                    return try await session.respond(to: prompt, generating: type)
+                    return try await session.respond(to: prompt, generating: type, options: options)
                 } catch let error as LanguageModelSession.GenerationError {
                     if case .throwError(let mappedError) = FoundationModelErrorMapper.mapError(
                         error, isStructured: true)
@@ -139,13 +145,16 @@ import Foundation
                             stream = session.streamResponse(
                                 to: prompt,
                                 generating: DirectRAGAnswer.self,
+                                options: options,
                                 contextOptions: contextOptions
                             )
                         } else {
-                            stream = session.streamResponse(to: prompt, generating: DirectRAGAnswer.self)
+                            stream = session.streamResponse(
+                                to: prompt, generating: DirectRAGAnswer.self, options: options)
                         }
                     #else
-                        stream = session.streamResponse(to: prompt, generating: DirectRAGAnswer.self)
+                        stream = session.streamResponse(
+                            to: prompt, generating: DirectRAGAnswer.self, options: options)
                     #endif
 
                     var streamed = ""
@@ -248,23 +257,40 @@ import Foundation
                     confidence = content.confidence
                 }
             } catch {
+                // Accents and addresses are folded only for a text Apple's detector refused (2026-12-24).
+                let foldedPrompt = FoundationModelPromptCompiler.sanitizeForLanguageDetection(prompt)
+                let foldedContext = FoundationModelPromptCompiler.sanitizeForLanguageDetection(context)
+                if case LLMError.generationFailed(let message) = error,
+                    message == ModelErrorClassifier.structuredLanguageMessage,
+                    streamedAnswerCount == 0, foldedPrompt != prompt || foldedContext != context
+                {
+                    Log.warning("[FM] Structured call refused for its language, resending without accents", category: .llm)
+                    return try await generateStructuredRAGAnswer(
+                        session: session, modelName: modelName, prompt: foldedPrompt, context: foldedContext,
+                        config: config, sourceCount: sourceCount, route: route, mode: mode)
+                }
                 Log.warning(
                     "[FM] Structured generation failed (\(type(of: error))): \(error.localizedDescription). "
                         + "Falling back to prose rather than losing the query.",
                     category: .llm
                 )
+                // The ordinary question prompt: `fullPrompt` asks for named fields, which with no schema to hold them
+                // could be written out as the answer (2026-12-24).
+                let prosePrompt = FoundationModelPromptCompiler.compilePrompt(
+                    prompt: prompt, context: context, systemPrompt: config.systemPrompt, disableTools: true)
                 // No schema on this path, so no includeSchemaInPrompt to preserve.
                 let prose: LanguageModelSession.Response<String>
                 #if compiler(>=6.4)
                     if #available(iOS 27.0, macOS 27.0, *),
                         let contextOptions = route.contextOptions()
                     {
-                        prose = try await session.respond(to: fullPrompt, contextOptions: contextOptions)
+                        prose = try await session.respond(
+                            to: prosePrompt, options: options, contextOptions: contextOptions)
                     } else {
-                        prose = try await session.respond(to: fullPrompt)
+                        prose = try await session.respond(to: prosePrompt, options: options)
                     }
                 #else
-                    prose = try await session.respond(to: fullPrompt)
+                    prose = try await session.respond(to: prosePrompt, options: options)
                 #endif
                 let text = prose.content.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
                 // If prose fails too, the original schema error is the more informative one to surface.

@@ -60,6 +60,9 @@ struct ContentView: View {
         @Environment(\.openSettings) private var openSettings
         /// This window's requests between the sidebar, the menu bar and the screens (`MacShellCommands`).
         @StateObject private var macCommands = MacShellCommands()
+    #elseif os(iOS)
+        /// This window, among an iPad's, for what a link, a notification or an action asks for.
+        @State private var windowRequests = WindowRequests()
     #endif
     private let screenshotMode: ScreenshotMode
 
@@ -80,7 +83,7 @@ struct ContentView: View {
             _onboardingStore = StateObject(wrappedValue: OnboardingStateStore(defaults: defaults))
             _whatsNewStore = StateObject(wrappedValue: WhatsNewStore(defaults: defaults))
         } else {
-            _onboardingStore = StateObject(wrappedValue: OnboardingStateStore())
+            _onboardingStore = StateObject(wrappedValue: services.onboardingStore)
             _whatsNewStore = StateObject(wrappedValue: WhatsNewStore())
         }
         if let initialTab = screenshotMode.initialTab {
@@ -90,6 +93,10 @@ struct ContentView: View {
 
     enum Tab {
         case chat, documents, visualizations, database, settings
+    }
+
+    private var libraryNames: [String] {
+        containerService.containers.map { "\($0.id.uuidString):\($0.name)" }
     }
 
     private var shouldShowChecklistLauncher: Bool {
@@ -162,7 +169,12 @@ struct ContentView: View {
             // at launch.
             try? await Task.sleep(for: .seconds(3))
             WatchedFolderService.shared.appCameForward(engine: ragService, entitlements: entitlementStore)
+            // The overviews and tags still waiting when the app closed, and those of files 5.9 read in pieces. Nothing
+            // starts before the documents are read.
+            while !ragService.hasLoadedDocumentsFromDisk, !Task.isCancelled { try? await Task.sleep(for: .seconds(1)) }
+            ragService.runDeferredEnrichmentsIfNeeded()
         }
+        .task { await offerFilesLeftFromAnEarlierRun() }
         #if DEBUG
             .task {
                 await UITestSupport.runSourceScreens(engine: ragService) { document, chunk in
@@ -181,6 +193,7 @@ struct ContentView: View {
             guard let identifier = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String else { return }
             VerificationJournal.record(
                 "spotlight.open", ["kind": identifier.split(separator: "-").first.map(String.init) ?? "?"])
+            wasHandedSomething()
             AppNavigationRequest.post(AppLink.destination(forSpotlightIdentifier: identifier) ?? .documents)
         }
         // Handoff: what another of the person's devices had open (5.7).
@@ -188,13 +201,32 @@ struct ContentView: View {
         .onContinueUserActivity(AppActivity.documents, perform: continueActivity)
         .onContinueUserActivity(AppActivity.viewingDocument, perform: continueActivity)
         .onReceive(AppNavigationRequest.shared.changes) { waiting in
+            // With several windows open, the one in front (2026-12-24).
+            #if os(macOS)
+                guard macCommands.takesRequests else { return }
+            #elseif os(iOS)
+                guard windowRequests.takesRequests else { return }
+            #endif
             // One at a time, oldest first. A request this view finishes is removed, which sends the
             // next one; a request a screen has to finish stays first until that screen takes it.
             if let destination = waiting.first { route(destination) }
         }
         .onAppear {
             // Shows each request's tab and library as it is posted, whichever screen takes it.
-            AppNavigationRequest.shared.onPost = { destination in show(destination) }
+            #if os(macOS)
+                AppNavigationRequest.shared.onPost = { destination in
+                    if let front = MacShellCommands.front { front.posted.send(destination) } else { show(destination) }
+                }
+            #elseif os(iOS)
+                AppNavigationRequest.shared.onPost = { destination in
+                    if let front = WindowRequests.front, front !== windowRequests {
+                        front.posted.send(destination)
+                    } else {
+                        show(destination)
+                    }
+                }
+                windowRequests.cameForward()
+            #endif
         }
         // What the tour's rules read (5.8): whether the welcome is closed, and how many documents and libraries
         // there are. Someone who asked before 5.8 counts as having had an answer, so the composer's tip is for new
@@ -204,8 +236,11 @@ struct ContentView: View {
             TourContext.welcomeClosed = !visible || screenshotMode.isEnabled
             if onboardingStore.hasAskedFirstQuery, TourContext.answers == 0 { TourContext.answers = 1 }
         }
-        .onChange(of: containerService.containers.count, initial: true) { _, count in
-            TourContext.libraries = count
+        .onChange(of: libraryNames, initial: true) { old, libraries in
+            TourContext.libraries = libraries.count
+            // Siri's phrases name libraries too: one made, renamed or deleted without a document added or removed was not
+            // known to them until the next launch (2026-12-24).
+            if old != libraries { RAGAppShortcutsProvider.updateAppShortcutParameters() }
         }
         .onChange(of: ragService.documents.count, initial: true) { _, _ in
             TourContext.documents = ragService.documents.count
@@ -261,7 +296,7 @@ struct ContentView: View {
         }
         // `DocumentLibraryView` (and other tabs) relies on SettingsStore via @EnvironmentObject.
         // Previously we only injected it on the Settings tab, which caused a runtime crash when
-        // Documents tried to create a new library (it reads settings.useHighAccuracyEmbeddings).
+        // Documents tried to create a new library (it reads settings.defaultEmbeddingProvider).
         .environmentObject(settingsStore)
         .environmentObject(modelResolutionService)
         // The rating request, two seconds after a verified answer has landed so
@@ -356,8 +391,9 @@ struct ContentView: View {
             if !screenshotMode.isEnabled {
                 let libraries = containerService
                 Task { await LibraryFocusFilterIntent.applyCurrent(to: libraries) }
-                // Spotlight entries made by 5.6 expire after 30 days; refreshed once to last.
-                Task { await SpotlightIndexService.shared.refreshEntriesMadeBefore57() }
+                // Once: a tap on a document's or a library's entry made by 5.7 to 5.9 may not open it.
+                Task { await SpotlightIndexService.shared.rewriteEntriesOnce() }
+                SpotlightIndexService.shared.removeEntriesLeftBehindOnce()
             }
             #if DEBUG
                 let environment = ProcessInfo.processInfo.environment
@@ -482,10 +518,6 @@ struct ContentView: View {
             guard hasOverride else { return }
             onboardingStore.markModelSelectionAcknowledged()
         }
-        // Off removes what the app gave Spotlight and Siri; on lists the libraries again (5.7).
-        .onChange(of: settingsStore.enableSpotlightIndexing) { _, isOn in
-            SpotlightIndexService.shared.indexingSwitched(on: isOn)
-        }
     }
 
     /// The tabs, declared with SwiftUI's `Tab` (iOS 18, macOS 15) in place of `.tabItem` (5.7, roadmap row
@@ -522,6 +554,9 @@ struct ContentView: View {
         }
         #if os(iOS)
             .tabBarMinimizeBehavior(.onScrollDown)
+            .modifier(WindowRequestsShown(requests: windowRequests, show: { destination in show(destination) }))
+            // A page scanned from the Lock Screen can be handed over just after the app comes forward (2026-12-24).
+            .task { await LockedCaptureImport.whenAFolderArrives { takeLockedCaptures() } }
         #endif
     }
 
@@ -561,6 +596,7 @@ struct ContentView: View {
             .environment(\.macWindowTitle, Self.macAreaTitle(selectedTab))
             .environment(\.macShellCommands, macCommands)
             .focusedSceneObject(macCommands)
+            .modifier(MacWindowRequests(commands: macCommands, show: { destination in show(destination) }))
             .onChange(of: macSidebarSelection) { _, item in
                 guard let item else { return }
                 switch item {
@@ -582,7 +618,7 @@ struct ContentView: View {
                     }
                 case .thread(let id):
                     selectedTab = .chat
-                    if ragService.activeThreadId != id {
+                    if (macCommands.openThread ?? ragService.activeThreadId) != id {
                         macCommands.threadToOpen = id
                     }
                 }
@@ -617,9 +653,16 @@ struct ContentView: View {
                 selectedTab = area
             }
             // The open conversation changed (a new one, or one deleted): a conversation row follows it.
-            .onChange(of: ragService.activeThreadId) { _, id in
+            .onChange(of: macCommands.openThread ?? ragService.activeThreadId) { _, id in
                 guard case .thread = macSidebarSelection else { return }
                 macSidebarSelection = id.map { .thread($0) } ?? .area(.chat)
+            }
+            // This window's Chat kept its conversation, because its answer is being written: the row picked here goes
+            // back to it (2026-12-24).
+            .onReceive(NotificationCenter.default.publisher(for: .macConversationRefused)) { refused in
+                guard (refused.object as? MacShellCommands) === macCommands, case .thread = macSidebarSelection
+                else { return }
+                macSidebarSelection = macCommands.openThread.map { .thread($0) } ?? .area(.chat)
             }
         }
 
@@ -783,18 +826,47 @@ struct ContentView: View {
         VerificationJournal.record("billing.tier", fields)
     }
 
+    #if canImport(UIKit)
+        /// The windows in front, by `windowID`.
+        private static var windowsInFront: Set<UUID> = []
+    #endif
+
+    /// Whether the app stays in front when this window leaves. A window's scene phase is its own, and through 5.9 one of
+    /// two windows closed on an iPad put the whole app in its background state: embedding without the GPU, no planning
+    /// by Apple's model, and no more Undo on a deletion (2026-12-24).
+    private var anotherWindowIsInFront: Bool {
+        #if os(macOS)
+            return macCommands.anotherWindowIsOnScreen
+        #elseif canImport(UIKit)
+            // Both have to say so: a window wrongly remembered here must not keep the app from its background state.
+            return Self.windowsInFront.contains { $0 != windowID }
+                && UIApplication.shared.connectedScenes.contains {
+                    $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive
+                }
+        #else
+            return false
+        #endif
+    }
+
     /// Handle app lifecycle transitions for transcript persistence.
     ///
     /// - Saves transcript when app backgrounds (preserves conversation state)
     /// - Restores transcript when app returns to foreground (resumes conversation)
     private func handleScenePhaseChange(from oldPhase: ScenePhase, to newPhase: ScenePhase) {
         VerificationJournal.record("app.phase", ["from": "\(oldPhase)", "to": "\(newPhase)"])
+        #if canImport(UIKit)
+            if newPhase == .background { Self.windowsInFront.remove(windowID) } else { Self.windowsInFront.insert(windowID) }
+        #endif
+        #if os(iOS)
+            if newPhase == .active { windowRequests.becameActive() }
+        #endif
         if newPhase == .background { VerificationJournal.backgroundEntries += 1 }
         if newPhase == .active, oldPhase != .active {
             VerificationJournal.record("a11y.voiceOver", ["on": "\(VerificationJournal.voiceOverOn)"])
         }
         switch newPhase {
         case .background:
+            let appStaysInFront = anotherWindowIsInFront
             // Save the current session transcript before backgrounding
             // This ensures conversation state is preserved if the app is terminated
             Task { @MainActor in
@@ -809,6 +881,7 @@ struct ContentView: View {
                 await ragService.persistAllVectorStores()
                 ragService.persistIngestionQueueState()
                 ragService.saveSessionTranscript()
+                guard !appStaysInFront else { return }
                 // A deletion still in its undo seconds runs now (5.7, `RAGService.scheduleRemoval`): after the
                 // flush above, so a slow removal cannot hold it up, and flushed again after, for the stores it
                 // changed. If iOS ends the app before it finishes, the next launch runs it.
@@ -826,6 +899,9 @@ struct ContentView: View {
                     "[App] Scene entered background - persisted vector stores, saved transcript",
                     category: .initialization)
             }
+
+            // The rest is for the app leaving, not one window of it.
+            guard !appStaysInFront else { return }
 
             // Begin ingestion handoff if processing
             if ragService.isProcessing {
@@ -962,26 +1038,44 @@ struct ContentView: View {
     /// for: the rest wait in the camera's folder, and the app says so once for each new number waiting.
     private func takeLockedCaptures() {
         Task { @MainActor in
-            let taken = await LockedCaptureImport.takeFromTheLockScreen(atMost: documentRoom())
+            let room = documentRoom()
+            let taken = await LockedCaptureImport.takeFromTheLockScreen(atMost: room)
             VerificationJournal.record(
                 "lockscreen.scan", ["staged": "\(taken.staged.count)", "waiting": "\(taken.waiting)"])
             if !taken.staged.isEmpty { AppNavigationRequest.post(.importFiles(taken.staged)) }
             if taken.waiting > Self.lockScreenPagesSaidWaiting {
-                let pages =
-                    taken.waiting == 1
-                    ? "A page you scanned from the Lock Screen waits"
-                    : "\(taken.waiting) pages you scanned from the Lock Screen wait"
-                sharedItemsMessage = SharedItemsMessage(
-                    addedSome: !taken.staged.isEmpty,
-                    failures: [
-                        "\(pages) in OpenIntelligence's camera, because your plan has room for no more documents. "
-                            + "Remove a document or upgrade, and \(taken.waiting == 1 ? "it's" : "they're") added the "
-                            + "next time you open OpenIntelligence."
-                    ],
-                    customTitle: "Waiting for Room in Your Plan")
+                sharedItemsMessage = Self.lockScreenPagesMessage(
+                    waiting: taken.waiting, stored: taken.staged.count, room: room)
             }
             Self.lockScreenPagesSaidWaiting = taken.waiting
         }
+    }
+
+    /// Why Lock Screen pages still wait. With room left in the plan, a page waits because it couldn't be copied, which a
+    /// full iPhone causes; through 5.9 that was put down to the plan too (2026-12-24).
+    static func lockScreenPagesMessage(waiting: Int, stored: Int, room: Int) -> SharedItemsMessage {
+        let pages =
+            waiting == 1
+            ? "A page you scanned from the Lock Screen waits"
+            : "\(waiting) pages you scanned from the Lock Screen wait"
+        let they = waiting == 1 ? "it's" : "they're"
+        guard stored >= room else {
+            return SharedItemsMessage(
+                addedSome: stored > 0,
+                failures: [
+                    "\(pages) in OpenIntelligence's camera, because \(waiting == 1 ? "it" : "they") couldn't be copied "
+                        + "into the app. Check that your device has free storage, and \(they) added the next time you "
+                        + "open OpenIntelligence."
+                ],
+                customTitle: "Lock Screen Pages Not Added")
+        }
+        return SharedItemsMessage(
+            addedSome: stored > 0,
+            failures: [
+                "\(pages) in OpenIntelligence's camera, because your plan has room for no more documents. "
+                    + "Remove a document or upgrade, and \(they) added the next time you open OpenIntelligence."
+            ],
+            customTitle: "Waiting for Room in Your Plan")
     }
 
     /// The number of Lock Screen pages the app last said were waiting, so it says so once and not at every return.
@@ -1007,8 +1101,9 @@ struct ContentView: View {
             return
         }
 
-        let hasActiveIngestion = ragService.ingestionItems.contains { !$0.stage.isTerminal }
-        guard !hasActiveIngestion else { return }
+        ragService.takeConversationsChangedElsewhere()
+
+        guard !ragService.importHoldsBackReload else { return }
 
         let oldContainers = containerService.containers
         containerService.reloadFromDisk()
@@ -1031,8 +1126,16 @@ struct ContentView: View {
         })
     }
 
+    /// The system gave this window a link, a file or an activity to open, so this window shows it.
+    private func wasHandedSomething() {
+        #if os(iOS)
+            windowRequests.cameForward()
+        #endif
+    }
+
     @MainActor
     private func handleOpenURL(_ url: URL) {
+        wasHandedSomething()
         if url.isFileURL {
             VerificationJournal.record("open.file", ["type": url.pathExtension.lowercased()])
             importOpenedFile(url)
@@ -1045,6 +1148,13 @@ struct ContentView: View {
                 "path": url.pathComponents.dropFirst().first ?? "",
             ])
         Log.info("[DeepLink] Received \(url.scheme ?? "nil")://\(url.host ?? "nil")\(url.path)", category: .ui)
+        #if os(macOS)
+            // This window was opened for Go > Atlas or Go > Database (`MacShellCommands.show`).
+            if let area = MacShellCommands.area(for: url) {
+                selectedTab = area
+                return
+            }
+        #endif
         guard let destination = AppLink.destination(for: url) else {
             Log.warning("[DeepLink] Not one of this app's links; ignored", category: .ui)
             return
@@ -1052,7 +1162,6 @@ struct ContentView: View {
         AppNavigationRequest.post(destination)
     }
 
-    /// An activity continued from another device: the library it names, then its screen.
     /// Offers a crash report saved since the last offer, once: the first window to ask takes it.
     /// Not during screenshot runs.
     private func offerCrashReportIfAny() {
@@ -1060,7 +1169,9 @@ struct ContentView: View {
         crashReportToOffer = CrashReports.takePending()
     }
 
+    /// An activity continued from another device: the library it names, then its screen.
     private func continueActivity(_ activity: NSUserActivity) {
+        wasHandedSomething()
         let destinations = AppActivity.destinations(type: activity.activityType, userInfo: activity.userInfo)
         VerificationJournal.record(
             "handoff.continue", ["type": activity.activityType, "steps": "\(destinations.count)"])
@@ -1081,6 +1192,18 @@ struct ContentView: View {
         // sweeps, until the person adds it (`ImportedFileStaging.viewingFolder`).
         Task {
             let staged = await ImportedFileStaging.copyForViewingOffMainActor([url])
+            // Before the system's copy goes: with no copy of ours, that one is the only one here (2026-12-24).
+            guard !staged.isEmpty else {
+                Log.error("[OpenIn] The file could not be copied into the app", category: .ingestion)
+                sharedItemsMessage = SharedItemsMessage(
+                    addedSome: false,
+                    failures: [
+                        "OpenIntelligence couldn't copy \(url.lastPathComponent). Check that your device has free "
+                            + "storage, then open the file again."
+                    ],
+                    customTitle: "File Not Opened")
+                return
+            }
             // On iPhone and iPad the system leaves its own copy in this app's Documents/Inbox. Ours is
             // made, so that one would only sit in the Files app. On the Mac the address is the
             // person's own file, opened in place, and is never removed.
@@ -1092,12 +1215,76 @@ struct ContentView: View {
                     try? FileManager.default.removeItem(at: url)
                 }
             #endif
-            guard !staged.isEmpty else {
-                Log.error("[OpenIn] The file could not be copied into the app", category: .ingestion)
-                return
-            }
             AppNavigationRequest.post(.openedFiles(staged))
         }
+    }
+
+    /// Shows the files another app handed over that were neither added nor refused before the app closed, once a launch
+    /// (`ImportedFileStaging.leftFromAnEarlierRun`).
+    private func offerFilesLeftFromAnEarlierRun() async {
+        guard !screenshotMode.isEnabled, await !ImportedFileStaging.leftFromAnEarlierRun().isEmpty,
+            !Self.isOfferingFilesLeft
+        else { return }
+        Self.isOfferingFilesLeft = true
+        defer { Self.isOfferingFilesLeft = false }
+        var pause = 1.0
+        var tries = 0
+        // The panel says when it has shown them (`OpenedFilesSheet.hasShownEarlierFiles`): a request can be lost to
+        // another sheet on the Documents screen.
+        while !OpenedFilesSheet.hasShownEarlierFiles, tries < 3 {
+            try? await Task.sleep(for: .seconds(pause))
+            if Task.isCancelled { return }
+            // Someone who opened the app on a document gets that document. The files wait for the next launch.
+            if Self.wasSentToADocument { return }
+            pause = min(pause * 1.5, 15)
+            // After what else a launch can show, once the documents the plan counts are read, and never beside a file
+            // opened just now, whose Don't Add would take these too.
+            guard !launchHasMoreToShow, ragService.hasLoadedDocumentsFromDisk, !RAGService.appIsInBackground,
+                await !ImportedFileStaging.holdsFilesOfThisRun()
+            else { continue }
+            let left = await ImportedFileStaging.leftFromAnEarlierRun()
+            guard !left.isEmpty else { return }
+            // With no room the Documents screen would show the plans in their place. They wait, and the app says so once
+            // for each new number waiting, at this launch or a later one.
+            let said = UserDefaults.standard.integer(forKey: Self.openedFilesSaidWaitingKey)
+            guard documentRoom(cap: 1) > 0 else {
+                if left.count > said { sharedItemsMessage = Self.openedFilesMessage(waiting: left.count) }
+                if left.count != said { UserDefaults.standard.set(left.count, forKey: Self.openedFilesSaidWaitingKey) }
+                continue
+            }
+            UserDefaults.standard.removeObject(forKey: Self.openedFilesSaidWaitingKey)
+            VerificationJournal.record("openedFiles.offeredAgain", ["files": "\(left.count)"])
+            AppNavigationRequest.post(.openedFiles(left))
+            tries += 1
+            pause = 5
+        }
+    }
+
+    /// Whether a launch still has a screen or a message of its own up.
+    private var launchHasMoreToShow: Bool {
+        onboardingStore.isChecklistVisible || showOnboardingPlans || whatsNewStore.pendingRelease != nil
+            || crashReportToOffer != nil || crashReportMail != nil || relayedConsent != nil || sharedItemsMessage != nil
+    }
+
+    /// Set while one window offers them, so that a second one doesn't too.
+    @MainActor private static var isOfferingFilesLeft = false
+
+    /// Something outside the app's screens asked for a document since launch: Spotlight, an action or a link.
+    @MainActor private static var wasSentToADocument = false
+
+    /// The number of opened files the app last said were waiting for room.
+    private static let openedFilesSaidWaitingKey = "openedFilesSaidWaiting"
+
+    /// Why files opened from another app aren't shown again yet.
+    static func openedFilesMessage(waiting: Int) -> SharedItemsMessage {
+        let files = waiting == 1 ? "A file you opened waits" : "\(waiting) files you opened wait"
+        return SharedItemsMessage(
+            addedSome: false,
+            failures: [
+                "\(files) in OpenIntelligence, because your plan has room for no more documents. Remove a document or "
+                    + "upgrade, and OpenIntelligence shows \(waiting == 1 ? "it" : "them") to you again."
+            ],
+            customTitle: "Waiting for Room in Your Plan")
     }
 
     /// The tab and the library a request is for, as it is posted (`AppNavigationRequest.onPost`).
@@ -1117,6 +1304,7 @@ struct ContentView: View {
             containerService.setActive(id)
             selectedTab = .documents
         case .document(let id):
+            Self.wasSentToADocument = true
             if let libraryId = ragService.documents.first(where: { $0.id == id })?.containerId {
                 containerService.setActive(libraryId)
             }

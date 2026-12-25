@@ -48,15 +48,26 @@ extension SQLiteFullTextService {
 
         guard contentCount >= 0 && contentCount < docCount else { return }
 
-        // Backfill any missing rows
-        let backfillSQL = """
-            INSERT OR IGNORE INTO document_content (document_id, container_id, content)
+        // Backfill any missing rows, each with the text itself: the search table's copy can be marked (`KeywordText`).
+        let missingSQL = """
             SELECT document_id, container_id, content FROM documents
+            WHERE document_id NOT IN (SELECT document_id FROM document_content)
         """
-        var stmt: OpaquePointer?
-        if sqlite3_prepare_v2(db, backfillSQL, -1, &stmt, nil) == SQLITE_OK {
-            sqlite3_step(stmt)
-            sqlite3_finalize(stmt)
+        var missing: OpaquePointer?
+        guard sqlite3_prepare_v2(db, missingSQL, -1, &missing, nil) == SQLITE_OK else { return }
+        defer { sqlite3_finalize(missing) }
+        while sqlite3_step(missing) == SQLITE_ROW {
+            guard let document = sqlite3_column_text(missing, 0), let container = sqlite3_column_text(missing, 1),
+                let content = sqlite3_column_text(missing, 2)
+            else { continue }
+            var insert: OpaquePointer?
+            let insertSQL = "INSERT OR IGNORE INTO document_content (document_id, container_id, content) VALUES (?, ?, ?)"
+            guard sqlite3_prepare_v2(db, insertSQL, -1, &insert, nil) == SQLITE_OK else { return }
+            sqlite3_bind_text(insert, 1, String(cString: document), -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text(insert, 2, String(cString: container), -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text(insert, 3, KeywordText.original(String(cString: content)), -1, SQLITE_TRANSIENT)
+            sqlite3_step(insert)
+            sqlite3_finalize(insert)
         }
     }
 
@@ -120,7 +131,7 @@ extension SQLiteFullTextService {
 
         if sqlite3_step(statement) == SQLITE_ROW,
            let contentPtr = sqlite3_column_text(statement, 0) {
-            let content = String(cString: contentPtr)
+            let content = KeywordText.original(String(cString: contentPtr))
             let containerId = sqlite3_column_text(statement, 1).map { String(cString: $0) }
 
             // Migrate this single row to document_content for fast future reads.

@@ -54,7 +54,6 @@ enum OpenIntelligenceDeepLink {
     static let scheme = "openintelligence"
     static let documentsURL = URL(string: "openintelligence://documents")!
     static let ingestionQueueURL = URL(string: "openintelligence://documents/ingestion")!
-    static let queryChatURL = URL(string: "openintelligence://chat//query")!
 }
 
 #if os(iOS) && canImport(ActivityKit) && !targetEnvironment(macCatalyst)
@@ -122,6 +121,8 @@ nonisolated struct IngestionLiveActivityAttributes: ActivityAttributes, Sendable
         /// The app's accent color as "#RRGGBB" (5.8), see `LiveActivityTint`. Optional so a state written without it
         /// still decodes.
         var tintHex: String? = nil
+        /// True while the app rebuilds documents a library already has (5.9.1), so the card doesn't call it an import.
+        var isRebuild: Bool? = nil
     }
 
     let sessionID: UUID

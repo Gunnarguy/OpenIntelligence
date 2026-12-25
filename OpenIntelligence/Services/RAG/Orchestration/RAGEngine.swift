@@ -821,9 +821,6 @@ actor RAGEngine {
             if Task.isCancelled { break }
             if i % 16 == 0 { await Task.yield() }
 
-            // Sanitize content to help Apple FM's language detector
-            // URLs and special Unicode can confuse it into detecting wrong languages
-            //
             // The parent window is the passage plus about 250 characters each side. When it does not fit the share each
             // passage gets, the margins go before the passage does (5.8): the trim below keeps the start and cuts the end,
             // so with the window it kept the margin before the passage and cut the passage's own last part.
@@ -976,43 +973,12 @@ actor RAGEngine {
         return truncated + "…"
     }
 
-    /// Sanitizes content to help Apple Foundation Models' language detector.
-    /// URLs, special Unicode, and non-ASCII characters can confuse it into detecting wrong languages.
-    /// This preserves semantic content while removing problematic patterns.
+    /// Removes characters that can confuse the model's tokenizer. The words stay as the document has them: until
+    /// 2026-12-24 this also wrote "[URL]" over every web address and took the accents off Polish letters.
     private func sanitizeForLanguageDetection(_ text: String) -> String {
         var result = text
 
-        // 1. Replace URLs with placeholder (URLs often trigger wrong language detection)
-        // Matches http://, https://, and www. URLs
-        let urlPattern = #"https?://[^\s\]\)]+|www\.[^\s\]\)]+"#
-        if let urlRegex = try? NSRegularExpression(pattern: urlPattern, options: .caseInsensitive) {
-            result = urlRegex.stringByReplacingMatches(
-                in: result,
-                options: [],
-                range: NSRange(result.startIndex..., in: result),
-                withTemplate: "[URL]"
-            )
-        }
-
-        // 2. Replace non-ASCII punctuation that might confuse language detection
-        // Polish-like characters: ł, ą, ę, ś, ć, ń, ź, ż, ó
-        // Replace with closest ASCII equivalents
-        let replacements: [(String, String)] = [
-            ("ł", "l"), ("Ł", "L"),
-            ("ą", "a"), ("Ą", "A"),
-            ("ę", "e"), ("Ę", "E"),
-            ("ś", "s"), ("Ś", "S"),
-            ("ć", "c"), ("Ć", "C"),
-            ("ń", "n"), ("Ń", "N"),
-            ("ź", "z"), ("Ź", "Z"),
-            ("ż", "z"), ("Ż", "Z"),
-            ("ó", "o"), ("Ó", "O"),
-        ]
-        for (from, to) in replacements {
-            result = result.replacingOccurrences(of: from, with: to)
-        }
-
-        // 3. Remove zero-width characters that can confuse tokenizers
+        // Remove zero-width characters that can confuse tokenizers
         result = result.replacingOccurrences(of: "\u{200B}", with: "")  // zero-width space
         result = result.replacingOccurrences(of: "\u{200C}", with: "")  // zero-width non-joiner
         result = result.replacingOccurrences(of: "\u{200D}", with: "")  // zero-width joiner

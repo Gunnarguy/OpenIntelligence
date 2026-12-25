@@ -7,7 +7,7 @@
 //
 //  How it works:
 //  1. During ingestion, extract domain-specific terms (specs, codes, entities)
-//  2. Store vocabulary per container (persisted to disk)
+//  2. Store vocabulary per document, put together per container (persisted to disk)
 //  3. Boost these terms in BM25 search (IDF weighting)
 //  4. Use for query expansion (add synonyms/related terms)
 //
@@ -48,7 +48,8 @@ nonisolated struct ContainerVocabulary: Codable, Sendable {
     /// Top N most frequent terms (for query expansion)
     func topTerms(_ n: Int = 50) -> [String] {
         termFrequencies
-            .sorted { $0.value > $1.value }
+            // Equal counts by name: a dictionary's own order changes with every launch.
+            .sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
             .prefix(n)
             .map { $0.key }
     }
@@ -69,6 +70,17 @@ nonisolated struct ContainerVocabulary: Codable, Sendable {
     func isSpecificationCode(_ term: String) -> Bool {
         specificationCodes.contains(term.uppercased())
     }
+
+    /// Adds another vocabulary's words and counts to this one's.
+    mutating func add(_ other: ContainerVocabulary) {
+        termFrequencies.merge(other.termFrequencies, uniquingKeysWith: +)
+        specificationCodes.formUnion(other.specificationCodes)
+        namedEntities.formUnion(other.namedEntities)
+        technicalPhrases.formUnion(other.technicalPhrases)
+        documentCount += other.documentCount
+        chunkCount += other.chunkCount
+        lastUpdated = max(lastUpdated, other.lastUpdated)
+    }
 }
 
 /// Service for learning and managing per-container vocabularies
@@ -76,7 +88,12 @@ actor ContainerVocabularyService {
 
     static let shared = ContainerVocabularyService()
 
+    /// The libraries asked for since launch, each put together from its documents' files.
     private var vocabularies: [UUID: ContainerVocabulary] = [:]
+    /// What each document being imported has taught so far. Every document has a file of its own,
+    /// `<library>/<document>.json`, so deleting one takes its words, names and addresses with it. Through 5.9 a library
+    /// had one file, and they stayed in it until the library was emptied (2026-12-24).
+    private var learning: [UUID: ContainerVocabulary] = [:]
     private let storageURL: URL
     /// One tagger per scheme and one compiled pattern for the whole service (5.8). Each passage built two `NLTagger`s
     /// and compiled the phrase pattern again: learning a 595-passage PDF took 8.9 s on the owner's iPhone. Setting
@@ -86,18 +103,12 @@ actor ContainerVocabularyService {
     private static let technicalPhrasePattern = try? NSRegularExpression(
         pattern: #"\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b"#, options: [])
 
-    private init() {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL.temporaryDirectory
-        storageURL = appSupport.appendingPathComponent("ContainerVocabularies", isDirectory: true)
+    /// - Parameter folder: where the files are, for a test. The app has its own place for them.
+    init(folder: URL? = nil) {
+        storageURL = folder ?? OpenIntelligenceRuntimePaths.serviceFolder("ContainerVocabularies")
 
         // Ensure directory exists
         try? FileManager.default.createDirectory(at: storageURL, withIntermediateDirectories: true)
-
-        // Load existing vocabularies
-        Task {
-            await loadAllVocabularies()
-        }
     }
 
     // MARK: - Public API
@@ -107,72 +118,63 @@ actor ContainerVocabularyService {
         if let existing = vocabularies[containerId] {
             return existing
         }
-        let new = ContainerVocabulary(
-            containerId: containerId,
-            lastUpdated: Date(),
-            termFrequencies: [:],
-            specificationCodes: [],
-            namedEntities: [],
-            technicalPhrases: [],
-            documentCount: 0,
-            chunkCount: 0
-        )
-        vocabularies[containerId] = new
-        return new
+        var vocabulary = Self.empty(containerId)
+        let documents =
+            (try? FileManager.default.contentsOfDirectory(
+                at: documentsFolder(of: containerId), includingPropertiesForKeys: nil)) ?? []
+        for file in [earlierFile(of: containerId)] + documents.filter({ $0.pathExtension == "json" }) {
+            guard let data = try? Data(contentsOf: file), let saved = decodeVocabulary(from: data) else { continue }
+            vocabulary.add(saved)
+        }
+        vocabularies[containerId] = vocabulary
+        return vocabulary
+    }
+
+    private static func empty(_ containerId: UUID) -> ContainerVocabulary {
+        ContainerVocabulary(
+            containerId: containerId, lastUpdated: .distantPast, termFrequencies: [:], specificationCodes: [],
+            namedEntities: [], technicalPhrases: [], documentCount: 0, chunkCount: 0)
     }
 
     /// Learn vocabulary from a newly ingested chunk
     /// Called during document ingestion
-    func learnFromChunk(_ text: String, containerId: UUID) async {
-        var vocab = vocabulary(for: containerId)
-
+    func learnFromChunk(_ text: String, documentId: UUID, containerId: UUID) async {
+        // Changed in place: taken out into a variable, the whole table was copied for every passage.
         // 1. Extract and count terms
-        let terms = extractTerms(from: text)
-        for term in terms {
-            vocab.termFrequencies[term, default: 0] += 1
+        for term in extractTerms(from: text) {
+            learning[documentId, default: Self.empty(containerId)].termFrequencies[term, default: 0] += 1
         }
 
         // 2. Detect specification codes
-        let specs = SpecificationDetector.detectSpecifications(in: text)
-        for spec in specs {
-            vocab.specificationCodes.insert(spec.value.uppercased())
+        for spec in SpecificationDetector.detectSpecifications(in: text) {
+            learning[documentId, default: Self.empty(containerId)].specificationCodes.insert(spec.value.uppercased())
         }
 
         // 3. Extract named entities
-        let entities = extractNamedEntities(from: text)
-        for entity in entities {
-            vocab.namedEntities.insert(entity)
-        }
+        learning[documentId, default: Self.empty(containerId)].namedEntities.formUnion(extractNamedEntities(from: text))
 
         // 4. Extract technical phrases
-        let phrases = extractTechnicalPhrases(from: text)
-        for phrase in phrases {
-            vocab.technicalPhrases.insert(phrase)
-        }
+        learning[documentId, default: Self.empty(containerId)].technicalPhrases.formUnion(extractTechnicalPhrases(from: text))
 
-        vocab.chunkCount += 1
-        vocab.lastUpdated = Date()
-        vocabularies[containerId] = vocab
+        learning[documentId, default: Self.empty(containerId)].chunkCount += 1
     }
 
     /// Learn from Vision-detected entities (emails, phones, dates, URLs, etc.)
     /// Called when structured document parsing extracts entities from tables
-    func learnFromDetectedEntities(_ entities: [(type: String, value: String)], containerId: UUID) async {
+    func learnFromDetectedEntities(
+        _ entities: [(type: String, value: String)], documentId: UUID, containerId: UUID
+    ) async {
         guard !entities.isEmpty else { return }
-
-        var vocab = vocabulary(for: containerId)
 
         for entity in entities {
             // Add entity values to named entities
-            vocab.namedEntities.insert(entity.value)
+            learning[documentId, default: Self.empty(containerId)].namedEntities.insert(entity.value)
 
             // Also add to term frequencies for IDF boosting
             let normalizedValue = entity.value.lowercased()
-            vocab.termFrequencies[normalizedValue, default: 0] += 2  // Double weight for detected entities
+            // Double weight for detected entities
+            learning[documentId, default: Self.empty(containerId)].termFrequencies[normalizedValue, default: 0] += 2
         }
-
-        vocab.lastUpdated = Date()
-        vocabularies[containerId] = vocab
 
         Log.debug("[ContainerVocabularyService] Learned \(entities.count) Vision-detected entities", category: .ingestion)
         // Counts by kind only (5.8 journal); the values never enter the journal.
@@ -185,15 +187,40 @@ actor ContainerVocabularyService {
         }
     }
 
-    /// Mark document ingestion complete (for IDF calculation)
-    func documentIngested(_ filename: String, containerId: UUID) async {
-        guard var vocab = vocabularies[containerId] else { return }
-        vocab.documentCount += 1
-        vocab.lastUpdated = Date()
-        vocabularies[containerId] = vocab
+    /// Mark document ingestion complete (for IDF calculation), and keep what the document taught in its own file.
+    /// - Parameter listed: the library's documents, this one included.
+    func documentIngested(_ documentId: UUID, containerId: UUID, listed: Set<UUID>) async {
+        guard var learned = learning.removeValue(forKey: documentId) else { return }
+        learned.documentCount = 1
+        learned.lastUpdated = Date()
+        // Written first: a library not asked for yet is read whole, this file with it.
+        await saveVocabulary(learned, of: documentId)
+        vocabularies[containerId]?.add(learned)
+        forgetEarlierWords(in: containerId, listed: listed)
+    }
 
-        // Persist after each document
-        await saveVocabulary(vocab)
+    /// Takes out what a document taught, which is deleted or about to be read again.
+    /// - Parameter listed: the documents the library still has.
+    func forget(_ documentId: UUID, containerId: UUID, listed: Set<UUID>) {
+        learning[documentId] = nil
+        let file = documentFile(documentId, in: containerId)
+        if FileManager.default.fileExists(atPath: file.path) {
+            try? FileManager.default.removeItem(at: file)
+            // Put together again from the other documents' files when it is next asked for.
+            vocabularies[containerId] = nil
+        }
+        forgetEarlierWords(in: containerId, listed: listed)
+    }
+
+    /// Drops the file 5.9 and earlier kept, which doesn't say what came from which document, once every document the
+    /// library lists has a file of its own, or it lists none.
+    private func forgetEarlierWords(in containerId: UUID, listed: Set<UUID>) {
+        let file = earlierFile(of: containerId)
+        guard FileManager.default.fileExists(atPath: file.path),
+            listed.allSatisfy({ FileManager.default.fileExists(atPath: documentFile($0, in: containerId).path) })
+        else { return }
+        try? FileManager.default.removeItem(at: file)
+        vocabularies[containerId] = nil
     }
 
     /// Expand a query with container-specific terms
@@ -206,14 +233,15 @@ actor ContainerVocabularyService {
         let queryLower = query.lowercased()
 
         // Add matching specification codes
-        for code in vocab.specificationCodes {
+        // In the order of the words, here and below: a set's own order changes with every launch, and the first 15 are kept.
+        for code in vocab.specificationCodes.sorted() {
             if queryTerms.contains(where: { code.lowercased().contains($0) }) {
                 expansions.append(code)
             }
         }
 
         // Add matching technical phrases
-        for phrase in vocab.technicalPhrases {
+        for phrase in vocab.technicalPhrases.sorted() {
             let phraseWords = Set(phrase.lowercased().split(separator: " ").map(String.init))
             if !queryTerms.isDisjoint(with: phraseWords) {
                 expansions.append(phrase)
@@ -222,7 +250,7 @@ actor ContainerVocabularyService {
 
         // Add matching named entities (Vision-detected emails, phones, addresses, etc.)
         // This helps queries like "john's email" or "contact info" find detected entities
-        for entity in vocab.namedEntities {
+        for entity in vocab.namedEntities.sorted() {
             let entityLower = entity.lowercased()
             // Match if query contains part of entity or entity contains query term
             if queryTerms.contains(where: { entityLower.contains($0) }) ||
@@ -273,8 +301,18 @@ actor ContainerVocabularyService {
     /// Clear vocabulary for a container (e.g., when container is deleted)
     func clearVocabulary(for containerId: UUID) async {
         vocabularies.removeValue(forKey: containerId)
-        let fileURL = storageURL.appendingPathComponent("\(containerId.uuidString).json")
-        try? FileManager.default.removeItem(at: fileURL)
+        learning = learning.filter { $0.value.containerId != containerId }
+        try? FileManager.default.removeItem(at: earlierFile(of: containerId))
+        try? FileManager.default.removeItem(at: documentsFolder(of: containerId))
+    }
+
+    /// Removes the words of libraries that were deleted, which 5.9 and earlier left behind (2026-12-24). A deleted
+    /// library's id is never used again.
+    func sweep(deletedLibraries: Set<UUID>) async {
+        guard !deletedLibraries.isEmpty else { return }
+        let files = (try? FileManager.default.contentsOfDirectory(at: storageURL, includingPropertiesForKeys: nil)) ?? []
+        let kept = Set(files.compactMap { UUID(uuidString: $0.deletingPathExtension().lastPathComponent) })
+        for library in kept.intersection(deletedLibraries) { await clearVocabulary(for: library) }
     }
 
     // MARK: - Term Extraction
@@ -362,46 +400,31 @@ actor ContainerVocabularyService {
     /// A saved vocabulary with what was learned before it loaded added in.
     static func merged(saved: ContainerVocabulary, learnedMeanwhile: ContainerVocabulary) -> ContainerVocabulary {
         var result = saved
-        for (term, count) in learnedMeanwhile.termFrequencies {
-            result.termFrequencies[term, default: 0] += count
-        }
-        result.specificationCodes.formUnion(learnedMeanwhile.specificationCodes)
-        result.namedEntities.formUnion(learnedMeanwhile.namedEntities)
-        result.technicalPhrases.formUnion(learnedMeanwhile.technicalPhrases)
-        result.documentCount += learnedMeanwhile.documentCount
-        result.chunkCount += learnedMeanwhile.chunkCount
-        result.lastUpdated = max(saved.lastUpdated, learnedMeanwhile.lastUpdated)
+        result.add(learnedMeanwhile)
         return result
     }
 
     // MARK: - Persistence
 
-    private func loadAllVocabularies() async {
-        guard let files = try? FileManager.default.contentsOfDirectory(at: storageURL, includingPropertiesForKeys: nil) else {
-            return
-        }
-
-        for file in files where file.pathExtension == "json" {
-            if let data = try? Data(contentsOf: file),
-               let vocab = decodeVocabulary(from: data) {
-                // The load runs in a task started by `init`, and an import can learn into a library before it
-                // finishes (5.8: on 2026-11-07 "Loaded 17 container vocabularies" came after learning had begun).
-                // What was learned meanwhile is added to the saved vocabulary, not replaced by it.
-                if let learnedMeanwhile = vocabularies[vocab.containerId] {
-                    vocabularies[vocab.containerId] = Self.merged(saved: vocab, learnedMeanwhile: learnedMeanwhile)
-                } else {
-                    vocabularies[vocab.containerId] = vocab
-                }
-            }
-        }
-
-        Log.debug("[ContainerVocabularyService] Loaded \(vocabularies.count) container vocabularies", category: .initialization)
+    /// The one file a library had through 5.9.
+    private func earlierFile(of containerId: UUID) -> URL {
+        storageURL.appendingPathComponent("\(containerId.uuidString).json")
     }
 
-    private func saveVocabulary(_ vocab: ContainerVocabulary) async {
-        let fileURL = storageURL.appendingPathComponent("\(vocab.containerId.uuidString).json")
+    private func documentsFolder(of containerId: UUID) -> URL {
+        storageURL.appendingPathComponent(containerId.uuidString, isDirectory: true)
+    }
+
+    private func documentFile(_ documentId: UUID, in containerId: UUID) -> URL {
+        documentsFolder(of: containerId).appendingPathComponent("\(documentId.uuidString).json")
+    }
+
+    private func saveVocabulary(_ vocab: ContainerVocabulary, of documentId: UUID) async {
+        let fileURL = documentFile(documentId, in: vocab.containerId)
 
         do {
+            try FileManager.default.createDirectory(
+                at: documentsFolder(of: vocab.containerId), withIntermediateDirectories: true)
             let data = try encodeVocabulary(vocab)
             try data.write(to: fileURL, options: .atomic)
         } catch {

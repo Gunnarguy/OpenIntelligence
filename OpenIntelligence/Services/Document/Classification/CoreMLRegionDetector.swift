@@ -96,7 +96,7 @@ struct RegionDetectionResult: Sendable {
             // Primary: top-to-bottom (higher Y first in normalized coords)
             let yDiff = b.boundingBox.midY - a.boundingBox.midY
             if abs(yDiff) > 0.05 { // Allow some tolerance for same-line items
-                return yDiff > 0
+                return yDiff < 0
             }
             // Secondary: left-to-right
             return a.boundingBox.midX < b.boundingBox.midX
@@ -321,8 +321,8 @@ actor CoreMLRegionDetector {
         // 3. On iOS 26+, use document segmentation
         if #available(iOS 26.0, *) {
             let docRegions = await detectDocumentStructure(image, pageNumber: pageNumber)
-            // Merge with existing, preferring document structure results
-            regions = mergeRegions(existing: regions, new: docRegions)
+            // The document request's own regions, when it gave any, replace the measured ones above.
+            if !docRegions.isEmpty { regions = docRegions }
         }
 
         return regions
@@ -452,12 +452,12 @@ actor CoreMLRegionDetector {
                 var extractedRegions: [DocumentDetectedRegion] = []
 
                 // Extract tables
+                // Each with its own box. With the whole page as every table's box the rescue read the page's first table
+                // once per table and stored copies of it in place of the others (2026-12-24).
                 for table in document.tables {
-                    // Tables don't have a direct bounds property, but we can estimate from cells
-                    // For now, we'll create a region without precise bounds
                     extractedRegions.append(DocumentDetectedRegion(
                         type: .table,
-                        boundingBox: CGRect(x: 0, y: 0, width: 1, height: 1), // Full page placeholder
+                        boundingBox: table.boundingRegion.normalizedPath.boundingBox,
                         confidence: 0.9,
                         pageNumber: pageNumber,
                         extractedContent: nil,
@@ -469,10 +469,10 @@ actor CoreMLRegionDetector {
                 }
 
                 // Extract lists
-                for _ in document.lists {
+                for list in document.lists {
                     extractedRegions.append(DocumentDetectedRegion(
                         type: .list,
-                        boundingBox: CGRect(x: 0, y: 0, width: 1, height: 1), // Full page placeholder
+                        boundingBox: list.boundingRegion.normalizedPath.boundingBox,
                         confidence: 0.85,
                         pageNumber: pageNumber,
                         extractedContent: nil,
@@ -480,7 +480,8 @@ actor CoreMLRegionDetector {
                     ))
                 }
 
-                // Extract paragraphs as text blocks
+                // Extract paragraphs as text blocks. They keep the whole page as their box, which leaves them out of the
+                // rescue: it re-reads a limited number of regions, and its text would replace every paragraph of the page.
                 for paragraph in document.paragraphs {
                     let text = paragraph.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !text.isEmpty else { continue }
@@ -572,30 +573,6 @@ actor CoreMLRegionDetector {
         let overlap = min(a.maxX, b.maxX) - max(a.minX, b.minX)
         let minWidth = min(a.width, b.width)
         return overlap > minWidth * 0.5
-    }
-
-    /// Merge region lists, preferring new results for overlapping areas
-    private func mergeRegions(existing: [DocumentDetectedRegion], new: [DocumentDetectedRegion]) -> [DocumentDetectedRegion] {
-        guard !new.isEmpty else { return existing }
-        guard !existing.isEmpty else { return new }
-
-        var merged = new
-
-        // Add existing regions that don't significantly overlap with new ones
-        for existingRegion in existing {
-            let hasSignificantOverlap = new.contains { newRegion in
-                let intersection = existingRegion.boundingBox.intersection(newRegion.boundingBox)
-                let overlapArea = intersection.width * intersection.height
-                let existingArea = existingRegion.boundingBox.width * existingRegion.boundingBox.height
-                return overlapArea > existingArea * 0.5
-            }
-
-            if !hasSignificantOverlap {
-                merged.append(existingRegion)
-            }
-        }
-
-        return merged
     }
 
     // MARK: - Errors

@@ -522,6 +522,8 @@ enum VectorDatabaseError: LocalizedError {
     case dimensionMismatch
     case storeFailed(String)
     case searchFailed(String)
+    /// The library's files are there and could not be read just now. Nothing is known about what they hold (5.9.1).
+    case filesUnreadable
 
     var errorDescription: String? {
         switch self {
@@ -535,6 +537,8 @@ enum VectorDatabaseError: LocalizedError {
             return "Failed to store chunk: \(message)"
         case .searchFailed(let message):
             return "Search failed: \(message)"
+        case .filesUnreadable:
+            return "This library's search index couldn't be read. Try again in a moment."
         }
     }
 }

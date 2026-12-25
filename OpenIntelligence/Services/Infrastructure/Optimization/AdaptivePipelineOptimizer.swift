@@ -352,6 +352,10 @@ final class AdaptivePipelineOptimizer: ObservableObject {
 
     /// Get optimized configuration for current query
     func configForQuery(complexity: QueryComplexity = .standard) -> AdaptivePipelineConfig {
+        // Nothing announces that memory is free again. Through 5.9 one memory warning, or a Mac short of memory when the
+        // app first looked, kept questions on the reduced settings until the heat or the battery changed (2026-12-24).
+        if currentOptimizationLevel != .full { updateState() }
+
         let baseConfig: AdaptivePipelineConfig
         let level = userOverrideLevel ?? currentOptimizationLevel
 
@@ -599,7 +603,8 @@ final class AdaptivePipelineOptimizer: ObservableObject {
         }
     }
 
-    private func handleMemoryWarning() {
+    /// Internal for the test of the way back from a warning.
+    func handleMemoryWarning() {
         var newState = currentState
         newState = DeviceRuntimeState(
             thermalState: newState.thermalState,

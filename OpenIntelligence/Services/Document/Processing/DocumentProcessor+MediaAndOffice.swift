@@ -36,10 +36,29 @@ extension DocumentProcessor {
             throw DocumentProcessingError.audioTranscriptionFailed("Unsupported audio/video format")
         }
 
-        // The language the file's name states, or English
-        let language = Self.speechLanguage(forFilename: url.lastPathComponent)
+        // The language the file's name states, or English, in which every unmarked recording was transcribed through
+        // 5.9. On a device in another language it is that one, when a recording can be transcribed in it here, unless
+        // short samples from two parts of it are both clearly in English, or in the same other language of the person's
+        // (2026-12-24).
+        let statedLanguage = Self.speechLanguage(forFilename: url.lastPathComponent, otherwise: "")
+        var language = statedLanguage.isEmpty ? "en-US" : statedLanguage
+        if statedLanguage.isEmpty {
+            var likely: [String] = []
+            for names in Self.likelySpeechLanguages(forPreferredLanguages: Locale.preferredLanguages) {
+                var usable: String?
+                for name in names where usable == nil {
+                    if await speechService.canTranscribe(in: name) { usable = name }
+                }
+                if let usable { likely.append(usable) } else if likely.isEmpty { break }
+            }
+            if likely.count > 1 { progressHandler?("transcribing a short sample to find the language") }
+            language = try await speechService.likeliestLanguage(of: url, among: likely) ?? language
+        }
 
-        progressHandler?("transcribing audio")
+        // The language is named while it runs, so a recording read in the wrong one is seen before it is asked about.
+        let languageName = Locale.current.localizedString(
+            forLanguageCode: Locale.Language(identifier: language).languageCode?.identifier ?? language)
+        progressHandler?("transcribing audio in \(languageName ?? language)")
 
         do {
             let result = try await speechService.analyze(url: url, language: language)
@@ -61,23 +80,51 @@ extension DocumentProcessor {
         }
     }
 
-    /// The language a recording is transcribed in: the one its name states, and "en-US" when it
+    /// The device's language as a transcriber names it ("zh-Hans-CN" is "zh-CN"), then with the region the language is
+    /// most used in ("fr-US", then "fr-FR"). Empty for English, whose recordings stay in "en-US".
+    nonisolated static func speechLanguages(forPreferredLanguage identifier: String?) -> [String] {
+        guard let identifier else { return [] }
+        let language = Locale.Language(identifier: identifier)
+        guard let code = language.languageCode?.identifier, code != "en" else { return [] }
+        let withoutRegion = Locale.Language(languageCode: language.languageCode, script: language.script)
+        let likely = Locale.Language(identifier: withoutRegion.maximalIdentifier).region
+        var result: [String] = []
+        for region in [language.region, likely].compactMap({ $0?.identifier }) where !result.contains("\(code)-\(region)") {
+            result.append("\(code)-\(region)")
+        }
+        return result
+    }
+
+    /// The languages a recording whose name states none may be in, each by the names `speechLanguages` gives it: the
+    /// person's own in their order, two at most, then English. Empty when the device is in English: its recordings are
+    /// read in English with no sample taken.
+    nonisolated static func likelySpeechLanguages(forPreferredLanguages identifiers: [String]) -> [[String]] {
+        guard !speechLanguages(forPreferredLanguage: identifiers.first).isEmpty else { return [] }
+        var codes: Set<Substring> = []
+        let own = identifiers.map { speechLanguages(forPreferredLanguage: $0) }.filter { names in
+            guard let code = names.first?.prefix(while: { $0 != "-" }) else { return false }
+            return codes.insert(code).inserted
+        }
+        return Array(own.prefix(2)) + [["en-US"]]
+    }
+
+    /// The language a recording is transcribed in: the one its name states, and `otherwise` when it
     /// states none. A name states a language with the language's English name ("lecture
     /// spanish.m4a") or with its two-letter code as the last word before the extension
     /// ("lecture_fr.m4a", "talk-de.mp3"). Through 5.6 the code was matched anywhere after an
     /// underscore, so "notes_friday.m4a" was transcribed as French, "plans_december.m4a" as
     /// German and "taxes_january.m4a" as Japanese.
-    nonisolated static func speechLanguage(forFilename name: String) -> String {
+    nonisolated static func speechLanguage(forFilename name: String, otherwise: String = "en-US") -> String {
         let stem = (name as NSString).deletingPathExtension.lowercased()
         let lastWord = stem.split(whereSeparator: { !($0.isLetter || $0.isNumber) }).last.map(String.init)
         let hints: [(code: String, word: String, locale: String)] = [
             ("es", "spanish", "es-ES"), ("fr", "french", "fr-FR"), ("de", "german", "de-DE"),
-            ("zh", "chinese", "zh-CN"), ("ja", "japanese", "ja-JP"),
+            ("zh", "chinese", "zh-CN"), ("ja", "japanese", "ja-JP"), ("en", "english", "en-US"),
         ]
         for hint in hints where lastWord == hint.code || stem.contains(hint.word) {
             return hint.locale
         }
-        return "en-US"
+        return otherwise
     }
 
     /// Extract text from Office documents (Word, Excel, PowerPoint, iWork)
@@ -90,7 +137,7 @@ extension DocumentProcessor {
         // For Microsoft Office formats, attempt extraction
         // .docx, .xlsx, .pptx are also ZIP packages with XML
         if type == .word || type == .excel || type == .powerpoint {
-            return try extractTextFromOfficeXML(url: url, type: type)
+            return try await officeXMLText(url: url, type: type)
         }
 
         // Legacy .doc, .xls, .ppt - limited support
@@ -133,9 +180,16 @@ extension DocumentProcessor {
         throw DocumentProcessingError.iWorkExtractionFailed
     }
 
+    /// `extractTextFromOfficeXML` on the concurrent pool. On the main actor a large workbook stopped the screen for as
+    /// long as it took to read (2026-12-24).
+    @concurrent
+    private nonisolated func officeXMLText(url: URL, type: DocumentType) async throws -> String {
+        try extractTextFromOfficeXML(url: url, type: type)
+    }
+
     /// Extract text from modern Office XML formats (.docx, .xlsx, .pptx)
     /// These are ZIP archives containing XML with the actual content
-    private func extractTextFromOfficeXML(url: URL, type: DocumentType) throws -> String {
+    private nonisolated func extractTextFromOfficeXML(url: URL, type: DocumentType) throws -> String {
         // Modern Office formats are ZIP files with XML content inside
         // .docx: word/document.xml
         // .xlsx: xl/sharedStrings.xml + xl/worksheets/sheet*.xml
@@ -146,10 +200,24 @@ extension DocumentProcessor {
         // Read the file as data and extract using Archive (iOS 16+)
         guard let archive = ZIPArchive(url: url) else {
             Log.warning("[DocumentProcessor] Failed to open as ZIP archive", category: .ingestion)
-            throw DocumentProcessingError.officeFormatNeedsConversion
+            // A file cut short in a download starts as a ZIP file does and has lost the directory at its end. One with a
+            // password starts otherwise.
+            let start = (try? FileHandle(forReadingFrom: url)).flatMap { handle in
+                defer { try? handle.close() }
+                return try? handle.read(upToCount: 2)
+            }
+            throw start == Data("PK".utf8)
+                ? DocumentProcessingError.corruptedFile : DocumentProcessingError.officeFormatNeedsConversion
         }
 
         var extractedText = ""
+        // The parts that are damaged, in the words the person knows them by. What can be read is still imported.
+        var damaged: [String] = []
+        func part(_ path: String, _ name: String) -> String? {
+            let text = archive.extractString(path: path)
+            if archive.damagedParts.contains(path), !damaged.contains(name) { damaged.append(name) }
+            return text
+        }
 
         switch type {
         case .word:
@@ -159,29 +227,27 @@ extension DocumentProcessor {
                 stylesXML: archive.extractString(path: "word/styles.xml"),
                 numberingXML: archive.extractString(path: "word/numbering.xml"))
             // Word documents: main content is in word/document.xml
-            if let documentXML = archive.extractString(path: "word/document.xml") {
+            if let documentXML = part("word/document.xml", "the main text") {
                 extractedText = extractTextFromWordXML(documentXML, styles: paragraphStyles)
             }
-            // Headers/footers (stop at first miss, don't loop to 10)
+            // Headers/footers. They are numbered apart from each other and can skip a number, so all 20 are looked for.
             for i in 1...20 {
-                if let headerXML = archive.extractString(path: "word/header\(i).xml") {
+                if let headerXML = part("word/header\(i).xml", "a page header") {
                     extractedText += "\n" + extractTextFromWordXML(headerXML, styles: paragraphStyles)
-                } else if i > 3 {
-                    break
-                }  // At least check 1–3
-                if let footerXML = archive.extractString(path: "word/footer\(i).xml") {
+                }
+                if let footerXML = part("word/footer\(i).xml", "a page footer") {
                     extractedText += "\n" + extractTextFromWordXML(footerXML, styles: paragraphStyles)
                 }
             }
             // Footnotes and endnotes — important for academic/legal documents
-            if let footnotesXML = archive.extractString(path: "word/footnotes.xml") {
+            if let footnotesXML = part("word/footnotes.xml", "the footnotes") {
                 let footnoteText = extractTextFromWordXML(footnotesXML, styles: paragraphStyles)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if !footnoteText.isEmpty {
                     extractedText += "\n\nFootnotes:\n" + footnoteText
                 }
             }
-            if let endnotesXML = archive.extractString(path: "word/endnotes.xml") {
+            if let endnotesXML = part("word/endnotes.xml", "the endnotes") {
                 let endnoteText = extractTextFromWordXML(endnotesXML, styles: paragraphStyles)
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if !endnoteText.isEmpty {
@@ -192,8 +258,14 @@ extension DocumentProcessor {
         case .excel:
             // Excel: shared strings + worksheet cells
             var sharedStrings: [String] = []
-            if let sharedStringsXML = archive.extractString(path: "xl/sharedStrings.xml") {
+            let cellText = "the words in the cells"
+            if let sharedStringsXML = part("xl/sharedStrings.xml", cellText) {
                 sharedStrings = Self.sharedStringsFromExcel(sharedStringsXML)
+            }
+            func noteMissingText(_ sheetXML: String) {
+                // The cells point into a list of words that the file doesn't have.
+                guard sharedStrings.isEmpty, !damaged.contains(cellText), sheetXML.contains(#" t="s""#) else { return }
+                damaged.append(cellText)
             }
             // Number formats and the date system (5.8): a date cell was stored as its serial ("45292", not
             // "2024-01-01").
@@ -210,14 +282,16 @@ extension DocumentProcessor {
                 } ?? []
             if sheets.isEmpty {
                 for i in 1...100 {
-                    guard let sheetXML = archive.extractString(path: "xl/worksheets/sheet\(i).xml") else { continue }
+                    guard let sheetXML = part("xl/worksheets/sheet\(i).xml", "sheet \(i)") else { continue }
+                    noteMissingText(sheetXML)
                     extractedText += extractTextFromExcelSheet(
                         sheetXML, sharedStrings: sharedStrings, styles: numberStyles)
                     extractedText += "\n\n"
                 }
             } else {
                 for sheet in sheets {
-                    guard let sheetXML = archive.extractString(path: sheet.path) else { continue }
+                    guard let sheetXML = part(sheet.path, "the sheet “\(sheet.name)”") else { continue }
+                    noteMissingText(sheetXML)
                     let table = extractTextFromExcelSheet(sheetXML, sharedStrings: sharedStrings, styles: numberStyles)
                     guard !table.isEmpty else { continue }
                     extractedText += "## Sheet: \(sheet.name)\(sheet.hidden ? " (hidden)" : "")\n\n" + table + "\n\n"
@@ -226,25 +300,37 @@ extension DocumentProcessor {
 
         case .powerpoint:
             // PowerPoint: slides contain text, notes contain speaker notes
-            for i in 1...500 {
-                if let slideXML = archive.extractString(path: "ppt/slides/slide\(i).xml") {
-                    let slideText = extractTextFromPowerPointSlide(slideXML)
-                    extractedText += "Slide \(i):\n" + slideText
+            // In the presentation's own order, each with the notes its relationships name (2026-12-24): files were read
+            // as slide1.xml, slide2.xml, ... to the first missing number, with the notes file of the same number, and
+            // notes files are numbered only for the slides that have notes.
+            let slides =
+                archive.extractString(path: "ppt/presentation.xml").map {
+                    Self.presentationSlides(
+                        presentationXML: $0,
+                        relationshipsXML: archive.extractString(path: "ppt/_rels/presentation.xml.rels"))
+                } ?? []
+            let paths = slides.isEmpty ? (1...500).map { "ppt/slides/slide\($0).xml" } : slides
+            for (index, path) in paths.enumerated() {
+                let number = index + 1
+                guard let slideXML = part(path, "slide \(number)") else { continue }
+                let slideText = extractTextFromPowerPointSlide(slideXML)
+                extractedText += "Slide \(number):\n" + slideText
 
-                    // Speaker notes — often contain the most detailed information
-                    if let notesXML = archive.extractString(path: "ppt/notesSlides/notesSlide\(i).xml") {
-                        let notesText = extractTextFromPowerPointSlide(notesXML)
-                            .trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !notesText.isEmpty && notesText != "\(i)" {
-                            // Skip notes that are just the slide number
-                            extractedText += "\nNotes: " + notesText
-                        }
+                // Speaker notes — often contain the most detailed information
+                let file = (path as NSString).lastPathComponent
+                let folder = (path as NSString).deletingLastPathComponent
+                let notesPath = Self.notesPath(
+                    slideFile: file, slideRelationshipsXML: archive.extractString(path: "\(folder)/_rels/\(file).rels"))
+                if let notesPath, let notesXML = part(notesPath, "the notes of slide \(number)") {
+                    let notesText = extractTextFromPowerPointSlide(notesXML)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !notesText.isEmpty && notesText != "\(number)" {
+                        // Skip notes that are just the slide number
+                        extractedText += "\nNotes: " + notesText
                     }
-
-                    extractedText += "\n\n---\n\n"  // Slide separator
-                } else {
-                    break
                 }
+
+                extractedText += "\n\n---\n\n"  // Slide separator
             }
 
         default:
@@ -254,11 +340,14 @@ extension DocumentProcessor {
         let trimmed = extractedText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             Log.warning("[DocumentProcessor] No text extracted from Office document", category: .ingestion)
-            throw DocumentProcessingError.officeFormatNeedsConversion
+            throw damaged.isEmpty
+                ? DocumentProcessingError.officeFormatNeedsConversion : DocumentProcessingError.corruptedFile
         }
 
         Log.info("[DocumentProcessor] Extracted \(trimmed.count) chars from Office document", category: .ingestion)
-        return trimmed
+        guard !damaged.isEmpty else { return trimmed }
+        Log.warning("[DocumentProcessor] Damaged in this Office document: \(damaged)", category: .ingestion)
+        return "[This file is damaged. Not all of it could be read: \(damaged.joined(separator: ", ")).]\n\n" + trimmed
     }
 
     /// Extract text from Word XML with table, list, and run-spacing support.
@@ -471,7 +560,7 @@ extension DocumentProcessor {
                     if let start = firstCapture(#"<w:start\b[^>]*\bw:val="(-?[0-9]+)""#, in: level[2]).flatMap({
                         Int($0)
                     }) {
-                        definition.start = start
+                        definition.start = listStart(start)
                     }
                     definition.format = firstCapture(#"<w:numFmt\b[^>]*\bw:val="([^"]*)""#, in: level[2]) ?? "decimal"
                     definition.text = decodingXMLEntities(
@@ -491,7 +580,7 @@ extension DocumentProcessor {
                         let start = firstCapture(#"<w:startOverride\b[^>]*\bw:val="(-?[0-9]+)""#, in: override[2])
                             .flatMap({ Int($0) })
                     else { continue }
-                    levels[index, default: WordParagraphStyles.ListLevel()].start = start
+                    levels[index, default: WordParagraphStyles.ListLevel()].start = listStart(start)
                 }
                 result.lists[id] = levels
             }
@@ -499,11 +588,14 @@ extension DocumentProcessor {
         return result
     }
 
+    /// A list's first number, within what Word allows. A damaged file's could be too large to count on from (2026-12-24).
+    private nonisolated static func listStart(_ value: Int) -> Int { min(max(value, -32_768), 32_767) }
+
     /// A list number in a `w:numFmt` format: 3 is "3", "c", "C", "iii" or "III".
     nonisolated static func wordListNumber(_ value: Int, format: String) -> String {
         switch format {
         case "lowerLetter", "upperLetter":
-            guard value > 0 else { return String(value) }
+            guard value > 0, value <= 780 else { return String(value) }
             // Word repeats the letter past z: 27 is "aa", 28 "bb".
             let letter = Character(Unicode.Scalar(UInt8(97 + (value - 1) % 26)))
             let text = String(repeating: letter, count: (value - 1) / 26 + 1)
@@ -532,7 +624,7 @@ extension DocumentProcessor {
         }
     }
 
-    func extractTextFromWordXML(_ rawXML: String, styles: WordParagraphStyles? = nil) -> String {
+    nonisolated func extractTextFromWordXML(_ rawXML: String, styles: WordParagraphStyles? = nil) -> String {
         // Run elements other than <w:t> that carry text, written as text first (5.8): a non-breaking hyphen
         // ("1‑2" became "12"), a tab (words fused), a Symbol-font character (± ≥ µ were lost) and superscript runs.
         let xml = Self.wordXMLWithInlineText(Self.wordXMLWithTextBoxesLifted(rawXML))
@@ -707,7 +799,7 @@ extension DocumentProcessor {
 
     /// Extract a single Word XML table as pipe-separated text
     /// Parses `<w:tbl>` → `<w:tr>` → `<w:tc>` → `<w:t>` hierarchy
-    private func extractTableFromWordXML(_ tableXML: String) -> String {
+    private nonisolated func extractTableFromWordXML(_ tableXML: String) -> String {
         let rowPattern = #"<w:tr\b[^>]*>(.*?)</w:tr>"#
         let cellPattern = #"<w:tc\b[^>]*>(.*?)</w:tc>"#
         let textPattern = #"<w:t[^>]*>([^<]*)</w:t>"#
@@ -720,12 +812,26 @@ extension DocumentProcessor {
         }
 
         var tableRows: [[String]] = []
+        // Rows at the top that are one cell over every column: the table's title, written above it. Written as its first
+        // row, the title would name the columns.
+        var titles: [String] = []
+
+        /// A count of grid columns, up to the 63 a Word table can have.
+        func columns(_ element: String, in xml: String) -> Int? {
+            guard xml.contains("<w:\(element)") else { return nil }
+            return Self.firstCapture("<w:\(element)\\b[^>]*\\bw:val=\"([0-9]+)\"", in: xml)
+                .flatMap { Int($0) }.map { min($0, 63) }
+        }
 
         let rowRange = NSRange(tableXML.startIndex..., in: tableXML)
         rowRegex.enumerateMatches(in: tableXML, options: [], range: rowRange) { rowMatch, _, _ in
             guard let rowMatch = rowMatch, let rowContent = Range(rowMatch.range(at: 1), in: tableXML) else { return }
             let rowStr = String(tableXML[rowContent])
-            var cells: [String] = []
+            // The columns the row leaves out at its start, and those a merged cell covers past its first, are empty cells.
+            // Without them the cells after stood under the wrong header (2026-12-24).
+            let rowProperties = Self.firstCapture(#"^\s*(?:<w:tblPrEx\b.*?</w:tblPrEx>\s*)?<w:trPr\b[^>]*>(.*?)</w:trPr>"#, in: rowStr)
+            var cells = Array(repeating: "", count: rowProperties.flatMap { columns("gridBefore", in: $0) } ?? 0)
+            var cellCount = 0
 
             let cellRange = NSRange(rowStr.startIndex..., in: rowStr)
             cellRegex.enumerateMatches(in: rowStr, options: [], range: cellRange) { cellMatch, _, _ in
@@ -736,17 +842,22 @@ extension DocumentProcessor {
                 cells.append(
                     Self.officeTableCellText(
                         cellStr, paragraphPattern: #"<w:p\b[^>]*(?<!/)>(.*?)</w:p>"#, textRegex: textRegex))
+                cells += Array(repeating: "", count: max(0, (columns("gridSpan", in: cellStr) ?? 1) - 1))
+                cellCount += 1
             }
 
             if !cells.allSatisfy({ $0.isEmpty }) {
-                tableRows.append(cells)
+                if tableRows.isEmpty, cellCount == 1, cells.count > 1, cells[0].isEmpty == false {
+                    titles.append(cells[0])
+                } else {
+                    tableRows.append(cells)
+                }
             }
         }
 
         // Format as pipe-separated table with header separator
-        guard !tableRows.isEmpty else { return "" }
-
-        var output = ""
+        var output = titles.map { $0 + "\n" }.joined()
+        if !titles.isEmpty { output += "\n" }
         for (i, row) in tableRows.enumerated() {
             output += "| " + row.joined(separator: " | ") + " |\n"
             if i == 0 {
@@ -763,6 +874,7 @@ extension DocumentProcessor {
     /// An empty string is written `<si/>`; it was not matched, so every later index pointed one string too far
     /// (5.8). A phonetic reading (`<rPh>`, Japanese furigana) is not part of the text and is left out (5.8).
     nonisolated static func sharedStringsFromExcel(_ xml: String) -> [String] {
+        let xml = withoutSpreadsheetPrefix(xml)
         var strings: [String] = []
 
         // Match each <si>...</si> block, then extract ALL <t> tags within it
@@ -896,11 +1008,11 @@ extension DocumentProcessor {
         switch kind {
         case .date?:
             if let text = spreadsheetDateText(serial: number, date1904: date1904) { return text }
-        case .duration?:
+        case .duration? where abs(number) < 10_000_000:
             let seconds = Int((abs(number) * 86_400).rounded())
             let text = String(format: "%d:%02d:%02d", seconds / 3_600, seconds / 60 % 60, seconds % 60)
             return number < 0 ? "-" + text : text
-        case nil:
+        case .duration?, nil:
             break
         }
         return spreadsheetNumberText(raw)
@@ -981,17 +1093,69 @@ extension DocumentProcessor {
         return sheets
     }
 
-    /// A spreadsheet column's zero-based index from its letters: "A" is 0, "Z" 25, "AA" 26.
+    /// A presentation's slide files in the order it shows them (`<p:sldIdLst>` in `ppt/presentation.xml`, by `r:id`
+    /// through its relationships). Empty when either part is missing.
+    nonisolated static func presentationSlides(presentationXML: String, relationshipsXML: String?) -> [String] {
+        let targets = relationshipTargets(relationshipsXML, type: "/slide", folder: "ppt/")
+        return allCaptures(#"(<(?:\w+:)?sldId\b[^>]*>)"#, in: presentationXML).compactMap { captures in
+            firstCapture(#"\s\w+:id\s*=\s*"([^"]*)""#, in: captures[1]).flatMap { targets[$0] }
+        }
+    }
+
+    /// The notes file a slide's relationships name; nil when they name none. A slide file with no relationships part
+    /// is paired by number, as every slide was through 5.9.
+    nonisolated static func notesPath(slideFile: String, slideRelationshipsXML: String?) -> String? {
+        guard let slideRelationshipsXML else {
+            return "ppt/notesSlides/" + slideFile.replacingOccurrences(of: "slide", with: "notesSlide")
+        }
+        return relationshipTargets(slideRelationshipsXML, type: "/notesSlide", folder: "ppt/slides/").values.first
+    }
+
+    /// The parts of one type that an Office relationships file names, by relationship id, as paths in the archive.
+    private nonisolated static func relationshipTargets(
+        _ relationshipsXML: String?, type: String, folder: String
+    ) -> [String: String] {
+        var targets: [String: String] = [:]
+        for captures in allCaptures(#"(<(?:\w+:)?Relationship\b[^>]*>)"#, in: relationshipsXML ?? "") {
+            let tag = captures[1]
+            guard let id = xmlAttribute("Id", in: tag), let target = xmlAttribute("Target", in: tag),
+                xmlAttribute("Type", in: tag)?.hasSuffix(type) == true
+            else { continue }
+            var path = target.hasPrefix("/") ? String(target.dropFirst()) : folder + target
+            while let parent = path.range(of: #"[^/]+/\.\./"#, options: .regularExpression) {
+                path.removeSubrange(parent)
+            }
+            targets[id] = path
+        }
+        return targets
+    }
+
+    /// Spreadsheet XML with the prefix some programs give every element ("<x:row>") taken off, for the readers below
+    /// that look for "<row". Unchanged when the spreadsheet namespace has no prefix, as Excel writes it.
+    nonisolated static func withoutSpreadsheetPrefix(_ xml: String) -> String {
+        guard
+            let prefix = firstCapture(
+                #"xmlns:(\w+)\s*=\s*"http://(?:schemas\.openxmlformats\.org/spreadsheetml/2006/main|purl\.oclc\.org/ooxml/spreadsheetml/main)""#,
+                in: String(xml.prefix(4_096)))
+        else { return xml }
+        return xml.replacingOccurrences(of: "<\(prefix):", with: "<")
+            .replacingOccurrences(of: "</\(prefix):", with: "</")
+    }
+
+    /// A spreadsheet column's zero-based index from its letters: "A" is 0, "Z" 25, "AA" 26. More than three letters are
+    /// past any sheet's last column.
     nonisolated static func spreadsheetColumnIndex(_ letters: String) -> Int {
-        letters.unicodeScalars.reduce(0) { $0 * 26 + Int($1.value) - 64 } - 1
+        guard letters.unicodeScalars.count <= 3 else { return .max }
+        return letters.unicodeScalars.reduce(0) { $0 * 26 + Int($1.value) - 64 } - 1
     }
 
     /// Extract text from Excel worksheet, using shared strings for cell values.
     /// Handles cells with formulas (`<f>` before `<v>`), inline strings (`<is><t>`),
     /// and boolean/error types.
-    func extractTextFromExcelSheet(
+    nonisolated func extractTextFromExcelSheet(
         _ xml: String, sharedStrings: [String], styles: SpreadsheetNumberStyles = .plain
     ) -> String {
+        let xml = Self.withoutSpreadsheetPrefix(xml)
         var rows: [[String]] = []
 
         // An empty row is self-closing (`<row r="5" ht="20" customHeight="1"/>`).
@@ -1038,6 +1202,8 @@ extension DocumentProcessor {
                     let lettersRange = Range(referenceMatch.range(at: 1), in: attrs)
                 {
                     let column = Self.spreadsheetColumnIndex(String(attrs[lettersRange]))
+                    // Past Excel's last column, XFD: a damaged file's reference. The cell is left out.
+                    guard column < 16_384 else { return }
                     while currentRow.count < column { currentRow.append("") }
                 }
 
@@ -1109,7 +1275,7 @@ extension DocumentProcessor {
         return formattedPipeTableText(from: rows)
     }
 
-    func formattedPipeTableText(from rows: [[String]]) -> String {
+    nonisolated func formattedPipeTableText(from rows: [[String]]) -> String {
         guard !rows.isEmpty else { return "" }
         let columnCount = rows.map(\.count).max() ?? 0
 
@@ -1141,7 +1307,7 @@ extension DocumentProcessor {
 
     /// Extract text from PowerPoint slide XML with paragraph and table awareness
     /// Preserves `<a:p>` paragraph boundaries, extracts `<a:tbl>` tables as pipe-separated
-    func extractTextFromPowerPointSlide(_ rawXML: String) -> String {
+    nonisolated func extractTextFromPowerPointSlide(_ rawXML: String) -> String {
         // A line break inside a paragraph (`<a:br/>`, which PowerPoint writes as `<a:br><a:rPr .../></a:br>`) is
         // a line break (5.8): it had no <a:t>, so "Q3 Revenue" and "$4.2M" on two lines were stored as
         // "Q3 Revenue$4.2M". In a table cell it is written "<br>".
@@ -1214,7 +1380,7 @@ extension DocumentProcessor {
     }
 
     /// Extract a PowerPoint table as pipe-separated text
-    private func extractTableFromPowerPointXML(_ tableXML: String) -> String {
+    private nonisolated func extractTableFromPowerPointXML(_ tableXML: String) -> String {
         let rowPattern = #"<a:tr\b[^>]*>(.*?)</a:tr>"#
         let cellPattern = #"<a:tc\b[^>]*>(.*?)</a:tc>"#
         let textPattern = #"<a:t(?:\s[^>]*)?>([^<]*)</a:t>"#

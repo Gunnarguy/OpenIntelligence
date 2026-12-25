@@ -10,43 +10,123 @@ import CryptoKit
 import os
 
 extension WorkspaceSyncService {
+    /// Returns the names of the libraries that were set to iCloud Sync and stay Local Only, because another device had
+    /// deleted them from iCloud before this one synced them.
+    @discardableResult
     @concurrent nonisolated func synchronizeConfiguredLibraries(
         localRoot: URL,
         sharedRoot: URL,
         localInventory: WorkspaceInventory,
         sharedInventory: WorkspaceInventory,
         strategy: SyncResolutionStrategy
-    ) async throws {
-        let deletedContainersURL = sharedRoot.appendingPathComponent("deleted_containers.json")
-        let deletedContainerIDs = Set((try? Self.readJSONIfPresent([String].self, from: deletedContainersURL))?.compactMap { UUID(uuidString: $0) } ?? [])
+    ) async throws -> [String] {
+        let deletedContainerIDs = joinDeletedLibraries(localRoot: localRoot, sharedRoot: sharedRoot)
+
+        // Libraries a device of this person's moved off iCloud (5.9.1, `moveLibraryOffICloud`). One that syncs here
+        // becomes Local Only and keeps everything it holds. One set to iCloud Sync here since goes back to iCloud.
+        // Chosen, and not worked out from what synced before: a list saved from memory while a pass runs puts the old
+        // sync mode back, which read as a person's choice.
+        let movedOffBefore = try await librariesMovedOffICloud(in: sharedRoot)
+        let chosenHere = savedIds(Self.chosenForICloudDefaultsKey)
+        let backInICloud = Set(
+            localInventory.containers.filter { $0.syncMode == .iCloudShared && chosenHere.contains($0.id.uuidString) }.map(\.id)
+        ).intersection(movedOffBefore)
+        if !backInICloud.isEmpty {
+            try changeLibrariesMovedOffICloud(in: sharedRoot) { $0.subtract(backInICloud.map(\.uuidString)) }
+        }
+        let movedOff = movedOffBefore.subtracting(backInICloud)
 
         let localDeletedDocsURL = localRoot.appendingPathComponent("deleted_documents.json")
         let sharedDeletedDocsURL = sharedRoot.appendingPathComponent("deleted_documents.json")
+        // A Local Only library's own deletions, which stay here, and iCloud's, which don't reach its documents.
+        let localOnlyDeletionsURL = localRoot.appendingPathComponent(Self.localDeletionsFileName)
+        let deletedWhileLocalOnly = Set((try? Self.readJSONIfPresent([String].self, from: localOnlyDeletionsURL)) ?? [])
         let localDeletedDocIDs = Set((try? Self.readJSONIfPresent([String].self, from: localDeletedDocsURL)) ?? [])
+            .subtracting(deletedWhileLocalOnly)
         let sharedDeletedDocIDs = Set((try? Self.readJSONIfPresent([String].self, from: sharedDeletedDocsURL)) ?? [])
         let consolidatedDeletedDocIDs = localDeletedDocIDs.union(sharedDeletedDocIDs)
 
-        if !consolidatedDeletedDocIDs.isEmpty {
-            let sortedDeletedDocIDs = Array(consolidatedDeletedDocIDs).sorted()
-            try? Self.writeJSON(sortedDeletedDocIDs, to: localDeletedDocsURL)
-            try? Self.writeJSON(sortedDeletedDocIDs, to: sharedDeletedDocsURL)
+        // A library another device deleted from iCloud while this one held it as Local Only, now set to iCloud Sync here,
+        // stays Local Only. Through 5.9 the pass removed it from this device with its search index (found 2026-12-24).
+        // One this device was syncing when it was deleted still goes, as the deletion says.
+        let syncedHereBefore = Set(defaults.stringArray(forKey: Self.syncedLibraryIdsDefaultsKey) ?? [])
+        var keptLocal: [String] = []
+        var movedOffElsewhere: [String] = []
+        var setLocalOnlyHere: [String] = []
+        let allLocalContainers = sortedContainers(localInventory.containers).map { container -> KnowledgeContainer in
+            guard container.syncMode == .iCloudShared else { return container }
+            // Moved off first: a library moved off iCloud and deleted there afterwards stays too.
+            if movedOff.contains(container.id) {
+                movedOffElsewhere.append(container.name)
+            } else if deletedContainerIDs.contains(container.id), !syncedHereBefore.contains(container.id.uuidString) {
+                keptLocal.append(container.name)
+            } else {
+                return container
+            }
+            var kept = container
+            kept.syncMode = .localOnly
+            setLocalOnlyHere.append(container.id.uuidString)
+            return kept
         }
-
-        let allLocalContainers = sortedContainers(localInventory.containers)
         let localContainerById = Dictionary(allLocalContainers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var localOnlyContainers = sortedContainers(allLocalContainers.filter { $0.syncMode == .localOnly })
+
+        let heldLocally = Set(
+            localInventory.documents.filter { document in
+                guard let library = resolvedContainerID(for: document, defaultContainerId: allLocalContainers.first?.id)
+                else { return false }
+                return localContainerById[library]?.syncMode == .localOnly
+            }.map(\.id.uuidString))
+
         let localSyncedContainers = sortedContainers(
             allLocalContainers
                 .filter { $0.syncMode == .iCloudShared }
                 .filter { !deletedContainerIDs.contains($0.id) }
         )
         let localOnlyContainerIDs = Set(localOnlyContainers.map(\.id))
-        let sharedVisibleContainers = sortedContainers(
+        let sharedLibraries = sortedContainers(
             sharedInventory.containers
                 .map(normalizeSharedContainer)
                 .filter { !localOnlyContainerIDs.contains($0.id) }
                 .filter { !deletedContainerIDs.contains($0.id) }
         )
+        // The first library of iCloud's own list, one that is Local Only here included: a document there that names no
+        // library is that one's, and showed here in the next.
+        let sharedDefaultContainerId =
+            sortedContainers(sharedInventory.containers.filter { !deletedContainerIDs.contains($0.id) }).first?.id
+        // A library deleted here while it was Local Only can stay in iCloud for the other devices. It doesn't come back:
+        // its files, passages and chats were copied here again, unseen (found 2026-12-24).
+        // One moved off iCloud isn't taken from it either, whatever put it back there.
+        let deletedHere = ContainerService.deletedContainerIds(defaults: defaults)
+        let addable = sharedLibraries.filter { !deletedHere.contains($0.id) && !movedOff.contains($0.id) }
+        // The libraries this device doesn't have yet come in oldest first, as many as the plan has room for. The rest stay
+        // in iCloud as they are. Through 5.9 one too many stopped the sync of every library here (found 2026-12-24).
+        let stayingHere = allLocalContainers.filter { $0.syncMode == .localOnly || !deletedContainerIDs.contains($0.id) }
+        let room = max(0, EntitlementStore.currentLibraryLimit(defaults: defaults) - countedLibraryCount(of: stayingHere))
+        let leftInICloud = addable.filter { localContainerById[$0.id] == nil }.dropFirst(room)
+        let leftInICloudIDs = Set(leftInICloud.map(\.id))
+        let sharedVisibleContainers = addable.filter { !leftInICloudIDs.contains($0.id) }
+
+        // A document deleted here while its library was Local Only, which syncs again, comes back once if iCloud still
+        // lists it, and is deleted like any other from then on. It came back on every pass, and sending the old deletion
+        // would remove it from the other devices (2026-12-24).
+        let returning = Set(
+            sharedInventory.documents.filter { document in
+                guard deletedWhileLocalOnly.contains(document.id.uuidString),
+                    let library = resolvedContainerID(for: document, defaultContainerId: sharedDefaultContainerId)
+                else { return false }
+                return localContainerById[library]?.syncMode == .iCloudShared && !deletedContainerIDs.contains(library)
+            }.map(\.id.uuidString))
+        let keptOnThisDevice = deletedWhileLocalOnly.subtracting(returning)
+        let localDeletionList = consolidatedDeletedDocIDs.subtracting(heldLocally).union(keptOnThisDevice)
+        if !localDeletionList.isEmpty || !returning.isEmpty {
+            let written = (try? Self.writeJSON(localDeletionList.sorted(), to: localDeletedDocsURL)) != nil
+            // Second: an id still in that list without its note here would be sent to iCloud as a deletion.
+            if written, !returning.isEmpty { try? Self.writeJSON(keptOnThisDevice.sorted(), to: localOnlyDeletionsURL) }
+        }
+        if !consolidatedDeletedDocIDs.isEmpty {
+            try? Self.writeJSON(consolidatedDeletedDocIDs.sorted(), to: sharedDeletedDocsURL)
+        }
 
         let mergeResult = mergeContainers(
             shared: sharedVisibleContainers,
@@ -81,7 +161,12 @@ extension WorkspaceSyncService {
 
         let finalSyncedContainerIDs = Set(finalSyncedContainers.map(\.id))
         let localDefaultContainerId = allLocalContainers.first?.id
-        let sharedDefaultContainerId = sharedVisibleContainers.first?.id
+        // A record of a library another device deleted goes with the library, or its files stay here unseen (2026-12-24).
+        // One that names no library is the first library's; left in, it showed in the next one with no passages.
+        let removedLibraries = deletedContainerIDs.subtracting(localOnlyContainers.map(\.id))
+        let isOfRemovedLibrary: (Document) -> Bool = {
+            ($0.containerId ?? localDefaultContainerId).map(removedLibraries.contains) ?? false
+        }
 
         let localSyncedDocuments = localInventory.documents.compactMap { document -> Document? in
             if consolidatedDeletedDocIDs.contains(document.id.uuidString) {
@@ -101,9 +186,11 @@ extension WorkspaceSyncService {
         }
 
         let localOnlyDocuments = localInventory.documents.compactMap { document -> Document? in
-            if consolidatedDeletedDocIDs.contains(document.id.uuidString) {
+            let id = document.id.uuidString
+            if heldLocally.contains(id) ? keptOnThisDevice.contains(id) : consolidatedDeletedDocIDs.contains(id) {
                 return nil
             }
+            guard !isOfRemovedLibrary(document) else { return nil }
             guard let rawContainerId = resolvedContainerID(for: document, defaultContainerId: localDefaultContainerId) else {
                 return document
             }
@@ -126,10 +213,11 @@ extension WorkspaceSyncService {
             return applyingContainerAliases(to: document, aliases: mergeResult.sourceToCanonical)
         }
 
+        // A library on both sides is merged whatever the person chose: the choice is about the libraries on one side
+        // only. Through 5.9, Use iCloud State Here kept this device's documents listed with no passages, and set their
+        // files aside to be deleted (found 2026-12-24).
         let documentSources = effectiveSharedDocuments.map { SourcedDocument(document: $0, sourceRoot: sharedRoot) }
-            + (strategy == .mergeLibraries
-                ? localSyncedDocuments.map { SourcedDocument(document: $0, sourceRoot: localRoot) }
-                : [])
+            + localSyncedDocuments.map { SourcedDocument(document: $0, sourceRoot: localRoot) }
 
         await ensureSourcedDocumentsAvailableLocally(
             documentSources.filter { $0.sourceRoot.standardizedFileURL == sharedRoot.standardizedFileURL }
@@ -168,9 +256,10 @@ extension WorkspaceSyncService {
 
             if let existing {
                 let computedIDs = Set(finalLocalDocuments.map(\.id))
-                let onDisk = (try? JSONDecoder().decode([Document].self, from: existing)) ?? []
+                let onDisk = try UnreadableList.entries(Document.self, in: existing, of: localDocumentsURL)
                 let arrivedDuringPass = onDisk.filter { document in
                     !computedIDs.contains(document.id) && !tombstoned.contains(document.id.uuidString)
+                        && !keptOnThisDevice.contains(document.id.uuidString) && !isOfRemovedLibrary(document)
                 }
 
                 if !arrivedDuringPass.isEmpty {
@@ -215,7 +304,19 @@ extension WorkspaceSyncService {
 
             if let existing {
                 let computedIDs = Set(finalLocalContainers.map(\.id))
-                let onDisk = (try? JSONDecoder().decode([KnowledgeContainer].self, from: existing)) ?? []
+                let onDisk = try UnreadableList.entries(ofList: [KnowledgeContainer].self, in: existing, of: localContainersURL)
+
+                // Settings or a sync mode a person saved while this pass ran stay as saved, and the next pass merges them.
+                // Compared with the list the pass started from, so what the pass itself changed still counts (2026-12-24).
+                let atPassStart = Dictionary(
+                    localInventory.containers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                let savedDuringPass = Dictionary(
+                    onDisk.filter { library in
+                        guard let before = atPassStart[library.id] else { return false }
+                        return library.settingsEditedAt != before.settingsEditedAt || library.syncMode != before.syncMode
+                    }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                result = result.map { savedDuringPass[$0.id] ?? $0 }
+
                 let arrivedDuringPass = onDisk.filter { container in
                     let canonical = containerAliases[container.id] ?? container.id
                     return !computedIDs.contains(container.id)
@@ -224,14 +325,15 @@ extension WorkspaceSyncService {
                 }
 
                 if !arrivedDuringPass.isEmpty {
-                    guard result.count + arrivedDuringPass.count <= localLimit else {
+                    let counted = countedLibraryCount(of: result + arrivedDuringPass)
+                    guard counted <= localLimit else {
                         Log.error(
                             "[WorkspaceSync] \(arrivedDuringPass.count) library(s) were created while this sync pass ran, and folding them in would exceed the \(localLimit)-library limit. Leaving containers.json untouched so nothing is lost; the next pass will reconcile them.",
                             category: .vectorDB
                         )
                         throw LibraryQuotaError(
                             limit: localLimit,
-                            attemptedCount: result.count + arrivedDuringPass.count,
+                            attemptedCount: counted,
                             tier: EntitlementStore.currentEffectiveTier(defaults: defaults)
                         )
                     }
@@ -249,10 +351,25 @@ extension WorkspaceSyncService {
             return try encoder.encode(result)
         }
 
+        // Here and not at the end: the list just written holds them, whatever stops the rest of the pass. A library set to
+        // Local Only by the pass isn't one a returning plan sets back to iCloud Sync.
+        changeSavedIds(Self.pausedLibraryIdsDefaultsKey) { $0.subtract(setLocalOnlyHere) }
+        let findings = SyncPassFindings(
+            movedOffElsewhere: movedOffElsewhere,
+            leftInICloud: leftInICloud.map { ICloudLibrary(id: $0.id, name: $0.name) })
+        passFindings.withLock { $0 = findings }
+
         let sharedContainersURL = sharedRoot.appendingPathComponent("containers.json")
         let sharedDocumentsURL = sharedRoot.appendingPathComponent("documents_metadata.json")
 
-        if finalSyncedContainers.isEmpty {
+        // An empty list here removes iCloud's only when everything in iCloud's was deleted. A library that is Local Only
+        // here is another device's to keep there: through 5.9 it was taken out of iCloud at every pass, and its files with
+        // it, so a device that only received it lost it too (found 2026-12-24). `moveLibraryOffICloud` is what removes it.
+        let publishedLibraries = try? (Self.readJSONIfPresent([KnowledgeContainer].self, from: sharedContainersURL) ?? [])
+        let onDeviceOnly = Set(localOnlyContainers.map(\.id))
+        if finalSyncedContainers.isEmpty,
+            publishedLibraries?.allSatisfy({ deletedContainerIDs.contains($0.id) }) ?? false
+        {
             try? Self.coordinatedRemoveItem(at: sharedContainersURL)
         } else {
             // Cross-device equivalent: another device can publish a library into
@@ -265,7 +382,7 @@ extension WorkspaceSyncService {
 
                 if let existing {
                     let computedIDs = Set(finalSyncedContainers.map(\.id))
-                    let onDisk = (try? JSONDecoder().decode([KnowledgeContainer].self, from: existing)) ?? []
+                    let onDisk = try UnreadableList.sharedEntries(ofList: [KnowledgeContainer].self, in: existing, of: sharedContainersURL)
                     let publishedByAnotherDevice = onDisk.filter { container in
                         let canonical = containerAliases[container.id] ?? container.id
                         return !computedIDs.contains(container.id)
@@ -274,11 +391,22 @@ extension WorkspaceSyncService {
                     }
 
                     if !publishedByAnotherDevice.isEmpty {
-                        Log.warning(
-                            "[WorkspaceSync] Keeping \(publishedByAnotherDevice.count) shared library(s) published while this pass ran, rather than overwriting them.",
+                        Log.info(
+                            "[WorkspaceSync] Keeping \(publishedByAnotherDevice.count) library(s) in iCloud's list that this pass didn't sync.",
                             category: .vectorDB
                         )
                         result = sortedContainers(result + publishedByAnotherDevice)
+                    }
+
+                    // 5.9 writes this list without the date a library's settings were saved. Putting back a date and
+                    // nothing else made it and this version rewrite the list in turn while both ran (2026-12-24).
+                    let published = Dictionary(onDisk.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                    result = result.map { library in
+                        guard library.settingsEditedAt != nil, let there = published[library.id], there.settingsEditedAt == nil
+                        else { return library }
+                        var undated = library
+                        undated.settingsEditedAt = nil
+                        return jsonEncodedValuesMatch([undated], [there]) ? undated : library
                     }
                 }
 
@@ -288,7 +416,10 @@ extension WorkspaceSyncService {
             }
         }
 
-        if finalSharedDocuments.isEmpty {
+        let publishedDocuments = try? (Self.readJSONIfPresent([Document].self, from: sharedDocumentsURL) ?? [])
+        if finalSharedDocuments.isEmpty,
+            publishedDocuments?.allSatisfy({ tombstoned.contains($0.id.uuidString) }) ?? false
+        {
             try? Self.coordinatedRemoveItem(at: sharedDocumentsURL)
         } else {
             // Same race, across devices rather than across tasks. Another device
@@ -300,14 +431,14 @@ extension WorkspaceSyncService {
 
                 if let existing {
                     let computedIDs = Set(finalSharedDocuments.map(\.id))
-                    let onDisk = (try? JSONDecoder().decode([Document].self, from: existing)) ?? []
+                    let onDisk = try UnreadableList.sharedEntries(ofList: [Document].self, in: existing, of: sharedDocumentsURL)
                     let publishedByAnotherDevice = onDisk.filter {
                         !computedIDs.contains($0.id) && !tombstoned.contains($0.id.uuidString)
                     }
 
                     if !publishedByAnotherDevice.isEmpty {
-                        Log.warning(
-                            "[WorkspaceSync] Keeping \(publishedByAnotherDevice.count) shared document(s) published while this pass ran, rather than overwriting them.",
+                        Log.info(
+                            "[WorkspaceSync] Keeping \(publishedByAnotherDevice.count) document(s) in iCloud's list that this pass didn't sync.",
                             category: .vectorDB
                         )
                         result = deduplicatedDocuments(result + publishedByAnotherDevice)
@@ -325,7 +456,9 @@ extension WorkspaceSyncService {
             sharedRoot: sharedRoot,
             syncedContainerIDs: finalSyncedContainerIDs,
             containerAliases: mergeResult.sourceToCanonical,
-            strategy: strategy
+            strategy: .mergeLibraries,
+            leftToOtherDevices: Set(sharedInventory.containers.map(\.id)).union(onDeviceOnly)
+                .subtracting(finalSyncedContainerIDs).subtracting(deletedContainerIDs)
         )
 
         try await synchronizeContainerArtifacts(
@@ -336,14 +469,26 @@ extension WorkspaceSyncService {
             documentAliases: sharedDocumentMergeResult.sourceToCanonical,
             sourceContainerIDsByCanonicalID: mergeResult.canonicalToSources,
             librariesImportingAtPassStart: localInventory.librariesWithUnfinishedImports,
-            strategy: strategy
+            localOnlyLibraries: onDeviceOnly,
+            strategy: .mergeLibraries
         )
 
-        try await cleanupSharedWorkspace(
-            sharedRoot: sharedRoot,
-            syncedContainerIDs: finalSyncedContainerIDs,
-            referencedRelativePaths: Set(finalSharedDocuments.compactMap(\.storageRelativePath))
-        )
+        // What iCloud's lists name now, not what this pass set out to write: another device can have published a
+        // library or a document meanwhile, and its files were deleted here (found 2026-12-24). A list that can't be
+        // read deletes nothing. What a library that is Local Only here has in iCloud stays, listed there or not.
+        if let listedLibraries = try? (Self.readJSONIfPresent([KnowledgeContainer].self, from: sharedContainersURL) ?? []),
+            let listedDocuments = try? (Self.readJSONIfPresent([Document].self, from: sharedDocumentsURL) ?? [])
+        {
+            try await cleanupSharedWorkspace(
+                sharedRoot: sharedRoot,
+                syncedContainerIDs: finalSyncedContainerIDs.union(listedLibraries.map(\.id))
+                    .union(onDeviceOnly.subtracting(deletedContainerIDs)),
+                deletedContainerIDs: deletedContainerIDs,
+                referencedRelativePaths: Set(
+                    (finalSharedDocuments + listedDocuments + localOnlyDocuments).compactMap(\.storageRelativePath)),
+                recentFilesKept: .init(exceptLibraries: deletedContainerIDs)
+            )
+        }
 
         // Local physical file cleanup:
         // Any file in `localRoot/ImportedDocuments` that is not referenced in finalLocalDocuments (and not in finalLocalQueue) should be deleted.
@@ -375,7 +520,9 @@ extension WorkspaceSyncService {
             // rebuild is unfinished (5.8). On 2026-11-03 a 5.7-style rebuild removed a document's record, and this pass
             // ran 23 seconds later, found the file no record named, and deleted the only local copy of the PDF the
             // rebuild was reading. The record is kept through a rebuild since 77aeedfa; this is the second guard.
-            if !localInventory.librariesWithUnfinishedImports.isEmpty {
+            if !Self.listsWereReadInFull(localRoot: localRoot) {
+                Log.info("[WorkspaceSyncService] Unreferenced document files left in place: a list could not be read in full")
+            } else if !localInventory.librariesWithUnfinishedImports.isEmpty {
                 Log.info(
                     "[WorkspaceSyncService] Unreferenced document files left in place: an import or rebuild is unfinished in \(localInventory.librariesWithUnfinishedImports.count) library(ies)")
             } else {
@@ -413,6 +560,10 @@ extension WorkspaceSyncService {
                 let localAuxURL = localRoot.appendingPathComponent("\(prefix)\(containerId.uuidString).json")
                 try? Self.coordinatedRemoveItem(at: localAuxURL)
             }
+            if deletedContainerIDs.contains(containerId) {
+                let conversations = localRoot.appendingPathComponent("EvidenceThreads/\(containerId.uuidString)", isDirectory: true)
+                if fileManager.fileExists(atPath: conversations.path) { try? Self.coordinatedRemoveItem(at: conversations) }
+            }
         }
 
         // iCloud's numbered copies of files from libraries no list holds, which nothing reads (5.8). Last, so this
@@ -422,6 +573,39 @@ extension WorkspaceSyncService {
             libraryIds: Set(localInventory.containers.map(\.id))
                 .union(sharedInventory.containers.map(\.id))
                 .union(finalLocalContainers.map(\.id)))
+
+        let syncedNow = finalSyncedContainerIDs.map(\.uuidString)
+        defaults.set(syncedNow.sorted(), forKey: Self.syncedLibraryIdsDefaultsKey)
+        changeSavedIds(Self.chosenForICloudDefaultsKey) { $0.subtract(syncedNow) }
+        changeSavedIds(Self.copiesLeftInICloudDefaultsKey) { $0.subtract(syncedNow) }
+        return keptLocal
+    }
+
+    nonisolated static let deletedLibrariesFileName = "deleted_containers.json"
+
+    /// iCloud's list of deleted libraries. Throws while the list isn't on this device or can't be read, so nothing is
+    /// written over it as if it were empty.
+    nonisolated func deletedLibraries(in sharedRoot: URL) throws -> Set<String> {
+        let url = sharedRoot.appendingPathComponent(Self.deletedLibrariesFileName)
+        guard !ubiquitousPlaceholderExists(for: url) else { throw CocoaError(.fileReadUnknown) }
+        guard fileManager.fileExists(atPath: url.path) else { return [] }
+        let data = try Self.coordinatedReadData(from: url)
+        return Set(try UnreadableList.sharedEntries(ofList: [String].self, in: data, of: url))
+    }
+
+    /// The libraries recorded as deleted here and in iCloud, written back to a side that lacks some, as deleted
+    /// conversations are (`mergeDeletedThreads`). Through 5.9 iCloud held the only copy, so an entry lost there let a
+    /// device that still had the library put it back (found 2026-12-24).
+    nonisolated func joinDeletedLibraries(localRoot: URL, sharedRoot: URL) -> Set<UUID> {
+        let localURL = localRoot.appendingPathComponent(Self.deletedLibrariesFileName)
+        let local = Set((try? Self.readJSONIfPresent([String].self, from: localURL)) ?? [])
+        let shared = try? deletedLibraries(in: sharedRoot)
+        let joined = local.union(shared ?? [])
+        if joined != local { try? Self.writeJSON(joined.sorted(), to: localURL) }
+        if let shared, joined != shared {
+            try? Self.writeJSON(joined.sorted(), to: sharedRoot.appendingPathComponent(Self.deletedLibrariesFileName))
+        }
+        return Set(joined.compactMap(UUID.init(uuidString:)))
     }
 
     nonisolated func unsupportedSyncContainerNames(
@@ -552,8 +736,7 @@ extension WorkspaceSyncService {
     @concurrent nonisolated func createRecoverySnapshot(at root: URL, label: String) async throws {
         guard fileManager.fileExists(atPath: root.path) else { return }
 
-        let snapshotRoot = OpenIntelligenceRuntimePaths.localCacheDirectory()
-            .appendingPathComponent("SyncRecoverySnapshots", isDirectory: true)
+        let snapshotRoot = Self.recoverySnapshotsFolder
         try fileManager.createDirectory(at: snapshotRoot, withIntermediateDirectories: true)
 
         let formatter = ISO8601DateFormatter()
@@ -581,10 +764,65 @@ extension WorkspaceSyncService {
         }
     }
 
+    nonisolated static var recoverySnapshotsFolder: URL {
+        OpenIntelligenceRuntimePaths.localCacheDirectory().appendingPathComponent("SyncRecoverySnapshots", isDirectory: true)
+    }
+
+    /// Removes what nothing removed through 5.9 (found 2026-12-24): files set aside more than 30 days ago once sync was
+    /// off, the copies of the lists kept at each answer to the first sync, and the conversations, passages and chats of
+    /// deleted libraries, here or on another device, that this device no longer lists. Nothing of a library goes when
+    /// `listed` is nil: the list couldn't be read in full, and a library it misses may be here still.
+    @concurrent nonisolated static func removeLeftovers(
+        localRoot: URL, snapshots: URL, deletedHere: Set<UUID>, listed: Set<UUID>?, now: Date = Date()
+    ) async {
+        purgeOrphanedDocumentFiles(localRoot: localRoot, now: now)
+
+        let fileManager = FileManager.default
+        let copies =
+            (try? fileManager.contentsOfDirectory(
+                at: snapshots, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
+        for copy in copies {
+            let made = (try? copy.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? now
+            if now.timeIntervalSince(made) > orphanedDocumentRetention { try? fileManager.removeItem(at: copy) }
+        }
+
+        guard let listed else { return }
+        let recorded =
+            (try? readJSONIfPresent([String].self, from: localRoot.appendingPathComponent(deletedLibrariesFileName))) ?? []
+        for id in deletedHere.union(recorded.compactMap(UUID.init(uuidString:))).subtracting(listed) {
+            let conversations = localRoot.appendingPathComponent("EvidenceThreads/\(id.uuidString)", isDirectory: true)
+            if fileManager.fileExists(atPath: conversations.path) { try? coordinatedRemoveItem(at: conversations) }
+            // Each 5.9 pass copied these back from iCloud for a library deleted here.
+            var files = BNNSVectorDatabase.binaryFileURLs(
+                from: localRoot.appendingPathComponent("vector_database_\(id.uuidString).json"))
+            for prefix in ["chat_history_", "transcript_", "conversation_memory_"] {
+                files.append(localRoot.appendingPathComponent("\(prefix)\(id.uuidString).json"))
+            }
+            var removed = 0
+            for file in files where fileManager.fileExists(atPath: file.path) {
+                if (try? coordinatedRemoveItem(at: file)) != nil { removed += 1 }
+            }
+            if removed > 0 {
+                Log.info(
+                    "[WorkspaceSync] Removed \(removed) passage and chat file(s) of deleted library \(id) from this device",
+                    category: .ingestion)
+            }
+        }
+    }
+
     /// Where an unreferenced document file waits before it is deleted (5.8).
     nonisolated static let orphanedDocumentsFolderName = "OrphanedDocuments"
     /// How long a file waits there.
     nonisolated static let orphanedDocumentRetention: TimeInterval = 30 * 24 * 60 * 60
+
+    /// Whether this device's document list and import queue were read whole. While a copy of one that wasn't is kept
+    /// (`UnreadableList`), a file no record names may belong to an entry this version can't read, so none is moved aside
+    /// or deleted (found 2026-12-24: a pass moved such originals aside, and they were deleted 30 days later).
+    nonisolated static func listsWereReadInFull(localRoot: URL, keptIn folder: URL = UnreadableList.folder) -> Bool {
+        !["documents_metadata.json", "ingestion_queue.json"].contains {
+            UnreadableList.isKept(localRoot.appendingPathComponent($0), in: folder)
+        }
+    }
 
     /// Moves an unreferenced file from `ImportedDocuments` into the holding folder, under a name that never overwrites
     /// another, and stamps it with the time it was moved so the retention counts from then. Returns where it went, or nil
@@ -612,7 +850,10 @@ extension WorkspaceSyncService {
 
     /// Deletes held files older than the retention. Returns how many were deleted.
     @discardableResult
-    nonisolated static func purgeOrphanedDocumentFiles(localRoot: URL, now: Date = Date()) -> Int {
+    nonisolated static func purgeOrphanedDocumentFiles(
+        localRoot: URL, now: Date = Date(), unreadableLists: URL = UnreadableList.folder
+    ) -> Int {
+        guard listsWereReadInFull(localRoot: localRoot, keptIn: unreadableLists) else { return 0 }
         let fileManager = FileManager.default
         let holding = localRoot.appendingPathComponent(orphanedDocumentsFolderName, isDirectory: true)
         guard

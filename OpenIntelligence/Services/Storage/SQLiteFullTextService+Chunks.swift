@@ -77,10 +77,10 @@ extension SQLiteFullTextService {
         } else {
             sqlite3_bind_null(statement, 5)
         }
-        sqlite3_bind_text(statement, 6, sectionTitle ?? "", -1, SQLITE_TRANSIENT)
-        sqlite3_bind_text(statement, 7, sectionPath ?? "", -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(statement, 6, KeywordText.indexed(sectionTitle ?? ""), -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(statement, 7, KeywordText.indexed(sectionPath ?? ""), -1, SQLITE_TRANSIENT)
         sqlite3_bind_text(statement, 8, structureType ?? "", -1, SQLITE_TRANSIENT)
-        sqlite3_bind_text(statement, 9, content, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(statement, 9, KeywordText.indexed(content), -1, SQLITE_TRANSIENT)
 
         if sqlite3_step(statement) != SQLITE_DONE {
             let error = String(cString: sqlite3_errmsg(db))
@@ -105,35 +105,58 @@ extension SQLiteFullTextService {
         checkpoint()
     }
 
+    /// One passage as `storeChunks` and `replaceDocument` take it.
+    typealias ChunkRow = (
+        chunkIndex: Int, pageNumber: Int?, sectionTitle: String?,
+        sectionPath: String?, structureType: String?, chunkType: String?,
+        tableTitle: String?, content: String,
+        structuredMetadata: StructuredChunkMetadata?
+    )
+
+    /// - Returns: false when the passages could not all be written, and then none of them were: the index holds what
+    ///   it held before. Through 5.9 a failed write was passed over and logged as stored (2026-12-24).
+    @discardableResult
     func storeChunks(
         documentId: UUID,
         containerId: UUID,
-        chunks: [(chunkIndex: Int, pageNumber: Int?, sectionTitle: String?,
-                  sectionPath: String?, structureType: String?, chunkType: String?,
-                  tableTitle: String?, content: String,
-                  structuredMetadata: StructuredChunkMetadata?)],
+        chunks: [ChunkRow],
         append: Bool = false
-    ) async {
+    ) async -> Bool {
         ensureInitialized()
-        guard let db = database else { return }
+        guard let db = database else { return false }
 
-        if !append {
-            // Delete any existing chunks for this document first
-            await deleteChunks(for: documentId)
+        // Wrap in transaction for speed (100x faster than individual inserts)
+        beginTransaction()
+
+        // Delete any existing chunks for this document first
+        guard append || deleteChunkRows(for: documentId, using: db),
+            insertChunkRows(chunks, documentId: documentId, containerId: containerId, using: db),
+            execute(sql: "COMMIT")
+        else {
+            Log.error(
+                "[SQLiteFTS5] Could not store \(chunks.count) chunks for document \(documentId): \(String(cString: sqlite3_errmsg(db)))",
+                category: .vectorDB)
+            rollbackTransaction()
+            return false
         }
+        checkpoint()
+        Log.info("[SQLiteFTS5] Stored \(chunks.count) chunks for document \(documentId)", category: .vectorDB)
+        return true
+    }
 
+    /// Writes the rows of a document's passages and their tables. The caller holds the transaction.
+    func insertChunkRows(
+        _ chunks: [ChunkRow], documentId: UUID, containerId: UUID, using db: OpaquePointer
+    ) -> Bool {
         let insertSQL = """
             INSERT INTO chunks (chunk_id, document_id, container_id, chunk_index, page_number,
                                section_title, section_path, structure_type, content)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """
 
-        // Wrap in transaction for speed (100x faster than individual inserts)
-        beginTransaction()
-
         for chunk in chunks {
             var statement: OpaquePointer?
-            guard sqlite3_prepare_v2(db, insertSQL, -1, &statement, nil) == SQLITE_OK else { continue }
+            guard sqlite3_prepare_v2(db, insertSQL, -1, &statement, nil) == SQLITE_OK else { return false }
 
             let chunkId = "\(documentId.uuidString)_\(chunk.chunkIndex)"
             sqlite3_bind_text(statement, 1, chunkId, -1, SQLITE_TRANSIENT)
@@ -145,13 +168,14 @@ extension SQLiteFullTextService {
             } else {
                 sqlite3_bind_null(statement, 5)
             }
-            sqlite3_bind_text(statement, 6, chunk.sectionTitle ?? "", -1, SQLITE_TRANSIENT)
-            sqlite3_bind_text(statement, 7, chunk.sectionPath ?? "", -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text(statement, 6, KeywordText.indexed(chunk.sectionTitle ?? ""), -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text(statement, 7, KeywordText.indexed(chunk.sectionPath ?? ""), -1, SQLITE_TRANSIENT)
             sqlite3_bind_text(statement, 8, chunk.structureType ?? "", -1, SQLITE_TRANSIENT)
-            sqlite3_bind_text(statement, 9, chunk.content, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text(statement, 9, KeywordText.indexed(chunk.content), -1, SQLITE_TRANSIENT)
 
-            sqlite3_step(statement)
+            let stored = sqlite3_step(statement) == SQLITE_DONE
             sqlite3_finalize(statement)
+            guard stored else { return false }
 
             if let structuredMetadata = chunk.structuredMetadata {
                 persistStructuredChunkMetadata(
@@ -175,12 +199,26 @@ extension SQLiteFullTextService {
                     ),
                     using: db
                 )
+                // A table that could not be written is logged there. One that ended the transaction (a full disk) ends this.
+                guard sqlite3_get_autocommit(db) == 0 else { return false }
             }
         }
+        return true
+    }
 
-        commitTransaction()
-        checkpoint()
-        Log.info("[SQLiteFTS5] Stored \(chunks.count) chunks for document \(documentId)", category: .vectorDB)
+    /// Removes a document's passages and tables, or only those numbered from `first` on. The caller holds any transaction.
+    func deleteChunkRows(for documentId: UUID, from first: Int? = nil, using db: OpaquePointer) -> Bool {
+        for table in ["chunks", "chunk_structured", "chunk_table_rows"] {
+            let numbered = first == nil ? "" : " AND CAST(chunk_index AS INTEGER) >= ?"
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "DELETE FROM \(table) WHERE document_id = ?\(numbered)", -1, &statement, nil) == SQLITE_OK
+            else { return false }
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_text(statement, 1, documentId.uuidString, -1, SQLITE_TRANSIENT)
+            if let first { sqlite3_bind_int64(statement, 2, Int64(first)) }
+            guard sqlite3_step(statement) == SQLITE_DONE else { return false }
+        }
+        return true
     }
 
     /// Retrieve all chunks for a specific document
@@ -213,13 +251,13 @@ extension SQLiteFullTextService {
             
             let sectionTitle: String? = {
                 guard let ptr = sqlite3_column_text(statement, 2) else { return nil }
-                let str = String(cString: ptr)
+                let str = KeywordText.original(String(cString: ptr))
                 return str.isEmpty ? nil : str
             }()
             
             let sectionPath: String? = {
                 guard let ptr = sqlite3_column_text(statement, 3) else { return nil }
-                let str = String(cString: ptr)
+                let str = KeywordText.original(String(cString: ptr))
                 return str.isEmpty ? nil : str
             }()
             
@@ -230,7 +268,7 @@ extension SQLiteFullTextService {
             }()
             
             guard let contentPtr = sqlite3_column_text(statement, 5) else { continue }
-            let content = String(cString: contentPtr)
+            let content = KeywordText.original(String(cString: contentPtr))
             
             chunks.append(SQLiteChunk(
                 chunkIndex: chunkIndex,
@@ -242,6 +280,72 @@ extension SQLiteFullTextService {
             ))
         }
         return chunks
+    }
+
+    /// The tables of a document's passages, by passage number, as `storeChunks` takes them.
+    func structuredMetadata(for documentId: UUID) async -> [Int: StructuredChunkMetadata] {
+        ensureInitialized()
+        guard let db = database else { return [:] }
+
+        var lowQualityRows: [Int: [Int]] = [:]
+        var rowStatement: OpaquePointer?
+        let rowSQL = "SELECT chunk_index, row_index FROM chunk_table_rows WHERE document_id = ? AND is_low_quality = 1"
+        if sqlite3_prepare_v2(db, rowSQL, -1, &rowStatement, nil) == SQLITE_OK {
+            sqlite3_bind_text(rowStatement, 1, documentId.uuidString, -1, SQLITE_TRANSIENT)
+            while sqlite3_step(rowStatement) == SQLITE_ROW {
+                lowQualityRows[Int(sqlite3_column_int(rowStatement, 0)), default: []].append(
+                    Int(sqlite3_column_int(rowStatement, 1)))
+            }
+        }
+        sqlite3_finalize(rowStatement)
+
+        var tables: [Int: StructuredChunkMetadata] = [:]
+        var statement: OpaquePointer?
+        let sql = """
+            SELECT chunk_index, chunk_type, table_title, table_headers_json, table_rows_json,
+                   search_text, extraction_quality, extraction_source
+            FROM chunk_structured WHERE document_id = ?
+        """
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return [:] }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_text(statement, 1, documentId.uuidString, -1, SQLITE_TRANSIENT)
+        let decoder = JSONDecoder()
+        while sqlite3_step(statement) == SQLITE_ROW {
+            let text = { (column: Int32) in sqlite3_column_text(statement, column).map { String(cString: $0) } ?? "" }
+            let index = Int(sqlite3_column_int(statement, 0))
+            tables[index] = StructuredChunkMetadata(
+                chunkType: text(1).isEmpty ? nil : text(1),
+                tableTitle: text(2).isEmpty ? nil : text(2),
+                headers: (try? decoder.decode([String].self, from: Data(text(3).utf8))) ?? [],
+                rows: (try? decoder.decode([[String]].self, from: Data(text(4).utf8))) ?? [],
+                searchText: text(5),
+                extractionQuality: sqlite3_column_double(statement, 6),
+                extractionSource: text(7),
+                lowQualityRowIndices: lowQualityRows[index] ?? []
+            )
+        }
+        return tables
+    }
+
+    /// Every document with text or passages stored for a library, listed or not.
+    func documentIds(inContainer containerId: UUID) async -> Set<UUID> {
+        ensureInitialized()
+        guard let db = database else { return [] }
+        var ids: Set<UUID> = []
+        for table in ["documents", "chunks"] {
+            var statement: OpaquePointer?
+            let sql = "SELECT DISTINCT document_id FROM \(table) WHERE container_id = ?"
+            if sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK {
+                sqlite3_bind_text(statement, 1, containerId.uuidString, -1, SQLITE_TRANSIENT)
+                while sqlite3_step(statement) == SQLITE_ROW {
+                    if let text = sqlite3_column_text(statement, 0), let id = UUID(uuidString: String(cString: text)) {
+                        ids.insert(id)
+                    }
+                }
+            }
+            sqlite3_finalize(statement)
+        }
+        return ids
     }
 
     /// Delete all chunks for a document
@@ -454,9 +558,14 @@ extension SQLiteFullTextService {
             "much", "many", "kind", "type", "listed", "light", "lights", "indicator", "indicators", "led"
         ]
 
-        return query.lowercased()
+        return KeywordText.plainDigits(query.lowercased())
             .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
-            .map { String($0).trimmingCharacters(in: .punctuationCharacters) }
+            .flatMap { stretch -> [String] in
+                let word = String(stretch).trimmingCharacters(in: .punctuationCharacters)
+                // A stretch of Chinese, Japanese or Thai is several words (5.9.1).
+                guard KeywordText.isUnspaced(word) else { return [word] }
+                return KeywordText.words(in: word).filter { !KeywordText.isGrammar($0) }
+            }
             .filter { $0.count >= 2 && !stopWords.contains($0) }
     }
 
@@ -526,8 +635,8 @@ extension SQLiteFullTextService {
 
             guard extractionQuality >= 0.26 else { continue }
 
-            let titleLower = tableTitle.lowercased()
-            let searchLower = searchText.lowercased()
+            let titleLower = KeywordText.plainDigits(tableTitle.lowercased())
+            let searchLower = KeywordText.plainDigits(searchText.lowercased())
             let titleHits = terms.filter { titleLower.contains($0) }.count
             let searchHits = terms.filter { searchLower.contains($0) }.count
             let minRequired = min(2, terms.count)
@@ -629,9 +738,9 @@ extension SQLiteFullTextService {
             guard !isLowQuality else { continue }
             guard rowQuality >= 0.38 else { continue }
 
-            let titleLower = tableTitle.lowercased()
-            let headerLower = headersJSON.lowercased()
-            let rowLower = rowText.lowercased()
+            let titleLower = KeywordText.plainDigits(tableTitle.lowercased())
+            let headerLower = KeywordText.plainDigits(headersJSON.lowercased())
+            let rowLower = KeywordText.plainDigits(rowText.lowercased())
 
             var uniqueHits = Set<String>()
             let titleHits = terms.filter { term in
@@ -779,9 +888,9 @@ extension SQLiteFullTextService {
                 let chunkIndex = Int(sqlite3_column_int(statement, 3))
                 let pageNumber: Int? = sqlite3_column_type(statement, 4) != SQLITE_NULL
                     ? Int(sqlite3_column_int(statement, 4)) : nil
-                let sectionTitle = sqlite3_column_text(statement, 5).map { String(cString: $0) }
-                let sectionPath = sqlite3_column_text(statement, 6).map { String(cString: $0) }
-                let content = sqlite3_column_text(statement, 7).map { String(cString: $0) } ?? ""
+                let sectionTitle = sqlite3_column_text(statement, 5).map { KeywordText.original(String(cString: $0)) }
+                let sectionPath = sqlite3_column_text(statement, 6).map { KeywordText.original(String(cString: $0)) }
+                let content = sqlite3_column_text(statement, 7).map { KeywordText.original(String(cString: $0)) } ?? ""
                 let score = sqlite3_column_double(statement, 8)
 
                 results.append(ChunkSearchResult(

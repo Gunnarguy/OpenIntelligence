@@ -342,8 +342,11 @@ extension RAGService {
         response: RAGResponse
     ) async -> RAGResponse {
         // Clean up the response text (normalize whitespace, preserve markdown formatting)
-        let cleanedResponse = cleanupResponseText(response.generatedResponse)
-        let stabilizedResponse = trimIncompleteResponseTail(cleanedResponse)
+        let cleanedResponse = cleanupResponseText(
+            response.generatedResponse,
+            isExcerptsOnly: response.metadata.gatingDecision?.hasPrefix("excerpts_only") == true,
+            sources: response.retrievedChunks.map(\.chunk.contextText))
+        let stabilizedResponse = Self.trimIncompleteResponseTail(cleanedResponse)
         let repairedResponse = Self.namingTheCitedDocument(
             repairMalformedURLs(stabilizedResponse), question: query,
             sourceNames: response.retrievedChunks.map(\.sourceDocument))
@@ -415,13 +418,15 @@ extension RAGService {
             let refused = ConversationContextRules.isRefusal(
                 structuredAnswer: finalResponse.structuredAnswer,
                 gatingDecision: finalResponse.metadata.gatingDecision)
+            let clearCount = ConversationMemoryService.shared.clearCount(for: containerId)
             // Detached task prevents blocking the response return
             Task.detached(priority: .utility) {
                 await ConversationMemoryService.shared.addTurn(
                     userQuery: query,
                     assistantResponse: finalResponse.generatedResponse,
                     refused: refused,
-                    for: containerId
+                    for: containerId,
+                    clearCount: clearCount
                 )
             }
         }
@@ -666,7 +671,7 @@ extension RAGService {
 
         // 1. Fix markdown links [text](broken url) — repair the URL portion
         if let markdownLinkRegex = try? NSRegularExpression(
-            pattern: #"\[([^\]]+)\]\((https?://[^\)]*)\)"#,
+            pattern: #"\[([^\]]+)\]\((https?://(?:[^()]|\([^()]*\))*)\)"#,
             options: []
         ) {
             let nsRange = NSRange(result.startIndex..., in: result)
@@ -692,9 +697,10 @@ extension RAGService {
             let matches = bareURLRegex.matches(in: result, options: [], range: nsRange)
             for match in matches.reversed() {
                 guard let range = Range(match.range, in: result) else { continue }
-                let rawURL = String(result[range])
-                let fixed = Self.repairURL(rawURL)
-                result.replaceSubrange(range, with: fixed)
+                // The marks after an address are the sentence's: through 5.9 its full stop was dropped with them, and the
+                // tail trim below then cut the answer inside the address (2026-12-24).
+                let (address, marks) = Self.splittingSentenceMarks(from: String(result[range]))
+                result.replaceSubrange(range, with: Self.repairURL(address) + marks)
             }
         }
 
@@ -702,21 +708,30 @@ extension RAGService {
     }
 
     /// Repair a single URL string: remove internal spaces, fix encoding.
-    private nonisolated static func repairURL(_ url: String) -> String {
-        var fixed = url
+    nonisolated static func repairURL(_ url: String) -> String {
         // Remove spaces (LLM inserts spaces like "github .com" or "blob/ main")
-        fixed = fixed.replacingOccurrences(of: " ", with: "")
         // Remove trailing punctuation the LLM may have appended
-        while fixed.hasSuffix(".") || fixed.hasSuffix(",") || fixed.hasSuffix(";") || fixed.hasSuffix(")") {
-            fixed = String(fixed.dropLast())
+        splittingSentenceMarks(from: url.replacingOccurrences(of: " ", with: "")).address
+    }
+
+    /// The address, and the full stop, comma, semicolon or bracket after it that belongs to the sentence. A closing
+    /// bracket the address opened itself is part of it: ".../wiki/Torque_(physics)".
+    nonisolated static func splittingSentenceMarks(from url: String) -> (address: String, marks: String) {
+        var address = Substring(url)
+        while let last = address.last {
+            let isOpen = last == ")" && address.count(where: { $0 == ")" }) > address.count(where: { $0 == "(" })
+            guard ".,;".contains(last) || isOpen else { break }
+            address.removeLast()
         }
-        return fixed
+        return (String(address), String(url[address.endIndex...]))
     }
 
     /// Clean up response text — normalize whitespace while preserving markdown formatting
     /// Headers, bullet lists, numbered lists, code fences, and block quotes are kept intact
     /// for rendering by the block-level MarkdownText view (v1.2+)
-    nonisolated func cleanupResponseText(_ text: String) -> String {
+    nonisolated func cleanupResponseText(
+        _ text: String, isExcerptsOnly: Bool = false, sources: [String] = []
+    ) -> String {
         var result = text
 
         // NOTE: Markdown formatting (headers, lists, code fences, block quotes) is now preserved.
@@ -732,10 +747,11 @@ extension RAGService {
         // sentence or bullet point. The sentence-level dedup in
         // compactDegenerateResponse can't catch this because it's ONE
         // long sentence, not repeated sentences.
-        result = collapseIntraLineRepetition(result)
+        // An answer of excerpts alone (Quotes only) is the documents' own words, which no model looped over.
+        if !isExcerptsOnly { result = collapseIntraLineRepetition(result) }
 
         // A list number in front of an answer that is not a list ("3. **49**", 2026-11-13).
-        result = Self.strippingStrayLeadingListNumber(result)
+        result = Self.strippingStrayLeadingListNumber(result, sources: sources)
 
         // Remove orphaned list markers with no content (just "-" or "•" or "1." alone on a line)
         result = result.components(separatedBy: .newlines)
@@ -762,112 +778,67 @@ extension RAGService {
         return trimmed.range(of: #"^\d+[.)]\s*$"#, options: .regularExpression) != nil
     }
 
-    /// Detects and collapses intra-line/intra-sentence phrase repetition loops.
-    /// e.g. "02/23/2024, 02/23/2024, 02/23/2024, ..." → "02/23/2024."
-    /// Works on comma-separated, space-separated, and semicolon-separated repetition.
+    /// Collapses a phrase the model wrote over and over at the end of a line: "02/23/2024, 02/23/2024, ..." becomes one,
+    /// and a word five or more times in a row becomes two. Only an unbroken run counts, and never one of plain numbers:
+    /// through 5.9 a list like "12, 14, 12, 12, 12, 15" lost its repeated values (found 2026-12-24).
     nonisolated func collapseIntraLineRepetition(_ text: String) -> String {
         var lines = text.components(separatedBy: .newlines)
         var changed = false
-
-        for lineIdx in 0..<lines.count {
-            let line = lines[lineIdx]
-            guard line.count > 60 else { continue }  // Short lines can't have meaningful repetition
-
-            // Strategy 1: Comma/semicolon-separated repetition
-            // Split on ", " or "; " and check for dominant phrase
-            for separator in [", ", "; "] {
-                let parts = line.components(separatedBy: separator)
-                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    .filter { !$0.isEmpty }
-                guard parts.count >= 4 else { continue }
-
-                var freq: [String: Int] = [:]
-                for part in parts {
-                    let normalized = part.lowercased()
-                        .trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
-                    guard !normalized.isEmpty else { continue }
-                    freq[normalized, default: 0] += 1
-                }
-
-                if let (dominant, count) = freq.max(by: { $0.value < $1.value }),
-                    count >= 3, Double(count) / Double(parts.count) >= 0.4
-                {
-                    // Find the actual (non-normalized) first occurrence
-                    let firstOccurrence =
-                        parts.first {
-                            $0.lowercased().trimmingCharacters(in: CharacterSet.alphanumerics.inverted) == dominant
-                        } ?? dominant
-
-                    // Keep everything before the first repetition starts, then one occurrence
-                    let uniqueParts = parts.filter {
-                        $0.lowercased().trimmingCharacters(in: CharacterSet.alphanumerics.inverted) != dominant
-                    }
-
-                    var replacement: String
-                    if uniqueParts.isEmpty {
-                        // Entire line was repetition — keep just one
-                        // Preserve any leading markdown/bullet prefix
-                        let prefix = extractLeadingPrefix(from: line)
-                        replacement = prefix + firstOccurrence + "."
-                    } else {
-                        // Mix of unique + repeated — keep uniques + one occurrence of repeated
-                        var kept = uniqueParts
-                        kept.append(firstOccurrence)
-                        replacement = kept.joined(separator: separator)
-                    }
-
-                    lines[lineIdx] = replacement
-                    changed = true
-                    Log.info(
-                        "[RepetitionFilter] Collapsed \(count)× repetition of '\(dominant.prefix(30))' on line \(lineIdx + 1)",
-                        category: .llm)
-                    break  // Only apply one separator strategy per line
-                }
-            }
-
-            // Strategy 2: Word-level repetition (same word/token 5+ times in a row)
-            // Catches: "the the the the the" or "data data data data"
-            if !changed || lines[lineIdx].count > 200 {
-                let words = lines[lineIdx].split(separator: " ")
-                guard words.count >= 6 else { continue }
-
-                var collapsed: [Substring] = []
-                var consecutiveCount = 1
-
-                for i in 0..<words.count {
-                    if i > 0, words[i].lowercased() == words[i - 1].lowercased() {
-                        consecutiveCount += 1
-                    } else {
-                        consecutiveCount = 1
-                    }
-
-                    if consecutiveCount <= 2 {  // Allow max 2 consecutive same words
-                        collapsed.append(words[i])
-                    } else if consecutiveCount == 3 {
-                        // On 3rd+ repetition, don't add
-                        changed = true
-                    }
-                }
-
-                if changed {
-                    lines[lineIdx] = collapsed.joined(separator: " ")
-                    Log.info(
-                        "[RepetitionFilter] Collapsed word-level repetition on line \(lineIdx + 1)", category: .llm)
-                }
-            }
+        for (index, line) in lines.enumerated() where line.count > 60 {
+            guard let collapsed = Self.collapsingTrailingRun(line) ?? Self.collapsingRepeatedWords(line) else { continue }
+            lines[index] = collapsed
+            changed = true
+            Log.info("[RepetitionFilter] Collapsed a repeated phrase on line \(index + 1)", category: .llm)
         }
-
         return changed ? lines.joined(separator: "\n") : text
     }
 
-    /// Extracts leading markdown prefix (bullet, number, header) from a line
-    private nonisolated func extractLeadingPrefix(from line: String) -> String {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        // Match: "* ", "- ", "• ", "1. ", "### ", etc.
-        if let match = trimmed.range(of: #"^(\s*(?:[*•\-]|\d+[.)]|#{1,4})\s+)"#, options: .regularExpression) {
-            return String(trimmed[match])
+    /// The line with a run of six or more copies of one phrase at its end, set apart by commas or semicolons, cut to
+    /// one, or nil when it has no such run. A repeated reading ("30 minutes", "9:00 am", "120/80 mmHg") is a value, not
+    /// a loop.
+    nonisolated static func collapsingTrailingRun(_ line: String) -> String? {
+        // The labels and the full stop after the run stay after what is left of it.
+        let tail = line.range(of: #"([,;]?\s*\[[^\]\n]*\])*[.!?]?\s*$"#, options: .regularExpression)
+        let body = tail.map { String(line[..<$0.lowerBound]) } ?? line
+        let ending = tail.map { String(line[$0]) } ?? ""
+        func key(_ part: String) -> String {
+            part.lowercased().trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
         }
-        return ""
+        for separator in [", ", "; "] {
+            var parts = body.components(separatedBy: separator)
+            guard parts.count >= 6 else { continue }
+            // The last copy can be cut off mid-phrase.
+            let last = key(parts[parts.count - 1])
+            let phrase = key(parts[parts.count - 2])
+            guard !phrase.isEmpty, phrase.hasPrefix(last),
+                phrase.range(
+                    of: #"^\d[\d.,\s]*(?:[:/]\d+)?\s*[%°]?\s*\p{L}{0,12}(?:[/. ]\p{L}{1,6})?$"#,
+                    options: .regularExpression) == nil
+            else { continue }
+            let copies = parts.dropLast().reversed().prefix { key($0) == phrase }.count
+            guard copies >= 5 else { continue }
+            let runStart = parts.count - 1 - copies
+            let opensWithIt = runStart > 0 && key(parts[runStart - 1]).hasSuffix(phrase)
+            parts.removeSubrange((opensWithIt ? runStart : runStart + 1)...)
+            return parts.joined(separator: separator) + (ending.isEmpty ? "." : ending)
+        }
+        return nil
+    }
+
+    /// The line with a word that stands five or more times in a row cut to two, or nil when it has none. A number, a
+    /// table's bars and other signs are left alone.
+    nonisolated static func collapsingRepeatedWords(_ line: String) -> String? {
+        let words = line.split(separator: " ", omittingEmptySubsequences: false)
+        var kept: [Substring] = []
+        var start = 0
+        while start < words.count {
+            var end = start + 1
+            while end < words.count, words[end].lowercased() == words[start].lowercased() { end += 1 }
+            let isLoop = end - start >= 5 && words[start].contains(where: \.isLetter)
+            kept.append(contentsOf: words[start..<(isLoop ? start + 2 : end)])
+            start = end
+        }
+        return kept.count < words.count ? kept.joined(separator: " ") : nil
     }
 
     /// Replace cryptic [S1], [S2] citations with human-readable source references
@@ -1107,7 +1078,8 @@ extension RAGService {
         return fallbackText
     }
 
-    private nonisolated func trimIncompleteResponseTail(_ text: String) -> String {
+    /// Cuts a half-written end off an answer. Internal for its tests.
+    nonisolated static func trimIncompleteResponseTail(_ text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return trimmed }
 
@@ -1123,9 +1095,18 @@ extension RAGService {
             "and", "or", "but", "the", "a", "an", "to", "of", "in", "for", "with", "if", "when", "because", "that",
             "which",
         ]
-        let lastWord = String(trimmed.split(separator: " ").last ?? "").lowercased()
+        let lastWord = String(trimmed.split(whereSeparator: \.isWhitespace).last ?? "").lowercased()
+            .trimmingCharacters(in: CharacterSet(charactersIn: "*_`"))
         let lines = trimmed.components(separatedBy: .newlines)
         let nonEmptyLines = lines.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+        // List items and table rows end without a full stop. Through 5.9 the last step of a list, or a table's last
+        // row, was taken for a cut sentence and dropped (2026-12-24).
+        if !incompleteMarkers.contains(lastWord),
+            Self.endsOnListItemOrTableRow(trimmed) || Self.endsOnFinishedLine(trimmed, lastWord: lastWord)
+        {
+            return trimmed
+        }
 
         if let lastLine = nonEmptyLines.last?.trimmingCharacters(in: .whitespacesAndNewlines) {
             let lastLineWordCount = lastLine.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
@@ -1133,7 +1114,7 @@ extension RAGService {
             let looksBullet = lastLine.range(of: #"^(?:[-•*]|\d+[.)])\s+"#, options: .regularExpression) != nil
 
             if (looksShortDanglingLine || incompleteMarkers.contains(lastWord)) && nonEmptyLines.count > 1 {
-                let droppedLastLine = nonEmptyLines.dropLast().joined(separator: "\n").trimmingCharacters(
+                let droppedLastLine = String(trimmed.dropLast(lastLine.count)).trimmingCharacters(
                     in: .whitespacesAndNewlines)
                 if !droppedLastLine.isEmpty && (Self.hasResponseTerminalBoundary(droppedLastLine) || !looksBullet) {
                     return droppedLastLine
@@ -1178,7 +1159,60 @@ extension RAGService {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let last = trimmed.reversed().first(where: { $0 != "*" && $0 != "_" && $0 != "`" })
         else { return false }
-        return [".", "!", "?", "]", ")", "}", "\"", "'"].contains(last)
+        return [".", "!", "?", "]", ")", "}", "\"", "'"].contains(last) || Self.otherSentenceMarks.contains(last)
+            || ["\u{2026}", "\u{201D}", "\u{2019}", "\u{00BB}", "\u{300D}", "\u{300F}", "\u{FF09}"].contains(last)
+    }
+
+    /// The full stops, question marks and exclamation marks of scripts other than English's.
+    private nonisolated static let otherSentenceMarks: Set<Character> = [
+        "\u{3002}", "\u{FF01}", "\u{FF1F}", "\u{FF61}", "\u{0964}", "\u{061F}", "\u{06D4}",
+    ]
+
+    /// Whether the last line is a list item with words in it, or a whole table row. Internal for its tests.
+    nonisolated static func endsOnListItemOrTableRow(_ text: String) -> Bool {
+        guard
+            let last = text.components(separatedBy: .newlines).last(where: {
+                !$0.trimmingCharacters(in: .whitespaces).isEmpty
+            })?.trimmingCharacters(in: .whitespaces)
+        else { return false }
+        if last.count > 2, last.hasPrefix("|"), last.hasSuffix("|") { return true }
+        return last.range(of: #"^(?:[-\u2022*]|\d+[.)])\s+\S"#, options: .regularExpression) != nil
+    }
+
+    /// Whether the last line is finished though it has no full stop: a closed code block, an address or a file name at
+    /// its end, or a short or labelled value ("**Deductible: $500**", "Rent | $900"), which 5.9 dropped (2026-12-24).
+    /// What follows a full sentence on the same line is a cut sentence, and its number can be cut too.
+    nonisolated static func endsOnFinishedLine(_ text: String, lastWord: String) -> Bool {
+        let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let last = lines.last(where: { !$0.isEmpty }) else { return false }
+        if last == "```" || last == "~~~" {
+            return lines.count(where: { $0.hasPrefix(String(last)) }).isMultiple(of: 2)
+        }
+        let address = #"^(?:.*(?:https?://|www\.)\S+|\S+@\S+\.\p{L}{2,}|\S+\.\p{L}[\p{L}\d]{1,4})$"#
+        if lastWord.range(of: address, options: .regularExpression) != nil { return true }
+        if last.range(of: #"^(\*{1,3}|_{1,3})[^\s*_].*\1$"#, options: .regularExpression) != nil { return true }
+
+        // The line without its source labels. A comma with fewer than three digits after it in a dollar or pound amount
+        // is a number cut in the middle ("$1,4"), and no line ends on these words.
+        let line = last.replacingOccurrences(of: #"\s*\[[^\]]*\]"#, with: "", options: .regularExpression)
+        let words = line.split(whereSeparator: \.isWhitespace)
+        let isCutNumber = #"(?:[$£]\s?\d{1,3}(?:,\d{3})*,\d{0,2}|\d,\d{3},\d{0,2}|\d,)[*_]*$"#
+        let opensMore: Set<String> = [
+            "shall", "must", "will", "can", "could", "should", "would", "not", "has", "have", "had", "was", "were", "be",
+            "been", "before", "after", "until", "unless", "as", "than", "per", "into", "their", "its", "this", "these",
+            "on", "at", "by", "from", "is", "are",
+        ]
+        // "Hazard lights: on" is a whole value.
+        let isSwitchedOn = line.range(of: #":[*_]*\s+on[*_]*$"#, options: [.regularExpression, .caseInsensitive]) != nil
+        if line.range(of: isCutNumber, options: .regularExpression) != nil { return false }
+        if opensMore.contains(lastWord), !isSwitchedOn { return false }
+        if line.contains(" | ") { return true }
+        guard AnswerSentenceSplitter.sentences(in: line).count == 1, !line.contains(where: otherSentenceMarks.contains)
+        else { return false }
+        if words.count <= 6, line.contains(where: \.isNumber) { return true }
+        // "Landlord: Jane Smith", and longer when its value comes first: "Deductible: $500 for each claim in a year".
+        return (words.count <= 8 && line.range(of: #"^[^:]{1,40}:[*_]*\s+\S"#, options: .regularExpression) != nil)
+            || (words.count <= 12 && line.range(of: #"^[^:]{1,40}:[*_]*\s+\D?\d"#, options: .regularExpression) != nil)
     }
 
     private nonisolated static func looksLikeStandaloneValueResponse(_ text: String) -> Bool {
@@ -1195,7 +1229,22 @@ extension RAGService {
 
         for index in trimmed.indices.reversed() {
             let character = trimmed[index]
-            if character == "." || character == "!" || character == "?" {
+            if Self.otherSentenceMarks.contains(character) { return index }
+            // A mark inside a word ends nothing: "Lease.pdf", "example.com/form?id=2".
+            let following = trimmed[index...].dropFirst().first
+            guard following.map({ $0.isWhitespace || #")]"'*_`[”’»"#.contains($0) }) ?? true else { continue }
+            if character == "!" || character == "?" {
+                return index
+            }
+            if character == "." {
+                // Not the point in "300.00", nor a list number's: cutting there left "$300." or a bare "3.".
+                let before = index > trimmed.startIndex ? trimmed[trimmed.index(before: index)] : " "
+                let next = trimmed.index(after: index)
+                let after = next < trimmed.endIndex ? trimmed[next] : " "
+                let lineStart = trimmed[..<index].lastIndex(where: \.isNewline).map { trimmed.index(after: $0) } ?? trimmed.startIndex
+                let label = trimmed[lineStart..<index].trimmingCharacters(in: .whitespaces)
+                let isListNumber = !label.isEmpty && label.allSatisfy(\.isNumber)
+                if isListNumber || (before.isNumber && after.isNumber) { continue }
                 return index
             }
         }

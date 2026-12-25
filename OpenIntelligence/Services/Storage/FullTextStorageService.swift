@@ -27,13 +27,7 @@ actor FullTextStorageService {
     private let maxCacheSize = 3
     private let fileManager = FileManager.default
 
-    private var storageDirectory: URL {
-        let appSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL.temporaryDirectory
-        let dir = appSupport.appendingPathComponent("OpenIntelligence/FullText", isDirectory: true)
-        try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
+    private var storageDirectory: URL { OpenIntelligenceRuntimePaths.serviceFolder("OpenIntelligence/FullText") }
 
     private init() {}
 

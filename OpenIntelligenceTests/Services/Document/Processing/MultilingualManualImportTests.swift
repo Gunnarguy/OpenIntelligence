@@ -28,11 +28,11 @@ final class MultilingualManualImportTests: XCTestCase {
 
     func testDoubledBoldTextIsCollapsed() {
         XCTAssertEqual(
-            TextLayerRepair.repair("1. 2. 3. 4. 5. WWaarrnniinngg:: Urology hardware must"),
-            "1. 2. 3. 4. 5. Warning: Urology hardware must")
+            TextLayerRepair.repair("1. 2. 3. 4. 5. WWaarrnniinngg:: The hardware must"),
+            "1. 2. 3. 4. 5. Warning: The hardware must")
         XCTAssertEqual(
-            TextLayerRepair.repair("FFiigguurree 1199.. DDiissaasssseemmbblliinngg tthhee scope"),
-            "Figure 19. Disassembling the scope")
+            TextLayerRepair.repair("FFiigguurree 1199.. DDiissaasssseemmbblliinngg tthhee pump"),
+            "Figure 19. Disassembling the pump")
         XCTAssertEqual(TextLayerRepair.repair("sshheeaatthh aanndd oouutteerr sshheeaatthh"), "sheath and outer sheath")
         XCTAssertEqual(TextLayerRepair.repair("경경고고비뇨기과 하드웨어는"), "경고 비뇨기과 하드웨어는")
         XCTAssertEqual(TextLayerRepair.repair("224499.."), "249.")
@@ -77,15 +77,15 @@ final class MultilingualManualImportTests: XCTestCase {
 
     func testNormalizedTextHoldsNoUnmappedOrDoubledText() {
         let normalized = OCRConfiguration.normalizeExtractedText(
-            String(repeating: fffd, count: 8) + "\nWWaarrnniinngg:: Urology hardware must be cleaned")
+            String(repeating: fffd, count: 8) + "\nWWaarrnniinngg:: The hardware must be cleaned")
         XCTAssertFalse(normalized.contains(fffd))
-        XCTAssertTrue(normalized.contains("Warning: Urology hardware must be cleaned"), normalized)
+        XCTAssertTrue(normalized.contains("Warning: The hardware must be cleaned"), normalized)
     }
 
     func testAVisionTitleMatchesAHeadingTheTextLayerCouldNotGive() {
         let processor = DocumentProcessor()
         let pageText =
-            "8\n" + String(repeating: fffd, count: 8) + "\nWarning: Urology hardware must be cleaned and sterilized"
+            "8\n" + String(repeating: fffd, count: 8) + "\nWarning: The hardware must be cleaned and sterilized"
         XCTAssertTrue(processor.titleMatchesTrustedPageText("Cleaning", pageText: pageText))
         // A title far longer than any unmapped run is not matched that way.
         XCTAssertFalse(processor.titleMatchesTrustedPageText("Disposal of electrical equipment", pageText: pageText))
@@ -145,13 +145,13 @@ final class MultilingualManualImportTests: XCTestCase {
             .init(text: korean, elementType: "paragraph", pageNumber: 240, isAtomicChunk: false),
             .init(text: String(repeating: fffd, count: 9), elementType: "title", pageNumber: 241, isAtomicChunk: false),
             .init(text: korean, elementType: "paragraph", pageNumber: 241, isAtomicChunk: false),
-            .init(text: "San Jose, CA 95138 USA", elementType: "paragraph", pageNumber: 242, isAtomicChunk: false),
+            .init(text: "Springfield, IL 62701 USA", elementType: "paragraph", pageNumber: 242, isAtomicChunk: false),
             .init(text: "REF LOT", elementType: "table", pageNumber: 244, isAtomicChunk: true, tableData: glossary),
         ]
         let chunks = processor.createStructureAwareChunks(
             elements: elements, fullText: "", config: SemanticChunker.ChunkingConfig(), documentId: UUID(),
             pageInfo: DocumentProcessor.PageInfo(totalPages: 246, ocrPagesUsed: 0, pageNumbers: []),
-            filename: "Urology Hardware.pdf", documentCategory: .technicalManual)
+            filename: "Long Manual.pdf", documentCategory: .technicalManual)
 
         let glossaryChunks = chunks.filter { $0.metadata.pageNumber == 244 }
         XCTAssertFalse(glossaryChunks.isEmpty)
@@ -243,7 +243,8 @@ final class MultilingualManualImportTests: XCTestCase {
                     + "\(ImageUnderstandingService.isVisuallyBlank(image))")
         }
         if #available(iOS 26.0, *) {
-            let elements = await processor.analyzeEmbeddedImages(pdfDocument: document, pageCount: 6)
+            let elements = await processor.analyzeEmbeddedImages(
+                pdfDocument: document, pageCount: 6, pages: 0..<min(6, document.pageCount))
             for element in elements {
                 print("[BlankPage] kept page \(element.pageNumber): \(element.text.prefix(120).replacingOccurrences(of: "\n", with: " | "))")
             }

@@ -34,10 +34,12 @@ final class IngestionAccuracyTests: XCTestCase {
         }
     }
 
-    func testAPagesOwnNumberAndCodeLinesAreStillRemovedFromPageText() {
+    /// Through 5.9 a line that is only a code was removed too, and a serial number on a line of its own was lost
+    /// (2026-12-24).
+    func testAPagesOwnNumberIsStillRemovedFromPageTextAndACodeLineIsKept() {
         let page = "The lease begins in March.\n42\nONQ5011001N\nRent is due on the first."
         let lines = OCRConfiguration.normalizeExtractedText(page).components(separatedBy: "\n")
-        XCTAssertEqual(lines, ["The lease begins in March.", "Rent is due on the first."])
+        XCTAssertEqual(lines, ["The lease begins in March.", "ONQ5011001N", "Rent is due on the first."])
     }
 
     // MARK: - Lines in other scripts

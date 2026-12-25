@@ -6,6 +6,7 @@
 //  Supports preset palettes and custom hex input.
 //
 
+import Accessibility
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
@@ -85,6 +86,8 @@ struct LibraryColorPicker: View {
     @State private var selectedPalette: LibraryColorPalette = .vibrant
     @State private var customHex: String = ""
     @State private var showCustomInput = false
+    /// The color when the picker opened, put back by Cancel: a tap on a swatch changes the library's at once.
+    @State private var hexAtOpen: String?
 
     private let columns = [
         GridItem(.adaptive(minimum: 44, maximum: 52), spacing: DSSpacing.sm),
@@ -184,12 +187,14 @@ struct LibraryColorPicker: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
+                        if let hexAtOpen { selectedColorHex = hexAtOpen }
                         dismiss()
                     }
                 }
             }
             .onAppear {
                 customHex = selectedColorHex
+                if hexAtOpen == nil { hexAtOpen = selectedColorHex }
             }
         }
         .macSheetFrame(width: 480, height: 600)
@@ -252,6 +257,15 @@ struct LibraryColorPicker: View {
             .clipShape(Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selectedPalette == palette ? [.isSelected] : [])
+    }
+
+    /// What VoiceOver says for a swatch: the system's name for the color, and its place, since two can share a name.
+    private func spokenName(of hex: String) -> String {
+        let colors = selectedPalette.colors
+        let place = (colors.firstIndex(of: hex) ?? 0) + 1
+        guard let color = Color(hex: hex)?.cgColor else { return "Color \(place) of \(colors.count)" }
+        return "\(AXNameFromColor(color)), \(place) of \(colors.count)"
     }
 
     @ViewBuilder
@@ -283,6 +297,8 @@ struct LibraryColorPicker: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(spokenName(of: hex))
+        .accessibilityAddTraits(selectedColorHex.uppercased() == hex.uppercased() ? [.isSelected] : [])
     }
 }
 

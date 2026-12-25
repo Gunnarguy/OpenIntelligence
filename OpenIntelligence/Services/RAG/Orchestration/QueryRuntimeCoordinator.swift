@@ -53,7 +53,6 @@ struct QueryRuntimeContext {
     let isAppleFMService: Bool
     let cloudEligible: Bool
     let initialWantsCloudContext: Bool
-    let pccSuppressed: Bool
     let initialCloudConsentState: CloudConsentState
 
     // -- Query Intelligence --
@@ -83,6 +82,63 @@ struct QueryRuntimeContext {
             return false
         }
     }
+}
+
+// MARK: - Saved Route
+
+/// The saved answer route, for a question whose caller names none (5.9.1, 2026-12-24).
+///
+/// The chat builds each answer's route from `SettingsStore.chatAnswerRouting`. A Siri or Shortcuts action, the image
+/// actions, Go Deeper and the development screens passed no route, which reads as Hybrid, so with On-Device picked and
+/// Private Cloud Compute allowed their answers could still be written in Private Cloud Compute. `RAGService.query`
+/// applies this once, before anything reads the config.
+///
+/// It only ever narrows: a saved route that stays on the device is applied, and any other leaves the config as it came.
+/// With PCC picked an unrouted question stays Hybrid, as before, since asking for the cloud on its behalf would send more
+/// than it does today.
+enum SavedAnswerRoute {
+    /// True when the saved route never sends an answer's work to Private Cloud Compute: On-Device is picked, or the
+    /// permission is Never. The app's own engine asks its settings. An action's engine has none, so it reads the
+    /// stored values those settings start from.
+    static func staysOnDevice(store: SettingsStore?, defaults: UserDefaults = .standard) -> Bool {
+        if let store { return store.chatAnswerRouting.staysOnDevice }
+        if picksOnDevice(store: nil, defaults: defaults) { return true }
+        let permission = PCCConsentPreferenceMigration.resolve(
+            canonicalRaw: defaults.string(forKey: RAGService.ConsentDefaults.key(for: .applePCC)),
+            legacyRaw: defaults.string(forKey: legacyPermissionKey))
+        return permission.consent == .denied
+    }
+
+    /// True when On-Device is what the chat's model button has picked, whatever the permission says.
+    static func picksOnDevice(store: SettingsStore?, defaults: UserDefaults = .standard) -> Bool {
+        let picked =
+            store?.fmPreference ?? defaults.string(forKey: pickKey).flatMap(FoundationModelPreference.init(rawValue:))
+        return picked?.canonical == .core3B
+    }
+
+    /// The config the question runs with: pinned to the device when it names no route and the saved one stays there,
+    /// otherwise exactly what the caller passed. `sinceAsked` is a saved route that became device-only while the question
+    /// waited to start, which also narrows the route its caller read when it was asked (the chat's).
+    static func applied(to config: InferenceConfig?, staysOnDevice: Bool, sinceAsked: Bool = false) -> InferenceConfig? {
+        guard staysOnDevice, sinceAsked || !namesARoute(config) else { return config }
+        var pinned = config ?? InferenceConfig()
+        pinned.fmPreference = .core3B
+        pinned.executionContext = .onDeviceOnly
+        pinned.allowPrivateCloudCompute = false
+        return pinned
+    }
+
+    /// A config with all three routing fields at their defaults says nothing about where to run. The image actions set
+    /// only a length and a temperature.
+    static func namesARoute(_ config: InferenceConfig?) -> Bool {
+        guard let config else { return false }
+        return config.fmPreference != .automatic || config.executionContext != .automatic
+            || !config.allowPrivateCloudCompute
+    }
+
+    /// `SettingsStore`'s keys for the chat's model pick and for the permission as 5.6 and earlier saved it.
+    private static let pickKey = "foundationModelPreference"
+    private static let legacyPermissionKey = "pcc.setting"
 }
 
 // MARK: - QueryRuntimeCoordinator
@@ -122,7 +178,6 @@ final class QueryRuntimeCoordinator {
     ///   - question: The user's query text
     ///   - qualityModeOverride: Optional quality mode override from the caller
     ///   - isAppleFMService: Whether the active LLM service is Apple Foundation Models
-    ///   - isPCCSuppressed: Whether PCC is currently suppressed (cooldown)
     ///   - cloudConsent: Current cloud consent state for Apple PCC
     ///   - forceAgentic: Whether the user forced agentic mode (e.g., "Go Deeper")
     ///   - inferenceConfig: The base inference config (will be mutated for PCC routing)
@@ -131,7 +186,6 @@ final class QueryRuntimeCoordinator {
         question: String,
         qualityModeOverride: RAGQualityMode?,
         isAppleFMService: Bool,
-        isPCCSuppressed: Bool,
         cloudConsent: CloudConsentState,
         forceAgentic: Bool,
         inferenceConfig: InferenceConfig
@@ -152,7 +206,6 @@ final class QueryRuntimeCoordinator {
                 && networkAvailable
                 && config.allowPrivateCloudCompute
                 && config.executionContext != .onDeviceOnly
-                && !isPCCSuppressed
         // Preparing a larger candidate set is local work. Final PCC selection and
         // consent happen after retrieval when the exact minimized payload is known.
         let initialWantsCloudContext = cloudEligible && cloudConsent != .denied
@@ -171,10 +224,6 @@ final class QueryRuntimeCoordinator {
                     config.executionContext = .onDeviceOnly
                     config.allowPrivateCloudCompute = false
                     Log.info("[QueryRuntime] Offline → onDeviceOnly (\(FoundationModelTokenBudget.contextSize(isAppleFMOnDevice: true)) tokens)", category: .pipeline)
-                } else if isPCCSuppressed {
-                    config.executionContext = .onDeviceOnly
-                    config.allowPrivateCloudCompute = false
-                    Log.info("[QueryRuntime] PCC suppressed → onDeviceOnly (context cooldown)", category: .pipeline)
                 } else if !config.allowPrivateCloudCompute {
                     config.executionContext = .onDeviceOnly
                     Log.info("[QueryRuntime] PCC disabled → onDeviceOnly", category: .pipeline)
@@ -275,7 +324,6 @@ final class QueryRuntimeCoordinator {
             isAppleFMService: isAppleFMService,
             cloudEligible: cloudEligible,
             initialWantsCloudContext: initialWantsCloudContext,
-            pccSuppressed: isPCCSuppressed,
             initialCloudConsentState: cloudConsent,
             queryProfile: queryProfile,
             queryPlan: queryPlan,

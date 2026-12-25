@@ -33,7 +33,7 @@ struct LibraryProfile: Equatable {
     let avgChunkSize: Int
 
     // Diversity & structure
-    let topicDiversity: Float // 0-1: how varied the content is
+    let topicDiversity: Float // 0-1: how evenly the passages are spread over the topics
     let clusterQuality: Float // Silhouette-like score
     let dominantTopics: [TopicCluster]
     let contentMix: [ContentCategory: Float]
@@ -42,6 +42,10 @@ struct LibraryProfile: Equatable {
     let retrievalActivity: RetrievalActivity
     let hotChunks: [HotChunk] // Most retrieved
     let coldZones: Int // Chunks never retrieved
+    /// How many passages the questions in the history found, a passage found twice counted twice.
+    let retrievalCount: Int
+    /// The document the most questions used.
+    let topSource: TopSource?
 
     // Temporal
     let recentAdditions: [RecentAddition]
@@ -61,6 +65,28 @@ struct LibraryProfile: Equatable {
 
     var isSampled: Bool {
         libraryPassageCount > chunkCount
+    }
+
+    /// The passages questions have used, and those none has: counted when the analysis read the whole library, a share
+    /// of it otherwise, as a count of the sample beside the library's own passages read as the library's (2026-12-24).
+    var usedText: String { isSampled ? share(chunkCount - coldZones) : (chunkCount - coldZones).formatted() }
+    var unusedText: String { isSampled ? unusedShare : coldZones.formatted() }
+    var unusedShare: String { share(coldZones) }
+
+    private func share(_ count: Int) -> String {
+        // A sample can miss every passage that questions used, which doesn't make the used ones none.
+        if isSampled, retrievalCount > 0 {
+            if count == 0 { return "<1%" }
+            if count == chunkCount { return ">99%" }
+        }
+        let percent = count * 100 / max(chunkCount, 1)
+        return count > 0 && percent == 0 ? "<1%" : "\(percent)%"
+    }
+
+    /// How evenly the passages are spread over the topics. One topic has nothing to be even with, and its 0% read as
+    /// the most uneven a library can be.
+    var balanceText: String {
+        dominantTopics.count < 2 ? "–" : String(format: "%.0f%%", topicDiversity * 100)
     }
 
     var isHighlyActive: Bool {
@@ -233,12 +259,21 @@ struct HotChunk: Identifiable, Equatable {
     let lastAccessed: Date
 }
 
+/// The document most questions used, and in how many of them.
+nonisolated struct TopSource: Equatable, Codable, Sendable {
+    let documentName: String
+    let questions: Int
+    let ofQuestions: Int
+}
+
 struct RecentAddition: Identifiable, Equatable {
     let id: UUID
     let documentName: String
     let addedAt: Date
     let chunkCount: Int
-    let integrationScore: Float // How well it fits with existing content
+    /// How well it fits with existing content. Nil when nothing was compared: a short document can have no passage in the
+    /// sample a large library is analysed from, and was then given a made-up 50% (2026-12-24).
+    let integrationScore: Float?
     let nearestTopics: [String]
 }
 
@@ -374,10 +409,25 @@ final class LibraryVisualizationEngine: ObservableObject {
         analyzedInputs == inputs && currentProfile != nil && !isAnalyzing
     }
 
+    /// Whether the profile on screen is this library's and was built from passages.
+    func hasProfile(of containerId: UUID) -> Bool {
+        guard let currentProfile, currentProfile.containerId == containerId else { return false }
+        return currentProfile.chunkCount > 0
+    }
+
     /// What the running analysis was started from, so a second visit with the same inputs waits for it instead of
     /// cancelling it and starting over (5.8): on the owner's iPhone on 2026-11-13 a visit 11 s into a 27 s analysis of
     /// 6,000 passages started it again from nothing, and leaving cancelled that one too.
     private var inFlightInputs: AnyHashable?
+
+    /// The library the running analysis is of, and each library's last write of its profile to disk, so a library's
+    /// removal can stop both (`invalidateCache(for:)`).
+    private var inFlightContainer: UUID?
+    private var profileWrites: [UUID: Task<Void, Never>] = [:]
+
+    /// How many times each library's documents have changed (`documentsChanged(in:)`), so an analysis knows whether
+    /// they did while it ran.
+    private var documentChanges: [UUID: Int] = [:]
 
     /// Whether an analysis from these inputs is running now.
     func isAnalyzing(inputs: AnyHashable) -> Bool {
@@ -404,7 +454,7 @@ final class LibraryVisualizationEngine: ObservableObject {
             let lastAccessed: Date
         }
         struct Recent: Codable, Sendable {
-            let id: UUID, documentName: String, addedAt: Date, chunkCount: Int, integrationScore: Float
+            let id: UUID, documentName: String, addedAt: Date, chunkCount: Int, integrationScore: Float?
             let nearestTopics: [String]
         }
         let key: String
@@ -415,6 +465,7 @@ final class LibraryVisualizationEngine: ObservableObject {
         let contentMix: [String: Float]
         let retrievalActivity: String
         let hotChunks: [Hot], coldZones: Int
+        let retrievalCount: Int, topSource: TopSource?
         let recentAdditions: [Recent], libraryAge: TimeInterval
 
         @MainActor init(_ profile: LibraryProfile, key: String) {
@@ -443,6 +494,8 @@ final class LibraryVisualizationEngine: ObservableObject {
                     avgSimilarity: $0.avgSimilarity, lastAccessed: $0.lastAccessed)
             }
             coldZones = profile.coldZones
+            retrievalCount = profile.retrievalCount
+            topSource = profile.topSource
             recentAdditions = profile.recentAdditions.map {
                 Recent(
                     id: $0.id, documentName: $0.documentName, addedAt: $0.addedAt, chunkCount: $0.chunkCount,
@@ -473,6 +526,8 @@ final class LibraryVisualizationEngine: ObservableObject {
                         avgSimilarity: $0.avgSimilarity, lastAccessed: $0.lastAccessed)
                 },
                 coldZones: coldZones,
+                retrievalCount: retrievalCount,
+                topSource: topSource,
                 recentAdditions: recentAdditions.map {
                     RecentAddition(
                         id: $0.id, documentName: $0.documentName, addedAt: $0.addedAt, chunkCount: $0.chunkCount,
@@ -482,22 +537,69 @@ final class LibraryVisualizationEngine: ObservableObject {
         }
     }
 
-    /// What a stored profile must have been built from to stand for the library now: its documents (by id and
-    /// passage count), its passage count, and its question history's length and newest entry. "v2" from 5.8
-    /// (2026-11-18): a profile stored before holds cluster names from hyphenated file names and a recent addition with
-    /// nothing earlier to fit with (`recentAdditions`), so it is built again.
+    /// What a stored profile must have been built from to stand for the library now: its documents (by id, passage
+    /// count and when each was indexed), the model that made its vectors, its passage count, and its question history's
+    /// length and newest entry. "v3" from 2026-12-24: a profile stored before holds no count of questions for each
+    /// document, and says nothing of when its documents were indexed, so it is built again.
     nonisolated static func diskKey(
-        containerId: UUID, documents: [Document], libraryPassageCount: Int, historyCount: Int, newestHistory: String?
+        containerId: UUID, documents: [Document], libraryPassageCount: Int, historyCount: Int, newestHistory: String?,
+        embeddingFingerprint: String? = nil
     ) -> String {
-        let documentsPart = documents.map { "\($0.id.uuidString):\($0.totalChunks)" }.sorted().joined(separator: ",")
-        let digest = SHA256.hash(data: Data(documentsPart.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
-        return "v2|\(containerId.uuidString)|\(documents.count)|\(digest)|\(libraryPassageCount)|\(historyCount)|\(newestHistory ?? "-")"
+        let documentParts = documents.map {
+            "\($0.id.uuidString):\($0.totalChunks):\(Int($0.addedAt.timeIntervalSince1970))"
+        }
+        let builtFrom = documentParts.sorted().joined(separator: ",") + "|" + (embeddingFingerprint ?? "-")
+        let digest = SHA256.hash(data: Data(builtFrom.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        return "v3|\(containerId.uuidString)|\(documents.count)|\(digest)|\(libraryPassageCount)|\(historyCount)|\(newestHistory ?? "-")"
+    }
+
+    /// The folder the stored profiles are in. Tests point this elsewhere.
+    nonisolated(unsafe) static var storedProfilesFolder: () -> URL = {
+        OpenIntelligenceRuntimePaths.applicationSupportRoot().appendingPathComponent("LocalCache", isDirectory: true)
     }
 
     nonisolated private static func storedProfileURL(_ containerId: UUID) -> URL {
-        let folder = OpenIntelligenceRuntimePaths.applicationSupportRoot().appendingPathComponent("LocalCache", isDirectory: true)
+        let folder = storedProfilesFolder()
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder.appendingPathComponent("atlas_profile_\(containerId.uuidString).json")
+    }
+
+    /// Removes a library's stored profile once its documents have changed. It names them and quotes them, and through
+    /// 5.9 a deleted document stayed in it until the Atlas was opened on that library again (2026-12-24). An analysis
+    /// still running can name one too, so its result goes to the page, which waits for it, and not to disk.
+    func documentsChanged(in containerId: UUID) {
+        documentChanges[containerId, default: 0] += 1
+        removeStoredProfile(of: containerId)
+    }
+
+    private func removeStoredProfile(of containerId: UUID) {
+        let url = Self.storedProfileURL(containerId)
+        try? FileManager.default.removeItem(at: url)
+        // A write already under way would put the file back, so it is removed again once that has ended.
+        if let writing = profileWrites.removeValue(forKey: containerId) {
+            writing.cancel()
+            Task.detached(priority: .utility) {
+                await writing.value
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+    }
+
+    /// Removes the stored profiles of libraries that are gone: those 5.8 and 5.9 left behind when a library was deleted,
+    /// and those of a library deleted on another device (2026-12-24). The folder holds other files too, so only the
+    /// names `storedProfileURL` makes are touched, and an empty list, which can be one not read yet, removes nothing.
+    nonisolated static func sweepStoredProfiles(
+        keeping libraries: Set<UUID>, in folder: URL = OpenIntelligenceRuntimePaths.localCacheDirectory()
+    ) {
+        guard !libraries.isEmpty else { return }
+        let prefix = "atlas_profile_", suffix = ".json"
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        where name.hasPrefix(prefix) && name.hasSuffix(suffix) {
+            guard let library = UUID(uuidString: String(name.dropFirst(prefix.count).dropLast(suffix.count))),
+                !libraries.contains(library)
+            else { continue }
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+        }
     }
 
     /// Puts the profile kept on disk on screen when it was built from `key`. True when it did.
@@ -508,7 +610,10 @@ final class LibraryVisualizationEngine: ObservableObject {
             guard let data = try? Data(contentsOf: url) else { return nil }
             return try? JSONDecoder().decode(StoredProfile.self, from: data)
         }.value
-        guard let stored, stored.key == key, let profile = stored.profile else { return false }
+        guard !Task.isCancelled, let stored, stored.key == key, let profile = stored.profile else { return false }
+        // An analysis still running is of another library, or of this one before a change that was undone. When it
+        // ended it took this profile off the screen, and nothing brought it back (2026-12-24).
+        endRunningAnalysis()
         currentProfile = profile
         insights = generateInsights(from: profile)
         recommendedViews = recommendViews(for: profile)
@@ -525,8 +630,8 @@ final class LibraryVisualizationEngine: ObservableObject {
     private func storeProfile(_ profile: LibraryProfile, key: String) {
         let stored = StoredProfile(profile, key: key)
         let url = Self.storedProfileURL(profile.containerId)
-        Task.detached(priority: .utility) {
-            guard let data = try? JSONEncoder().encode(stored) else { return }
+        profileWrites[profile.containerId] = Task.detached(priority: .utility) {
+            guard let data = try? JSONEncoder().encode(stored), !Task.isCancelled else { return }
             try? data.write(to: url, options: .atomic)
         }
     }
@@ -562,13 +667,25 @@ final class LibraryVisualizationEngine: ObservableObject {
         Log.info("LibraryVisualizationEngine cache invalidated", category: .initialization)
     }
 
-    /// Invalidate cache for specific container
+    /// Forgets a library that was removed: its profile here and on disk, where it holds file names and short extracts,
+    /// and an analysis still running for it. Through 5.9 the file stayed after the library was deleted (2026-12-24).
     func invalidateCache(for containerId: UUID) {
+        if inFlightContainer == containerId { endRunningAnalysis() }
         analyzedInputs = nil
         profileCache.removeValue(forKey: containerId)
         if currentProfile?.containerId == containerId {
             currentProfile = nil
         }
+        removeStoredProfile(of: containerId)
+    }
+
+    /// Stops the running analysis, whose result is then neither shown nor kept.
+    private func endRunningAnalysis() {
+        analysisTask?.cancel()
+        analysisTask = nil
+        inFlightInputs = nil
+        inFlightContainer = nil
+        isAnalyzing = false
     }
 
     // MARK: - Analysis
@@ -587,8 +704,11 @@ final class LibraryVisualizationEngine: ObservableObject {
     ) async {
         analysisTask?.cancel()
         inFlightInputs = inputs
+        inFlightContainer = containerId
+        let changesAtStart = documentChanges[containerId, default: 0]
 
         analysisTask = Task {
+            if Task.isCancelled { return }
             await MainActor.run { isAnalyzing = true }
             // An answer comes first (5.8), as for the other side jobs (`AnswerModelPriority`): this walks every passage
             // and competed with a Deep Think answer for 61.5 s on his iPhone on 2026-11-05. The Atlas keeps the last
@@ -640,7 +760,10 @@ final class LibraryVisualizationEngine: ObservableObject {
                 self.lastAnalyzed = Date()
                 self.isAnalyzing = false
                 self.inFlightInputs = nil
-                if let diskKey { self.storeProfile(profile, key: diskKey) }
+                self.inFlightContainer = nil
+                if let diskKey, self.documentChanges[containerId, default: 0] == changesAtStart {
+                    self.storeProfile(profile, key: diskKey)
+                }
                 VerificationJournal.record(
                     "atlas.analyze", .ok, durationMs: Date().timeIntervalSince(analysisStarted) * 1000,
                     journalFields.merging(
@@ -664,9 +787,11 @@ final class LibraryVisualizationEngine: ObservableObject {
         let libraryCount = max(libraryPassageCount ?? chunkCount, chunkCount)
         let countedWords = chunks.reduce(0) { $0 + $1.metadata.wordCount }
         let avgChunkSize = chunkCount > 0 ? countedWords / chunkCount : 0
-        // The same number when every passage was read; an estimate when `chunks` is a sample.
+        // The same number when every passage was read; an estimate when `chunks` is a sample. None can come back from a
+        // library that holds some, when they can't be read or are being indexed again, and dividing by that zero
+        // stopped the app (2026-12-24).
         let totalWords =
-            libraryCount > chunkCount
+            chunkCount > 0 && libraryCount > chunkCount
             ? Int(Double(countedWords) * Double(libraryCount) / Double(chunkCount)) : countedWords
 
         // The work for each passage runs off the main actor: clustering the vectors, splitting each passage into
@@ -692,8 +817,10 @@ final class LibraryVisualizationEngine: ObservableObject {
         let contentMix = Self.contentMix(passages.categories)
 
         // Retrieval analysis
-        let (activity, hotChunks, coldZones) = analyzeRetrieval(
+        let retrieval = Self.analyzeRetrieval(
             chunks: chunks,
+            documents: documents,
+            isSampled: libraryCount > chunkCount,
             history: retrievalHistory
         )
 
@@ -723,9 +850,11 @@ final class LibraryVisualizationEngine: ObservableObject {
             clusterQuality: clusterQuality,
             dominantTopics: topics,
             contentMix: contentMix,
-            retrievalActivity: activity,
-            hotChunks: hotChunks,
-            coldZones: coldZones,
+            retrievalActivity: retrieval.activity,
+            hotChunks: retrieval.hotChunks,
+            coldZones: retrieval.coldZones,
+            retrievalCount: retrieval.retrievalCount,
+            topSource: retrieval.topSource,
             recentAdditions: recentAdditions,
             libraryAge: libraryAge
         )
@@ -834,19 +963,48 @@ final class LibraryVisualizationEngine: ObservableObject {
         return mix
     }
 
-    private func analyzeRetrieval(
-        chunks: [DocumentChunk],
-        history: [RetrievalLogEntry]
-    ) -> (RetrievalActivity, [HotChunk], Int) {
-        guard !chunks.isEmpty else { return (.none, [], 0) }
+    /// What the questions in the history used of a library.
+    struct RetrievalUse: Equatable {
+        var activity: RetrievalActivity = .none
+        var hotChunks: [HotChunk] = []
+        var coldZones = 0
+        var retrievalCount = 0
+        var topSource: TopSource?
+    }
 
-        // Count retrievals per chunk
-        var chunkRetrievals: [UUID: (count: Int, similarities: [Float], lastAccessed: Date, docName: String)] = [:]
+    /// Reads the question history against the library as it is now. A passage counts while it is still in the library: in
+    /// a sampled one, while its document is, since most of what questions use lies outside the sample. Through 5.9 the
+    /// five most used were chosen first and then looked up in the sample, so a large library listed almost none of them,
+    /// and a document deleted since took a place in the list that nothing filled (2026-12-24).
+    static func analyzeRetrieval(
+        chunks: [DocumentChunk],
+        documents: [Document],
+        isSampled: Bool,
+        history: [RetrievalLogEntry]
+    ) -> RetrievalUse {
+        var use = RetrievalUse()
+        guard !chunks.isEmpty else { return use }
+
+        let known = Dictionary(chunks.map { ($0.id, $0.content) }, uniquingKeysWith: { first, _ in first })
+        let documentNames = Dictionary(documents.map { ($0.id, $0.filename) }, uniquingKeysWith: { first, _ in first })
+
+        // Count retrievals per chunk, and the questions that used each document
+        var chunkRetrievals: [UUID: (count: Int, similarities: [Float], lastAccessed: Date, docName: String, text: String)] = [:]
+        var questionsByDocument: [UUID: Int] = [:]
+        var allRetrievals = 0
 
         for entry in history {
+            var documentsUsed: Set<UUID> = []
             for retrieved in entry.chunks {
+                allRetrievals += 1
                 let chunkId = retrieved.chunk.id
-                var data = chunkRetrievals[chunkId] ?? (0, [], Date.distantPast, retrieved.sourceDocument)
+                let documentName = documentNames[retrieved.chunk.documentId]
+                guard known[chunkId] != nil || (isSampled && documentName != nil) else { continue }
+                use.retrievalCount += 1
+                documentsUsed.insert(retrieved.chunk.documentId)
+                let name = documentName ?? retrieved.sourceDocument
+                let text = known[chunkId] ?? retrieved.chunk.content
+                var data = chunkRetrievals[chunkId] ?? (0, [], Date.distantPast, name, text)
                 data.count += 1
                 data.similarities.append(retrieved.similarityScore)
                 if entry.timestamp > data.lastAccessed {
@@ -854,40 +1012,48 @@ final class LibraryVisualizationEngine: ObservableObject {
                 }
                 chunkRetrievals[chunkId] = data
             }
+            for id in documentsUsed { questionsByDocument[id, default: 0] += 1 }
         }
 
         // Determine activity level
-        let totalRetrievals = chunkRetrievals.values.reduce(0) { $0 + $1.count }
-        let activity: RetrievalActivity
-        switch totalRetrievals {
-        case 0: activity = .none
-        case 1 ... 20: activity = .light
-        case 21 ... 100: activity = .moderate
-        default: activity = .heavy
+        switch allRetrievals {
+        case 0: use.activity = .none
+        case 1 ... 20: use.activity = .light
+        case 21 ... 100: use.activity = .moderate
+        default: use.activity = .heavy
         }
 
         // Find hot chunks
-        let hotChunks = chunkRetrievals
-            .sorted { $0.value.count > $1.value.count }
+        let mostUsed = chunkRetrievals.sorted { first, second in
+            if first.value.count != second.value.count { return first.value.count > second.value.count }
+            return first.key.uuidString < second.key.uuidString
+        }
+        use.hotChunks = mostUsed
             .prefix(5)
-            .compactMap { chunkId, data -> HotChunk? in
-                guard let chunk = chunks.first(where: { $0.id == chunkId }) else { return nil }
-                let avgSim = data.similarities.isEmpty ? 0 : data.similarities.reduce(0, +) / Float(data.similarities.count)
-                return HotChunk(
+            .map { chunkId, data in
+                HotChunk(
                     id: chunkId,
                     documentName: data.docName,
-                    snippet: String(chunk.content.prefix(80)),
+                    snippet: String(data.text.prefix(80)),
                     retrievalCount: data.count,
-                    avgSimilarity: avgSim,
+                    avgSimilarity: data.similarities.reduce(0, +) / Float(max(data.similarities.count, 1)),
                     lastAccessed: data.lastAccessed
                 )
             }
 
-        // Count cold zones
-        let retrievedChunkIds = Set(chunkRetrievals.keys)
-        let coldZones = chunks.filter { !retrievedChunkIds.contains($0.id) }.count
+        // The document the most questions used
+        let top = questionsByDocument.max { first, second in
+            if first.value != second.value { return first.value < second.value }
+            return first.key.uuidString > second.key.uuidString
+        }
+        if let top, let name = documentNames[top.key] {
+            use.topSource = TopSource(documentName: name, questions: top.value, ofQuestions: history.count)
+        }
 
-        return (activity, Array(hotChunks), coldZones)
+        // Count cold zones
+        use.coldZones = chunks.filter { chunkRetrievals[$0.id] == nil }.count
+
+        return use
     }
 
     private func findRecentAdditions(
@@ -939,22 +1105,24 @@ final class LibraryVisualizationEngine: ObservableObject {
     private func calculateIntegrationScore(
         newChunks: [DocumentChunk],
         existingChunks: [DocumentChunk]
-    ) -> Float {
-        guard !newChunks.isEmpty, !existingChunks.isEmpty else { return 0.5 }
+    ) -> Float? {
+        guard !newChunks.isEmpty, !existingChunks.isEmpty else { return nil }
 
-        // Sample similarity between new and existing
+        // Sample similarity between new and existing: 50 passages spread over the library. Through 5.9 they were its
+        // first 50, which can all come from one document (2026-12-24).
+        let comparedWith = RAGService.evenSampleIndices(count: existingChunks.count, limit: 50).map { existingChunks[$0] }
         var totalSim: Float = 0
         var count = 0
 
         for newChunk in newChunks.prefix(10) {
-            for existingChunk in existingChunks.prefix(50) {
+            for existingChunk in comparedWith {
                 let sim = cosineSimilarity(newChunk.embedding, existingChunk.embedding)
                 totalSim += sim
                 count += 1
             }
         }
 
-        return count > 0 ? totalSim / Float(count) : 0.5
+        return count > 0 ? totalSim / Float(count) : nil
     }
 
     private func cosineSimilarity(_ a: [Float], _ b: [Float]) -> Float {
@@ -1023,7 +1191,7 @@ final class LibraryVisualizationEngine: ObservableObject {
                 type: .coverageGaps,
                 priority: .critical,
                 title: "Empty Library",
-                subtitle: "Add documents to start building your knowledge base",
+                subtitle: "Add documents to see their passages mapped by topic",
                 icon: "doc.badge.plus",
                 color: .secondary,
                 action: .expandDetail,
@@ -1033,7 +1201,7 @@ final class LibraryVisualizationEngine: ObservableObject {
         }
 
         // A library larger than a map reads at once is drawn from an even sample. Say so first.
-        if profile.isSampled {
+        if profile.isSampled, profile.chunkCount > 0 {
             insights.append(VisualizationInsight(
                 type: .coverageGaps,
                 priority: .critical,
@@ -1050,21 +1218,23 @@ final class LibraryVisualizationEngine: ObservableObject {
             ))
         }
 
-        // Recent additions - high priority if present
-        if let addition = profile.recentAdditions.first {
-            let fitDescription = addition.integrationScore > 0.7 ? "fits well" :
-                addition.integrationScore > 0.4 ? "partially related" : "explores new territory"
+        // Recent additions - high priority if present: the newest that was compared with the rest
+        if let addition = profile.recentAdditions.first(where: { $0.integrationScore != nil }),
+            let fit = addition.integrationScore {
+            let fitDescription = fit > 0.7 ? "fits well with your library" :
+                fit > 0.4
+                ? "is partly related to the rest of your library" : "covers something new for your library"
 
             insights.append(VisualizationInsight(
                 type: .newContentFit,
                 priority: .high,
-                title: "New Content Integration",
-                subtitle: "\(addition.documentName) \(fitDescription) with your library",
+                title: "Newest Document",
+                subtitle: "\(addition.documentName) \(fitDescription)",
                 icon: "sparkles",
                 color: .yellow,
                 action: .showTopicMap,
                 metrics: [
-                    .init(label: "Fit Score", value: String(format: "%.0f%%", addition.integrationScore * 100), trend: nil),
+                    .init(label: "Fit Score", value: String(format: "%.0f%%", fit * 100), trend: nil),
                     .init(label: "Passages", value: "\(addition.chunkCount)", trend: nil),
                     .init(label: "Near Topics", value: addition.nearestTopics.first ?? "General", trend: nil),
                 ]
@@ -1089,35 +1259,38 @@ final class LibraryVisualizationEngine: ObservableObject {
         }
 
         // Retrieval hotspots - for active libraries
-        if profile.isHighlyActive, let topChunk = profile.hotChunks.first {
+        if profile.isHighlyActive, let topSource = profile.topSource {
             insights.append(VisualizationInsight(
                 type: .retrievalHotspots,
                 priority: .high,
-                title: "Retrieval Hotspots",
-                subtitle: "\(topChunk.documentName) is your most-referenced source",
+                title: "Most Used Document",
+                subtitle: "\(topSource.documentName) is your most-referenced source",
                 icon: "flame.fill",
                 color: .orange,
                 action: .showRetrievalChart,
                 metrics: [
-                    .init(label: "Top Retrievals", value: "\(topChunk.retrievalCount)", trend: nil),
-                    .init(label: "Avg Similarity", value: String(format: "%.2f", topChunk.avgSimilarity), trend: nil),
-                    .init(label: "Cold Chunks", value: "\(profile.coldZones)", trend: nil),
+                    .init(
+                        label: topSource.questions == 1 ? "Question that used it" : "Questions that used it",
+                        value: "\(topSource.questions)", trend: nil),
+                    .init(label: "Not used yet", value: profile.unusedText, trend: nil),
                 ]
             ))
         }
 
-        // Anchor document
-        if let topChunk = profile.hotChunks.first, topChunk.retrievalCount > 5 {
+        // Anchor document: one that more than half of the questions used. Through 5.9 one passage found six times was
+        // enough, however many questions there were (2026-12-24).
+        if let topSource = profile.topSource, topSource.questions > 5, topSource.questions * 2 > topSource.ofQuestions {
             insights.append(VisualizationInsight(
                 type: .anchorDocument,
                 priority: .medium,
-                title: "Anchor Document",
-                subtitle: "\(topChunk.documentName) grounds most of your queries",
+                title: "In Most Answers",
+                subtitle: "Most of your questions used \(topSource.documentName)",
                 icon: "bookmark.fill",
                 color: .green,
                 action: .showRetrievalChart,
                 metrics: [
-                    .init(label: "Hit Rate", value: "\(topChunk.retrievalCount)×", trend: nil),
+                    .init(
+                        label: "Hit Rate", value: "\(topSource.questions * 100 / max(topSource.ofQuestions, 1))%", trend: nil),
                 ]
             ))
         }
@@ -1125,19 +1298,18 @@ final class LibraryVisualizationEngine: ObservableObject {
         // Coverage gaps, once there have been questions (5.8): before the first, every passage is unused and the
         // header already says "No queries yet".
         if profile.retrievalActivity != .none, profile.coldZones > profile.chunkCount / 2 {
-            let unusedPct = Float(profile.coldZones) / Float(max(profile.chunkCount, 1)) * 100
             insights.append(VisualizationInsight(
                 type: .coverageGaps,
                 priority: .low,
-                title: "Untapped Knowledge",
-                subtitle: "\(Int(unusedPct))% of your library hasn't been retrieved yet",
+                title: "Not Used Yet",
+                subtitle: "\(profile.unusedShare) of your library hasn't been retrieved yet",
                 icon: "eye.slash",
                 color: .secondary,
                 action: .showRetrievalChart,
                 // A share, not a count: the count was of the passages the analysis read, which in a large library is a
                 // sample (6,000 of 8,179 on the owner's iPhone, 2026-11-03) and read as the library's own number.
                 metrics: [
-                    .init(label: "Not used yet", value: "\(Int(unusedPct))%", trend: nil),
+                    .init(label: "Not used yet", value: profile.unusedShare, trend: nil),
                 ]
             ))
         }
@@ -1156,12 +1328,14 @@ final class LibraryVisualizationEngine: ObservableObject {
     private func recommendViews(for profile: LibraryProfile) -> [RecommendedView] {
         var views: [RecommendedView] = []
 
-        views.append(RecommendedView(
-            type: .contentBreakdown,
-            title: "Kinds of writing",
-            reason: "How much reads as technical, legal, academic and so on",
-            relevanceScore: 0.9
-        ))
+        if profile.chunkCount > 0 {
+            views.append(RecommendedView(
+                type: .contentBreakdown,
+                title: "Kinds of writing",
+                reason: "How much reads as technical, legal, academic or business, going by English words",
+                relevanceScore: 0.9
+            ))
+        }
 
         if profile.dominantTopics.count >= 2 {
             views.append(RecommendedView(

@@ -14,6 +14,7 @@ struct BackendHealthDiagnosticsView: View {
     @State private var appleFMStatus: String = "Unknown"
     @State private var appleFMColor: Color = .secondary
     @State private var isChecking = false
+    @State private var pccAvailable = false
 
     var body: some View {
         ZStack {
@@ -38,6 +39,14 @@ struct BackendHealthDiagnosticsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             Task { await checkAppleFMAvailability() }
+        }
+        .task {
+            // The live answer the Developer page reads, not the on-device model's flag.
+            #if canImport(FoundationModels)
+                if #available(iOS 26.0, macOS 26.0, *) {
+                    pccAvailable = await LiveFoundationModelCapabilityProvider().snapshot().pccAvailable
+                }
+            #endif
         }
     }
 
@@ -90,12 +99,12 @@ struct BackendHealthDiagnosticsView: View {
                     )
                     capabilityRow(
                         label: "Private Cloud Compute",
-                        available: capabilities.supportsFoundationModels
+                        available: pccAvailable
                     )
                 }
             }
 
-            SectionFooter("Apple Intelligence runs on-device with attested, stateless Private Cloud Compute for complex queries.")
+            SectionFooter("Where Apple Intelligence is on, its model runs on this device. Where Private Cloud Compute is available, some answers are written there with your permission.")
         }
     }
 
@@ -118,12 +127,12 @@ struct BackendHealthDiagnosticsView: View {
 
                 VStack(alignment: .leading, spacing: DSSpacing.xs) {
                     capabilityRow(label: "NLTagger Analysis", available: true)
-                    capabilityRow(label: "Extractive QA", available: true)
+                    capabilityRow(label: "Quotes From Your Documents", available: true)
                     capabilityRow(label: "Keyword Extraction", available: true)
                 }
             }
 
-            SectionFooter("On-Device Analysis uses NaturalLanguage framework for extractive question answering without a neural LLM.")
+            SectionFooter("This part tags words and finds keywords. With Quotes only, an answer is sentences copied from your documents, and no model writes it.")
         }
     }
 

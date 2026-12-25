@@ -14,6 +14,7 @@ import TipKit
 
 struct Fullscreen3DAtlasView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var ragService: RAGService
     @EnvironmentObject private var containerService: ContainerService
 
@@ -75,7 +76,8 @@ struct Fullscreen3DAtlasView: View {
             depthCue: depthCue,
             backgroundStyle: backgroundStyle,
             projectionMethod: projectionMethod,
-            axisLabels: dynamicAxisLabels
+            axisLabels: dynamicAxisLabels,
+            smallestPointRadius: AtlasSceneLabels.smallestPointRadius(for: pointScale)
         )
     }
 
@@ -120,9 +122,10 @@ struct Fullscreen3DAtlasView: View {
         }
     }
 
-    /// The scene turns on Aurora and the chart stays still on Midnight, each from when it is chosen.
+    /// The scene turns on Aurora and the chart stays still on Midnight, each from when it is chosen. With Reduce Motion
+    /// on, the scene starts still too (2026-12-24); Rotate still turns it.
     private func applyStyleDefaults() {
-        autoRotate = style == .scene
+        autoRotate = style == .scene && !reduceMotion
         backgroundStyle = style == .scene ? .aurora : .midnight
     }
 
@@ -399,7 +402,7 @@ struct Fullscreen3DAtlasView: View {
                 .scaleEffect(1.5)
                 .tint(.white)
 
-            Text("Mapping semantic space…")
+            Text("Drawing the map…")
                 .font(.headline)
                 .foregroundStyle(.white.opacity(0.8))
 
@@ -486,6 +489,8 @@ struct Fullscreen3DAtlasView: View {
                     )
                     .foregroundStyle(.white)
             }
+            .accessibilityLabel("Map settings")
+            .accessibilityAddTraits(showSettings ? .isSelected : [])
         }
         .padding(.horizontal, DSSpacing.lg)
         .padding(.top, DSSpacing.md)
@@ -629,6 +634,7 @@ struct Fullscreen3DAtlasView: View {
                                     )
                                     .foregroundStyle(.white)
                             }
+                            .accessibilityAddTraits(projectionMethod == method ? .isSelected : [])
                         }
                     }
                 }
@@ -700,6 +706,7 @@ struct Fullscreen3DAtlasView: View {
                                     )
                                     .foregroundStyle(.white)
                             }
+                            .accessibilityAddTraits(backgroundStyle == style ? .isSelected : [])
                         }
                     }
                 }
@@ -745,7 +752,12 @@ struct Fullscreen3DAtlasView: View {
     private var contentKey: AtlasContentKey {
         AtlasContentKey(
             containerId: containerService.activeContainerId, documentCount: ragService.documents.count,
-            importing: ragService.isProcessing, variant: "\(projectionMethod.rawValue)|\(showsAllLibraries)")
+            importing: ragService.isProcessing, variant: "\(projectionMethod.rawValue)|\(showsAllLibraries)",
+            contents: AtlasContentKey.contents(
+                documents: ragService.documents,
+                libraries: containerService.containers.filter {
+                    showsAllLibraries || $0.id == containerService.activeContainerId
+                }))
     }
 
     private func loadData() async {
@@ -818,9 +830,17 @@ struct Fullscreen3DAtlasView: View {
         let seed = deterministicSeed(from: containerService.activeContainerId.uuidString)
         // Off the main actor: UMAP and t-SNE take seconds on a few thousand passages (`ProjectionService`).
         let method = projectionMethod
-        let coords3D = await Task.detached(priority: .userInitiated) {
+        // A detached task isn't cancelled with this one, so it is told to stop: closing the full screen would otherwise
+        // leave t-SNE or UMAP running to its end.
+        let projection = Task.detached(priority: .userInitiated) {
             ProjectionService.shared.project3D(embeddings: embeddings, method: method, seed: seed)
-        }.value
+        }
+        let coords3D = await withTaskCancellationHandler {
+            await projection.value
+        } onCancel: {
+            projection.cancel()
+        }
+        guard !Task.isCancelled else { return }
 
         // === CLUSTER MEMBERSHIP & NAMING ===
         // Cluster membership derives deterministically from embeddings via k-means.

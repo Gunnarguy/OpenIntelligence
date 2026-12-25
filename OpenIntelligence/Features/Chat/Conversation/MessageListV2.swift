@@ -20,7 +20,7 @@ struct MessageListV2: View {
     var onRegenerate: ((ChatMessage) -> Void)?
 
     /// Called when user taps "Go Deeper" to re-query with agentic mode
-    var onGoDeeper: (() -> Void)?
+    var onGoDeeper: ((ChatMessage) -> Void)?
 
     // iOS 26+: Apple Intelligence feedback callbacks
     var onThumbsUp: (() -> Void)?
@@ -30,6 +30,8 @@ struct MessageListV2: View {
     var onTranslate: ((String) -> Void)?
     /// Called when user taps Illustrate on a message
     var onIllustrate: ((String) -> Void)?
+    /// Called after a message was hidden, shown again or reported, so the conversation is saved.
+    var onMessageChanged: (() -> Void)?
     /// Supplies the library index state for a shared pipeline trace. Defaulted to nil so a host
     /// that does not pass it yields a trace without a LIBRARY STATE section rather than crashing.
     var libraryStateProvider: ((UUID) async -> String)?
@@ -57,11 +59,12 @@ struct MessageListV2: View {
         qualityMode: RAGQualityMode,
         generationStart: Date? = nil,
         onRegenerate: ((ChatMessage) -> Void)? = nil,
-        onGoDeeper: (() -> Void)? = nil,
+        onGoDeeper: ((ChatMessage) -> Void)? = nil,
         onThumbsUp: (() -> Void)? = nil,
         onThumbsDown: (() -> Void)? = nil,
         onTranslate: ((String) -> Void)? = nil,
         onIllustrate: ((String) -> Void)? = nil,
+        onMessageChanged: (() -> Void)? = nil,
         libraryStateProvider: ((UUID) async -> String)? = nil
     ) {
         _messages = messages
@@ -77,6 +80,7 @@ struct MessageListV2: View {
         self.onThumbsDown = onThumbsDown
         self.onTranslate = onTranslate
         self.onIllustrate = onIllustrate
+        self.onMessageChanged = onMessageChanged
         self.libraryStateProvider = libraryStateProvider
     }
 
@@ -96,11 +100,14 @@ struct MessageListV2: View {
                                 MessageBubbleV2(
                                     message: $message,
                                     onRegenerate: snapshot.role == .assistant ? { onRegenerate?(snapshot) } : nil,
-                                    onGoDeeper: snapshot.role == .assistant ? onGoDeeper : nil,
+                                    // Only where it can: the Mac's right-click menu shows whatever it is given.
+                                    onGoDeeper: snapshot.metadata?.canGoDeeper == true
+                                        ? { onGoDeeper?(snapshot) } : nil,
                                     onThumbsUp: snapshot.role == .assistant ? onThumbsUp : nil,
                                     onThumbsDown: snapshot.role == .assistant ? onThumbsDown : nil,
                                     onTranslate: snapshot.role == .assistant ? onTranslate : nil,
                                     onIllustrate: snapshot.role == .assistant ? onIllustrate : nil,
+                                    onMessageChanged: onMessageChanged,
                                     libraryStateProvider: libraryStateProvider,
                                     isLatestAnswer: snapshot.id == latestAnswerId
                                 )
@@ -250,12 +257,12 @@ private struct EmptyStateV2: View {
             }
 
             VStack(spacing: DSSpacing.sm) {
-                Text("Grounded chat over your library")
+                Text("Ask about your documents")
                     .scaledFont(size: 20, weight: .semibold)
                     .foregroundStyle(DSColors.primaryText)
 
                 Text(
-                    "Grounded answers over your files, with strong support for PDFs, modern Office files, text, scans, images, code, and transcriptable media."
+                    "Answers come from your own files: PDFs, modern Office files, text, scans, images, code, and the speech in audio and video."
                 )
                 .scaledFont(size: 15)
                 .foregroundStyle(DSColors.secondaryText)
@@ -309,6 +316,7 @@ private struct StreamingBubbleV2: View {
                     )
                     // Bold label bullets draw as headings here too, as in the finished answer (5.8).
                     .labelBulletsAsHeadings()
+                    .asksBeforeHiddenLinks(in: text)
 
                     if showsCheckingLabel {
                         HStack(spacing: DSSpacing.xs) {

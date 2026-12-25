@@ -6,6 +6,7 @@
 //
 
 import AppIntents
+import Foundation
 import SwiftUI
 import TipKit
 
@@ -26,17 +27,27 @@ extension SettingsView {
     /// Counts four, not seven. `enableWritingTools`, `enableSpeechAnalysis` and
     /// `enableTranslation` used to be in this list, so the badge was reporting three
     /// switches that gated nothing as if they were live capability. These four are the
-    /// ones with real consumers, and they are the four that still render as switches.
-    private var activeAIFeatureCount: Int {
-        [
-            settings.enableSmartReplies,
-            settings.enableContentTagging,
-            settings.enableSpotlightIndexing,
-            settings.enableBackgroundMaintenance,
-        ].filter { $0 }.count
+    /// ones with real consumers, and they are the four that still render as switches. Three on a Mac, which has no
+    /// background task system for Background Maintenance to use (`BackgroundTaskService` is empty there, 2026-12-24).
+    /// A switch for something that can't run here isn't counted (5.9.1).
+    private var aiFeatureSwitches: [Bool] {
+        let availability = aiFeatureAvailability
+        var switches = [settings.enableSpotlightIndexing]
+        if availability.smartReplies == nil { switches.append(settings.enableSmartReplies) }
+        if availability.contentTagging == nil { switches.append(settings.enableContentTagging) }
+        #if os(iOS)
+            switches.append(settings.enableBackgroundMaintenance)
+        #endif
+        return switches
     }
 
-    private var totalAIFeatureCount: Int { 4 }
+    private var aiFeatureAvailability: AppleFeatureAvailability {
+        .current(capabilities: deviceCapabilities, settings: settings)
+    }
+
+    private var activeAIFeatureCount: Int { aiFeatureSwitches.filter { $0 }.count }
+
+    private var totalAIFeatureCount: Int { aiFeatureSwitches.count }
 
     /// The selected model in plain words. Citation Scout answers with spans of the passages and writes nothing
     /// (`LLMModelType`: "Extractive only, no generation"); Apple's model can reach Private Cloud Compute only with
@@ -60,8 +71,12 @@ extension SettingsView {
     /// The Apple Intelligence features (2026-11-17, in Intelligence Mode's language): the four switches as compact
     /// rows, the reply count under Smart Replies, then the features that are always on as tiles. They were rows of
     /// one size with "Always on" printed at the end of seven of them, and checkboxes on the Mac.
+    /// Since 5.9.1 a feature that can't run here says why: a switch in its second line, a tile under Unavailable.
     @ViewBuilder
     var appleIntelligenceFeaturesCard: some View {
+        let availability = aiFeatureAvailability
+        let tiles = alwaysOnTiles(availability)
+        let unavailableTiles = tiles.filter { $0.unavailable != nil }
         SurfaceCard {
             SettingsSectionHeader(
                 icon: "apple.intelligence", title: "Apple Intelligence features",
@@ -73,28 +88,35 @@ extension SettingsView {
                 aiFeatureToggleRow(
                     icon: "text.bubble.fill",
                     title: "Smart Replies",
-                    subtitle: settings.showTechnicalDetails ? "Conversational follow-up suggestions" : "Suggested follow-up questions under an answer",
+                    subtitle: settings.showTechnicalDetails ? "From the answer's structure, and from Apple's model" : "Suggested follow-up questions under an answer",
+                    unavailable: availability.smartReplies,
                     isOn: $settings.enableSmartReplies
                 )
                 smartReplyCountRow
                 aiFeatureToggleRow(
                     icon: "tag.fill",
                     title: "Content Tagging",
-                    subtitle: settings.showTechnicalDetails ? "LLM-powered topic, action & object tagging" : "Labels each document's topics with Apple's model as it's added",
+                    subtitle: settings.showTechnicalDetails ? "Topics, actions, tone and objects from Apple's model" : "Labels each document's topics with Apple's model as it's added",
+                    unavailable: availability.contentTagging,
+                    locked: availability.modelNeverRuns,
                     isOn: $settings.enableContentTagging
                 )
                 aiFeatureToggleRow(
                     icon: "magnifyingglass",
                     title: "Spotlight Indexing",
-                    subtitle: settings.showTechnicalDetails ? "System-wide search integration" : "Find your documents from Spotlight search",
+                    subtitle: settings.showTechnicalDetails ? "Core Spotlight entries for documents and passages" : "Find your documents from Spotlight search",
                     isOn: $settings.enableSpotlightIndexing
                 )
-                aiFeatureToggleRow(
-                    icon: "arrow.clockwise.circle.fill",
-                    title: "Background Maintenance",
-                    subtitle: settings.showTechnicalDetails ? "Scheduled index health checks & Spotlight refresh" : "Checks the search index and refreshes Spotlight on a schedule",
-                    isOn: $settings.enableBackgroundMaintenance
-                )
+                #if os(iOS)
+                    aiFeatureToggleRow(
+                        icon: "arrow.clockwise.circle.fill",
+                        title: "Background Maintenance",
+                        subtitle: settings.showTechnicalDetails
+                            ? "Scheduled Spotlight refresh, while Spotlight Indexing is on"
+                            : "Refreshes your documents in Spotlight now and then, when the system finds a quiet moment",
+                        isOn: $settings.enableBackgroundMaintenance
+                    )
+                #endif
             }
 
             VStack(alignment: .leading, spacing: DSSpacing.xs) {
@@ -108,31 +130,54 @@ extension SettingsView {
                 // Intents and the Image Playground path are registered and live. Removing the claim would have
                 // withdrawn something true; removing the control removed something false.
                 SpecTileGrid(columns: 2) {
-                    aiFeatureTile(icon: "pencil.and.outline", title: "Writing Tools", subtitle: "Summarize, rewrite, proofread")
-                    // Voice input is the chat field's dictation button (`VoiceDictation`), built in 5.7; through 5.6
-                    // this line claimed it with no microphone code in the app. The Mac has the button too since the
-                    // audio-input entitlement went in (2026-10-14).
-                    aiFeatureTile(icon: "waveform", title: "Speech Analysis", subtitle: speechAnalysisSubtitle)
-                    aiFeatureTile(
-                        icon: "character.book.closed.fill", title: "Translation",
-                        subtitle: settings.showTechnicalDetails ? "Multilingual document analysis" : "Searches across languages when a library has a translation language set")
-                    aiFeatureTile(
-                        icon: "rectangle.inset.filled.and.person.filled", title: "Screen Awareness",
-                        subtitle: settings.showTechnicalDetails ? "App Intents integration via Shortcuts" : "Siri can tell which document or chat is on your screen")
-                    aiFeatureTile(
-                        icon: "photo.on.rectangle.angled", title: "Image Playground",
-                        subtitle: settings.showTechnicalDetails ? "Image Playground, seeded with document content" : "Create an image from a document's content")
-                    aiFeatureTile(
-                        icon: "lightbulb.max.fill", title: "App Tips",
-                        subtitle: settings.showTechnicalDetails ? "Contextual guidance & onboarding" : "Tips that point out features as you go")
-                    aiFeatureTile(
-                        icon: "text.book.closed.fill",
-                        // "Gazetteer" is NaturalLanguage's name for it (`NLGazetteer`), kept with Technical Details on (5.7).
-                        title: settings.showTechnicalDetails ? "Gazetteer" : "Vocabulary",
-                        subtitle: settings.showTechnicalDetails ? "Builds domain vocabulary during ingestion" : "Learns the special terms in your documents as they're added")
+                    ForEach(tiles.filter { $0.unavailable == nil }) { AlwaysOnFeatureTile(feature: $0) }
+                }
+            }
+
+            if !unavailableTiles.isEmpty {
+                VStack(alignment: .leading, spacing: DSSpacing.xs) {
+                    SettingsGroupLabel(text: "UNAVAILABLE")
+                    SpecTileGrid(columns: 2) {
+                        ForEach(unavailableTiles) { AlwaysOnFeatureTile(feature: $0) }
+                    }
                 }
             }
         }
+    }
+
+    /// The features with no switch. The word lists an import learns had a tile here through 5.9 and don't any more: no
+    /// answer mode that runs with Apple's model reads them (2026-12-24).
+    private func alwaysOnTiles(_ availability: AppleFeatureAvailability) -> [AlwaysOnFeature] {
+        let technical = settings.showTechnicalDetails
+        // From iOS and macOS 27 Apple makes the picture on Private Cloud Compute (`IllustrateGate`).
+        let pictureSubtitle =
+            IllustrateGate.systemUsesPrivateCloudCompute
+            ? (technical
+                ? "Up to \(IllustrateGate.sourceLimit.formatted()) characters of an answer and a few words picked from them go to Private Cloud Compute, if you allow it"
+                : "Makes a picture from an answer in Private Cloud Compute, if you allow it")
+            : (technical ? "Image Playground's on-device styles, seeded with an answer's text" : "Makes a picture from an answer on this device")
+        return [
+            AlwaysOnFeature(
+                icon: "pencil.and.outline", title: "Writing Tools", subtitle: "Summarize, rewrite, proofread",
+                unavailable: availability.writingTools),
+            // Voice input is the chat field's dictation button (`VoiceDictation`), built in 5.7; through 5.6
+            // this line claimed it with no microphone code in the app. The Mac has the button too since the
+            // audio-input entitlement went in (2026-10-14).
+            AlwaysOnFeature(icon: "waveform", title: "Speech Analysis", subtitle: speechAnalysisSubtitle),
+            AlwaysOnFeature(
+                icon: "character.book.closed.fill", title: "Translation",
+                subtitle: technical ? "The question and passages are translated for search" : "Searches across languages when a library has a translation language set"),
+            AlwaysOnFeature(
+                icon: "rectangle.inset.filled.and.person.filled", title: "Screen Awareness",
+                subtitle: technical ? "On-screen documents and chats, through App Intents" : "Siri can tell which document or chat is on your screen",
+                unavailable: availability.screenAwareness),
+            AlwaysOnFeature(
+                icon: "photo.on.rectangle.angled", title: "Image Playground", subtitle: pictureSubtitle,
+                unavailable: availability.imagePlayground),
+            AlwaysOnFeature(
+                icon: "lightbulb.max.fill", title: "App Tips",
+                subtitle: technical ? "TipKit tips on the app's own controls" : "Tips that point out features as you go"),
+        ]
     }
 
     /// How many suggestions Smart Replies shows, under its switch; dimmed while Smart Replies is off.
@@ -383,24 +428,29 @@ extension SettingsView {
         }
     }
 
-    /// A switch, as a compact row in Intelligence Mode's type: the symbol, the name, one line under it.
+    /// A switch, as a compact row in Intelligence Mode's type: the symbol, the name, one line under it. `unavailable` is
+    /// why the feature can't run now, shown in place of that line. `locked` draws the switch off and fixed, and leaves
+    /// the saved choice alone.
     @ViewBuilder
     private func aiFeatureToggleRow(
         icon: String,
         title: String,
         subtitle: String,
+        unavailable: String? = nil,
+        locked: Bool = false,
         isOn: Binding<Bool>
     ) -> some View {
+        let active = isOn.wrappedValue && unavailable == nil
         HStack(alignment: .center, spacing: DSSpacing.xs) {
             Image(systemName: icon)
                 .scaledFont(size: 11, weight: .semibold)
-                .foregroundStyle(isOn.wrappedValue ? Color.accentColor : Color.secondary)
+                .foregroundStyle(active ? Color.accentColor : Color.secondary)
                 .frame(width: 16)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
                     .scaledFont(size: 12, weight: .semibold)
-                    .foregroundStyle(isOn.wrappedValue ? Color.primary : Color.secondary)
-                Text(subtitle)
+                    .foregroundStyle(active ? Color.primary : Color.secondary)
+                Text(unavailable ?? subtitle)
                     .scaledFont(size: SettingsStatusPanel.minimumTextSize)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -408,8 +458,9 @@ extension SettingsView {
             Spacer(minLength: DSSpacing.sm)
             // The title is the switch's name for VoiceOver; `labelsHidden()` keeps it off the screen (5.7). A switch
             // on the Mac too, where a toggle defaults to a checkbox.
-            Toggle(title, isOn: isOn)
+            Toggle(title, isOn: locked ? .constant(false) : isOn)
                 .labelsHidden()
+                .disabled(locked)
                 .toggleStyle(.switch)
                 #if os(macOS)
                     .controlSize(.small)
@@ -421,27 +472,34 @@ extension SettingsView {
         }
     }
 
-    /// A feature that is always on, as a tile (`AlwaysOnFeatureTile`).
-    private func aiFeatureTile(icon: String, title: String, subtitle: String) -> some View {
-        AlwaysOnFeatureTile(icon: icon, title: title, subtitle: subtitle)
-    }
-
 }
 
-/// A feature that is always on, as a tile on the neutral fill every Settings block uses. Its own view, so it reads the
-/// colour scheme itself: a pushed Settings page is drawn from a copy of `SettingsView` whose environment is fixed at push.
-private struct AlwaysOnFeatureTile: View {
+/// A feature with no switch. `unavailable` is why it can't run now, and nil when it can.
+private struct AlwaysOnFeature: Identifiable {
     let icon: String
     let title: String
     let subtitle: String
+    var unavailable: String?
+
+    var id: String { title }
+}
+
+/// A feature that is always on, or can't run here, as a tile on the neutral fill every Settings block uses. Its own view,
+/// so it reads the colour scheme itself: a pushed Settings page is drawn from a copy of `SettingsView` whose environment
+/// is fixed at push.
+private struct AlwaysOnFeatureTile: View {
+    let feature: AlwaysOnFeature
     @Environment(\.colorScheme) private var colorScheme
+
+    private var runs: Bool { feature.unavailable == nil }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("\(Text(Image(systemName: icon)).foregroundStyle(Color.accentColor)) \(title)")
+            Text("\(Text(Image(systemName: feature.icon)).foregroundStyle(runs ? Color.accentColor : Color.secondary)) \(feature.title)")
                 .scaledFont(size: 11, weight: .semibold)
+                .foregroundStyle(runs ? Color.primary : Color.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Text(subtitle)
+            Text(feature.unavailable ?? feature.subtitle)
                 .scaledFont(size: SettingsStatusPanel.minimumTextSize)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -454,6 +512,7 @@ private struct AlwaysOnFeatureTile: View {
                 .fill(SettingsStatusPanel.blockFill(dark: colorScheme == .dark))
         )
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(title), always on. \(subtitle)")
+        .accessibilityLabel(
+            "\(feature.title), \(runs ? "always on" : "unavailable"). \(feature.unavailable ?? feature.subtitle)")
     }
 }

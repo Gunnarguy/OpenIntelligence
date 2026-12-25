@@ -169,6 +169,10 @@ struct UnifiedMetricsBar: View {
     @State var panelContentHeight: CGFloat = 0
     /// Where the panel's top is on screen, so a drag cannot take its handle under the composer and tab bar (5.8).
     @State var panelTop: CGFloat = 0
+    #if os(iOS)
+        /// The window the bar is in, for its height. With two on an iPad the panel took the other's (2026-12-24).
+        @State var panelWindow = PanelWindow()
+    #endif
     @State var baseHeight: CGFloat = 0
     @State var dragOffset: CGFloat = 0
     @State var isDragging: Bool = false
@@ -255,6 +259,9 @@ struct UnifiedMetricsBar: View {
                 mainCompactStrip
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Answer stats")
+            .accessibilityValue(spokenStats)
+            .accessibilityAddTraits(isProcessing ? .updatesFrequently : [])
 
             // Expanded detail panel
             if showExpandedDetails {
@@ -268,6 +275,14 @@ struct UnifiedMetricsBar: View {
         .animation(DSAnimations.snappySpring, value: showExpandedDetails)
         .animation(DSAnimations.fastEase, value: execution)
         .animation(DSAnimations.fastEase, value: stage)
+        #if os(iOS)
+            .background {
+                PanelWindowReader(holder: panelWindow)
+                    .frame(width: 0, height: 0)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        #endif
     }
 
     // MARK: - Helpers

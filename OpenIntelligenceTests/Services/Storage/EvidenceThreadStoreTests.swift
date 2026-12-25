@@ -242,6 +242,32 @@ final class EvidenceThreadStoreTests: XCTestCase {
         XCTAssertTrue(try moved.listThreads(containerId: library).isEmpty, "a copy on its way back stays hidden")
     }
 
+    /// 5.8 and 5.9 could give two libraries' conversations one id. Deleting one of them leaves the other, in the list
+    /// and in what sync reads, and any other deletion is recorded as every version since 5.7 reads it.
+    func testDeletingAConversationLeavesAnotherLibrarysOfTheSameId() throws {
+        let scratch = try makeScratch()
+        let root = scratch.appendingPathComponent("OpenIntelligence/EvidenceThreads", isDirectory: true)
+        let threads = EvidenceThreadStore(root: root, legacyRoots: [])
+        let kept = UUID()
+        let cleared = UUID()
+        let id = UUID()
+        try threads.saveThread(EvidenceThread(id: id, containerId: kept, title: "Kept"))
+        try threads.saveThread(EvidenceThread(id: id, containerId: cleared, title: "Deleted"))
+
+        try threads.deleteThread(id: id, containerId: cleared)
+
+        XCTAssertEqual(try threads.listThreads(containerId: kept).map(\.title), ["Kept"])
+        XCTAssertFalse(threads.isDeleted(id, in: kept))
+        XCTAssertTrue(threads.isDeleted(id, in: cleared))
+        let entries = threads.deletedThreadIDs()
+        XCTAssertFalse(EvidenceThreadStore.isDeleted(id.uuidString, in: [kept], entries: entries))
+        XCTAssertTrue(EvidenceThreadStore.isDeleted(id.uuidString, in: [UUID(), cleared], entries: entries))
+
+        // Nothing shares the id any more, so the last one is recorded by its id alone.
+        try threads.deleteThread(id: id, containerId: kept)
+        XCTAssertTrue(threads.deletedThreadIDs().contains(id.uuidString))
+    }
+
     /// Sync joins the deleted conversations of this device and of iCloud, and writes the whole list to both.
     func testSyncJoinsTheDeletedConversationsOfBothSides() throws {
         let scratch = try makeScratch()

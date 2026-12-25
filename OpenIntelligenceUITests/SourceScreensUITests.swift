@@ -29,7 +29,7 @@ final class SourceScreensUITests: XCTestCase {
     @MainActor
     private func launch(_ arguments: [String]) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments += ["--screenshot", "-showSiliconHUD", "NO"] + arguments
+        app.launchArguments += ["-uiTesting", "YES", "--screenshot", "-showSiliconHUD", "NO"] + arguments
         app.launch()
         answerSystemPrompts()
         // The first launch of a new simulator shows the first-run screen once.

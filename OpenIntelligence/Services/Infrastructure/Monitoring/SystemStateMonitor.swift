@@ -5,7 +5,7 @@
 //  Centralized real-time monitoring of all device state metrics.
 //  Exposes every relevant Apple API metric for transparency.
 //
-//  NOW WITH REAL CPU UTILIZATION via Mach APIs (same as Xcode Energy Impact)
+//  CPU use is measured by the system: this process's CPU time, and the ticks of every core (`MachCPUMonitor`).
 //
 
 import Combine
@@ -51,7 +51,7 @@ struct SystemStateSnapshot: Sendable, Equatable {
     /// on iOS 26.
     let systemPrefersReducedResourceUsage: Bool
 
-    // REAL CPU Utilization (via Mach APIs - same as Xcode Energy Impact)
+    // Measured CPU use (`MachCPUMonitor`)
     let systemCpuUsage: Double  // System-wide CPU % (0.0-100.0)
     let processCpuUsage: Double  // Our app's CPU % (0.0-100.0)
 
@@ -145,14 +145,11 @@ struct SystemStateSnapshot: Sendable, Equatable {
 
 // MARK: - Real CPU Monitoring via Mach APIs
 
-/// Measures REAL CPU utilization using the same APIs Xcode Energy Impact uses
-/// This is NOT simulated - it's actual kernel-level CPU accounting
+/// CPU use from the system's own accounting: nothing here is estimated.
 enum MachCPUMonitor {
 
     // Track previous CPU ticks for delta calculation
     private static var previousSystemTicks: (user: UInt64, system: UInt64, idle: UInt64, nice: UInt64)?
-    private static var previousProcessTime: UInt64?
-    private static var previousMeasureTime: CFAbsoluteTime?
 
     /// Get system-wide CPU usage (0.0-100.0) - same metric as Xcode shows
     /// Uses host_statistics to get CPU ticks across all cores
@@ -201,39 +198,35 @@ enum MachCPUMonitor {
         return min(100.0, max(0.0, usage))
     }
 
-    /// Get this app's process CPU usage (0.0-100.0)
-    /// Uses task_info to get actual CPU time consumed by our process
-    static func getProcessCPUUsage() -> Double {
-        var taskInfo = task_basic_info()
-        // TASK_BASIC_INFO_COUNT macro not available in Swift - calculate manually
-        var count = mach_msg_type_number_t(MemoryLayout<task_basic_info>.size / MemoryLayout<natural_t>.size)
+    /// The CPU time every thread of this process has used, in microseconds. `task_info`'s basic flavors, read through
+    /// 5.9, count only the threads that have ended, so the X-Ray's CPU figure stayed near 0% while a long-lived thread
+    /// worked and jumped when it ended (2026-12-24).
+    nonisolated static func processCPUTimeMicroseconds() -> UInt64 {
+        clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) / 1_000
+    }
 
-        let result = withUnsafeMutablePointer(to: &taskInfo) { ptr in
-            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
-                task_info(mach_task_self_, task_flavor_t(TASK_BASIC_INFO), intPtr, &count)
-            }
-        }
+    /// Where a caller's last reading of the process's CPU use ended. Each caller keeps its own, so two callers do not cut
+    /// each other's reading short.
+    struct ProcessCPUBaseline {
+        let cpuTimeUs: UInt64
+        let measuredAt: CFAbsoluteTime
+    }
 
-        guard result == KERN_SUCCESS else { return 0.0 }
-
-        // CPU time = user time + system time (in microseconds)
-        let userTimeUs = UInt64(taskInfo.user_time.seconds) * 1_000_000 + UInt64(taskInfo.user_time.microseconds)
-        let systemTimeUs = UInt64(taskInfo.system_time.seconds) * 1_000_000 + UInt64(taskInfo.system_time.microseconds)
-        let totalCPUTimeUs = userTimeUs + systemTimeUs
-
+    /// Get this app's process CPU usage (0.0-100.0) since the caller's last reading; 0 on its first.
+    static func getProcessCPUUsage(since baseline: inout ProcessCPUBaseline?) -> Double {
+        let totalCPUTimeUs = processCPUTimeMicroseconds()
         let now = CFAbsoluteTimeGetCurrent()
 
-        guard let prevTime = previousProcessTime, let prevMeasure = previousMeasureTime else {
+        guard let previous = baseline else {
             // First call - store baseline
-            previousProcessTime = totalCPUTimeUs
-            previousMeasureTime = now
+            baseline = ProcessCPUBaseline(cpuTimeUs: totalCPUTimeUs, measuredAt: now)
             return 0.0
         }
 
         // Same trap as the system ticks above: UInt64 subtraction, and CPU time is only
         // monotonic until it isn't.
-        let cpuDeltaUs = Double(totalCPUTimeUs >= prevTime ? totalCPUTimeUs - prevTime : 0)
-        let wallDeltaUs = (now - prevMeasure) * 1_000_000  // Convert to microseconds
+        let cpuDeltaUs = Double(totalCPUTimeUs >= previous.cpuTimeUs ? totalCPUTimeUs - previous.cpuTimeUs : 0)
+        let wallDeltaUs = (now - previous.measuredAt) * 1_000_000  // Convert to microseconds
 
         guard wallDeltaUs > 0 else { return 0.0 }
 
@@ -242,8 +235,7 @@ enum MachCPUMonitor {
         let usage = (cpuDeltaUs / wallDeltaUs) * 100.0 / Double(processorCount)
 
         // Update baseline
-        previousProcessTime = totalCPUTimeUs
-        previousMeasureTime = now
+        baseline = ProcessCPUBaseline(cpuTimeUs: totalCPUTimeUs, measuredAt: now)
 
         return min(100.0, max(0.0, usage))
     }
@@ -251,8 +243,6 @@ enum MachCPUMonitor {
     /// Reset baselines (call when app comes to foreground)
     static func reset() {
         previousSystemTicks = nil
-        previousProcessTime = nil
-        previousMeasureTime = nil
     }
 }
 
@@ -391,6 +381,8 @@ final class SystemStateMonitor: ObservableObject {
 
     // MARK: - Private Helpers
 
+    private static var processCPUBaseline: MachCPUMonitor.ProcessCPUBaseline?
+
     private static func captureState() -> SystemStateSnapshot {
         let processInfo = ProcessInfo.processInfo
 
@@ -506,9 +498,8 @@ final class SystemStateMonitor: ObservableObject {
         let optimizationLevel = optimizer.currentOptimizationLevel
         let isConstrained = optimizer.currentState.isConstrained
 
-        // REAL CPU Utilization via Mach APIs (same as Xcode Energy Impact)
         let systemCpuUsage = MachCPUMonitor.getSystemCPUUsage()
-        let processCpuUsage = MachCPUMonitor.getProcessCPUUsage()
+        let processCpuUsage = MachCPUMonitor.getProcessCPUUsage(since: &processCPUBaseline)
 
         return SystemStateSnapshot(
             thermalState: thermal,

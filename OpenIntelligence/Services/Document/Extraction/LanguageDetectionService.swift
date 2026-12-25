@@ -65,14 +65,15 @@ final class LanguageDetectionService {
     // MARK: - Query Language Detection
 
     /// Detect the language of a query string
-    /// Returns .english for very short queries (< 5 words) to avoid false positives
+    /// A query of fewer than five words counts as English unless the recognizer is sure of another language
     func detectQueryLanguage(_ query: String) -> DetectedLanguage {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Very short queries default to English (language detection unreliable)
-        let wordCount = trimmed.components(separatedBy: .whitespaces).count
-        if wordCount < 5 {
-            return .english
+        // Japanese, Chinese and Thai have no spaces, so a whole paragraph can be one "word". Through 5.9 every short query
+        // was called English, and none was translated (2026-12-24).
+        if trimmed.components(separatedBy: .whitespaces).count < 5 {
+            let detected = detectText(trimmed)
+            return detected.isConfident ? detected : .english
         }
 
         // Check cache
@@ -220,24 +221,5 @@ final class LanguageDetectionService {
         }
 
         return samples
-    }
-
-    // MARK: - Embedding Language Matching
-
-    /// Check if NLEmbedding supports a language
-    func isEmbeddingSupported(for language: DetectedLanguage) -> Bool {
-        // NLEmbedding.supportedLanguages returns available embedding models
-        // Most common: English, Spanish, French, German, Italian, Portuguese, etc.
-        return NLEmbedding.wordEmbedding(for: language.code) != nil
-    }
-
-    /// Get best embedding language for a detected language
-    /// Falls back to English if language not supported
-    func bestEmbeddingLanguage(for detected: DetectedLanguage) -> NLLanguage {
-        if isEmbeddingSupported(for: detected) {
-            return detected.code
-        }
-        // Fall back to English
-        return .english
     }
 }

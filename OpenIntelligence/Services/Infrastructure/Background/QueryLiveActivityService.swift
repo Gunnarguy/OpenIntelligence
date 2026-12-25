@@ -124,7 +124,7 @@
             let final = QueryLiveActivityAttributes.ContentState(
                 progress: success ? 1 : latest.progress,
                 title: success ? "Answer ready" : "Stopped",
-                subtitle: success ? "Open OpenIntelligence to read it." : "The answer did not finish.",
+                subtitle: success ? "Open OpenIntelligence to read it." : "The answer didn't finish.",
                 finished: true, tintHex: LiveActivityTint.currentHex())
             Task {
                 await activity.end(

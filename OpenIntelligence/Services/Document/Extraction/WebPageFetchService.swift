@@ -35,11 +35,12 @@ nonisolated enum WebPageFetchService {
                 return "Only http and https addresses can be saved."
             case .httpStatus(let code):
                 return "The site answered with status \(code)."
-            case .tooLarge(let bytes):
+            case .tooLarge:
+                // With no size: a download is stopped at the limit, so the whole size isn't always known.
                 return
-                    "That is \(bytes / 1_048_576) MB, over the limit (\(maxHTMLBytes / 1_048_576) MB for a web page, \(maxBytes / 1_048_576) MB for a file)."
+                    "That is over the limit (\(maxHTMLBytes / 1_048_576) MB for a web page, \(maxBytes / 1_048_576) MB for a file)."
             case .unsupportedContent(let type):
-                return "The address returned \(type), which cannot be imported from a link."
+                return "The address returned \(type), which can't be imported from a link."
             case .noReadableText:
                 return "The page has no readable text without running its scripts."
             }
@@ -140,7 +141,7 @@ nonisolated enum WebPageFetchService {
         }
 
         // A link straight to a file the import path already reads is saved as that file.
-        if let fileExtension = importableExtension(mime: mime, pathExtension: pathExtension) {
+        if let fileExtension = importableExtension(mime: mime, pathExtension: pathExtension, data: data) {
             let stem = finalURL.deletingPathExtension().lastPathComponent
             return Fetched(
                 fileName: fileName(
@@ -151,8 +152,16 @@ nonisolated enum WebPageFetchService {
         throw FetchError.unsupportedContent(mime.isEmpty ? "an unknown type" : mime)
     }
 
-    private static func importableExtension(mime: String, pathExtension: String) -> String? {
+    private static func importableExtension(mime: String, pathExtension: String, data: Data) -> String? {
         switch mime {
+        // Types that only say "some file", which many sites send for a PDF or a Word file.
+        case "", "application/octet-stream", "binary/octet-stream", "application/x-download":
+            if data.starts(with: Data("%PDF-".utf8)) { return "pdf" }
+            return ["pdf", "docx", "xlsx", "pptx", "md", "csv", "json", "jsonl", "txt"].contains(pathExtension)
+                ? pathExtension : nil
+        case "application/vnd.openxmlformats-officedocument.wordprocessingml.document": return "docx"
+        case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": return "xlsx"
+        case "application/vnd.openxmlformats-officedocument.presentationml.presentation": return "pptx"
         case "application/pdf": return "pdf"
         case "text/plain":
             return ["md", "markdown", "csv", "json", "jsonl", "ndjson"].contains(pathExtension) ? pathExtension : "txt"
@@ -374,7 +383,9 @@ nonisolated enum WebPageFetchService {
         _ content: String, ordered: Bool, attributes listAttributes: String, expand: (String) -> String
     ) -> String {
         func number(_ name: String, in attributes: String) -> Int? {
+            // Held to a size that can still be counted on from.
             firstMatch("(?:^|\\s)\(name)\\s*=\\s*[\"']?\\s*(-?[0-9]+)", in: attributes).flatMap { Int($0) }
+                .map { min(max($0, -1_000_000_000), 1_000_000_000) }
         }
         var next = ordered ? number("start", in: listAttributes) ?? 1 : 0
         var lines: [String] = []

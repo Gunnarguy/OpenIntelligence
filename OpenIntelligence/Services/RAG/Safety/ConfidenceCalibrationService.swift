@@ -282,20 +282,3 @@ final class ConfidenceCalibrationService: Sendable {
         }
     }
 }
-
-// MARK: - Batch Calibration
-
-extension ConfidenceCalibrationService {
-    /// Calibrate multiple answer candidates and rank by confidence
-    func rankByConfidence(
-        candidates: [(chunks: [RetrievedChunk], answer: String)],
-        isTouchyQuery: Bool = false
-    ) -> [(answer: String, confidence: CalibratedConfidence)] {
-        candidates
-            .map { candidate in
-                let confidence = calibrate(chunks: candidate.chunks, isTouchyQuery: isTouchyQuery)
-                return (answer: candidate.answer, confidence: confidence)
-            }
-            .sorted { $0.confidence.probability > $1.confidence.probability }
-    }
-}

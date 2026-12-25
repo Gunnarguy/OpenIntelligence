@@ -12,8 +12,8 @@ import Foundation
 /// none. Whatever is given is stored in the imported-documents folder first and then queued, the
 /// way the document picker does it, and the action returns the names of the files it queued. When
 /// one of several things cannot be stored, the rest are still queued and the action fails with a
-/// message naming both. The import itself runs after the action returns, so a plan's document
-/// limit or an unreadable file is reported in the app, not to the shortcut.
+/// message naming both. A plan with no room left is refused before anything is stored. The import
+/// itself runs after the action returns, so an unreadable file is reported in the app, not to the shortcut.
 @available(iOS 26.0, macOS 26.0, *)
 struct AddToLibraryIntent: AppIntent {
     static var title: LocalizedStringResource = "Add to Library"
@@ -73,6 +73,9 @@ struct AddToLibraryIntent: AppIntent {
                         "That library isn't on this device yet. Try again once it has arrived.", kind: .itemNotFound)
                 }
             }
+
+            try await IntentSupport.refuseIfPlanIsFull(
+                adding: link == nil && note.isEmpty ? file : nil, to: library?.id)
 
             var stored: [URL] = []
             var failures: [String] = []

@@ -2,7 +2,7 @@
 //  SpotlightItemsTests.swift
 //  OpenIntelligenceTests
 //
-//  Documents and libraries are Spotlight's app items, and their entries last (5.7).
+//  What the Spotlight entries of documents and libraries say, and that they last (5.7).
 //
 
 import AppIntents

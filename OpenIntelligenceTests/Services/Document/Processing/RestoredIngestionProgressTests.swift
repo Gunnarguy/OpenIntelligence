@@ -59,7 +59,7 @@ final class RestoredIngestionProgressTests: XCTestCase {
         let restored = Restored(pagesCompleted: 150, totalPages: 210, chunksIndexed: 3_400)
         XCTAssertEqual(
             restored.detail,
-            "Paused after app restart — 150 of 210 pages already indexed, resuming from there"
+            "Paused after app restart. 150 of 210 pages are already indexed, and it resumes from there"
         )
     }
 
@@ -69,7 +69,7 @@ final class RestoredIngestionProgressTests: XCTestCase {
         let restored = Restored(pagesCompleted: 150, totalPages: nil, chunksIndexed: 3_400)
         XCTAssertEqual(
             restored.detail,
-            "Paused after app restart — 150 pages already indexed, resuming from there"
+            "Paused after app restart. 150 pages are already indexed, and it resumes from there"
         )
     }
 
@@ -77,7 +77,7 @@ final class RestoredIngestionProgressTests: XCTestCase {
         let restored = Restored(pagesCompleted: 1, totalPages: nil, chunksIndexed: 8)
         XCTAssertEqual(
             restored.detail,
-            "Paused after app restart — 1 page already indexed, resuming from there"
+            "Paused after app restart. 1 page is already indexed, and it resumes from there"
         )
     }
 
@@ -153,7 +153,7 @@ final class RestoredIngestionProgressTests: XCTestCase {
         XCTAssertNil(restored.fraction)
         XCTAssertEqual(
             restored.detail,
-            "Paused after app restart — 150 pages already indexed, resuming from there"
+            "Paused after app restart. 150 pages are already indexed, and it resumes from there"
         )
     }
 

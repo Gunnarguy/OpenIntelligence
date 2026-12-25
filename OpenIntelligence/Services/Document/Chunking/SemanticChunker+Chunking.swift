@@ -366,6 +366,7 @@ nonisolated extension SemanticChunker {
                                 chunkIndex: chunkIndex,
                                 documentId: documentId,
                                 range: currentPosition..<text.endIndex,
+                                previousEnd: coveredUpTo,
                                 startOffset: positionOffset,
                                 in: text,
                                 sections: sections,
@@ -462,6 +463,7 @@ nonisolated extension SemanticChunker {
                     chunkIndex: chunkIndex,
                     documentId: documentId,
                     range: chunkRange,
+                    previousEnd: coveredUpTo,
                     startOffset: positionOffset,
                     in: text,
                     sections: sections,
@@ -684,6 +686,7 @@ nonisolated extension SemanticChunker {
         var chunks: [EnhancedChunk] = []
         var currentPosition = text.startIndex
         var positionOffset = 0
+        var coveredUpTo = text.startIndex
         var chunkIndex = 0
         let maxChunks = chunkLimit
 
@@ -701,6 +704,7 @@ nonisolated extension SemanticChunker {
                                 chunkIndex: chunkIndex,
                                 documentId: documentId,
                                 range: currentPosition ..< text.endIndex,
+                                previousEnd: coveredUpTo,
                                 startOffset: positionOffset,
                                 in: text,
                                 sections: sections,
@@ -740,6 +744,7 @@ nonisolated extension SemanticChunker {
                     chunkIndex: chunkIndex,
                     documentId: documentId,
                     range: chunkRange,
+                    previousEnd: coveredUpTo,
                     startOffset: positionOffset,
                     in: text,
                     sections: sections,
@@ -758,6 +763,7 @@ nonisolated extension SemanticChunker {
                     embedding: nil
                 ))
 
+                coveredUpTo = max(coveredUpTo, chunkRange.upperBound)
                 let nextPosition = advancePosition(
                     from: currentPosition,
                     chunkEnd: chunkRange.upperBound,

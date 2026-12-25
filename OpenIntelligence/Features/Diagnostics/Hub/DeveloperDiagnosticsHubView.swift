@@ -10,12 +10,14 @@ import SwiftUI
 struct DeveloperDiagnosticsHubView: View {
     @ObservedObject var ragService: RAGService
     @EnvironmentObject private var settings: SettingsStore
-    @AppStorage("loggingLevel") private var loggingLevelRaw: Int = LoggingConfiguration.Level.info.rawValue
-    @AppStorage("enablePipelineLogs") private var enablePipelineLogs: Bool = true
-    @AppStorage("enablePerformanceLogs") private var enablePerformanceLogs: Bool = true
-    @AppStorage("enableLLMLogs") private var enableLLMLogs: Bool = true
-    @AppStorage("enableStreamingLogs") private var enableStreamingLogs: Bool = false
-    @AppStorage("enableVectorDBLogs") private var enableVectorDBLogs: Bool = true
+    // What logging is doing now (`readLoggingSettings`), for this launch only. These were saved, and nothing read them
+    // back at the next launch (2026-12-24).
+    @State private var loggingLevelRaw: Int = LoggingConfiguration.Level.info.rawValue
+    @State private var enablePipelineLogs = true
+    @State private var enablePerformanceLogs = true
+    @State private var enableLLMLogs = true
+    @State private var enableStreamingLogs = false
+    @State private var enableVectorDBLogs = true
     @State private var pccCapability: FoundationModelCapabilitySnapshot?
 
     var body: some View {
@@ -43,7 +45,7 @@ struct DeveloperDiagnosticsHubView: View {
                 // (`RAGService+QueryAnswer.swift:733`).
                 Text(
                     "Pipeline Trace shows chunk flow through RAG stages. Force Reasoning Chain applies to Standard "
-                        + "answers only, on Apple's model, and runs several sessions only when the question is not "
+                        + "answers only, on Apple's model, and runs several sessions only when the question isn't "
                         + "simple or trivial, Evidence-First is off, the best match scores 0.30 or more, and at least "
                         + "three passages and more than 900 characters of context were included. Deep Think and Maximum are "
                         + "unaffected."
@@ -120,6 +122,8 @@ struct DeveloperDiagnosticsHubView: View {
                 .onChange(of: loggingLevelRaw) { _, _ in applyLoggingSettings() }
             } header: {
                 Text("Console Logging")
+            } footer: {
+                Text("The level and the categories last until the app closes.")
             }
 
             // Log Categories (collapsed by default)
@@ -305,7 +309,7 @@ struct DeveloperDiagnosticsHubView: View {
     /// Show what logging is actually doing right now, without changing it.
     ///
     /// This runs on appear and deliberately reads rather than writes. It used to call
-    /// `applyLoggingSettings()` instead, which pushed this screen's `@AppStorage` defaults into
+    /// `applyLoggingSettings()` instead, which pushed this screen's own defaults into
     /// the live configuration and made logging strictly worse the first time anyone opened the
     /// screen: a Debug build starts at `.verbose` with all thirteen categories on, and the
     /// defaults here are `.info` with five, of which `streaming` is off. Two levels and eight

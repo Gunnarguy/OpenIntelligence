@@ -406,7 +406,7 @@ extension StructuredAnswer {
             let adjustedClaimConfidence = calibratedClaimConfidence(claimConfidence, verification: verification)
 
             if evidenceIds.isEmpty {
-                _ = builder.addMissing("Support not found for: \(gapQuote(claim.claim))")
+                _ = builder.addMissing(noSupportGap(claim.claim))
             }
 
             _ = builder.addClaim(
@@ -536,13 +536,13 @@ extension StructuredAnswer {
                 claimConfidence = min(1.0, max(0.25, (evidenceConfidence * 0.6) + (structuredConfidence * 0.4)))
             } else if !claim.citations.isEmpty {
                 claimConfidence = min(0.55, max(0.2, evidenceConfidence))
-                _ = builder.addMissing("Citation could not be resolved for: \(gapQuote(claim.claim))")
+                _ = builder.addMissing(unresolvedCitationGap(claim.claim))
             } else if !supportingChunks.isEmpty {
                 claimConfidence = min(0.6, max(0.2, (evidenceConfidence * 0.7) + (structuredConfidence * 0.3)))
-                _ = builder.addMissing("Claim missing citation: \(gapQuote(claim.claim))")
+                _ = builder.addMissing(missingCitationGap(claim.claim))
             } else {
                 claimConfidence = min(0.35, max(0.15, structuredConfidence * 0.5))
-                _ = builder.addMissing("Support not found for: \(gapQuote(claim.claim))")
+                _ = builder.addMissing(noSupportGap(claim.claim))
             }
 
             let verification = claimVerification(for: claim.claim, in: verificationResult)
@@ -678,6 +678,7 @@ extension StructuredAnswer {
     nonisolated private static func isExtractiveClaim(_ claim: String, evidence: [RetrievedChunk], answerIntent: AnswerIntent) -> Bool {
         guard answerIntent.isExtractiveFirst else { return false }
         let normalizedClaim = normalizeForMatch(claim)
+        guard !normalizedClaim.isEmpty else { return false }
         return evidence.contains { chunk in
             let content = chunk.chunk.contextText
             return normalizeForMatch(content).contains(normalizedClaim)
@@ -739,6 +740,37 @@ extension StructuredAnswer {
         // A cut that lands on a space keeps the word that ends there (review, 2026-10-20).
         let end = claim[cut] == " " ? cut : (claim[..<cut].lastIndex(of: " ") ?? cut)
         return claim[..<end].trimmingCharacters(in: CharacterSet(charactersIn: " ,;:")) + "\u{2026}"
+    }
+
+    /// The Information Gaps line for a claim the gates found no support for.
+    nonisolated static func unsupportedClaimGap(_ claim: String) -> String {
+        "Verification couldn't support claim: \(gapQuote(claim))"
+    }
+
+    /// The other three lines a claim can get, for its evidence and its citation.
+    nonisolated static func noSupportGap(_ claim: String) -> String { "Support not found for: \(gapQuote(claim))" }
+    nonisolated static func unresolvedCitationGap(_ claim: String) -> String {
+        "Citation couldn't be resolved for: \(gapQuote(claim))"
+    }
+    nonisolated static func missingCitationGap(_ claim: String) -> String {
+        "Claim missing citation: \(gapQuote(claim))"
+    }
+
+    /// `missing` without what the card already says (5.9.1): the lines that name a claim Fact Check lists as not found,
+    /// matched as a claim is matched to its verdict, and in a refusal the reason its own text gives. `missing` itself
+    /// keeps them: the SDK returns it as warnings, and its callers get no claims list.
+    nonisolated var gapsBesideFactCheck: [String] {
+        let lines = [
+            Self.unsupportedClaimGap, Self.noSupportGap, Self.unresolvedCitationGap, Self.missingCitationGap,
+        ]
+        let listed = Set(
+            claims.filter { $0.verificationVerdict == .unsupported }
+                .flatMap { claim in lines.map { Self.normalizeForMatch($0(claim.claim)) } })
+        let refusal = refuse ? Self.normalizeForMatch(answer) : ""
+        return missing.filter {
+            let line = Self.normalizeForMatch($0)
+            return !listed.contains(line) && (line.isEmpty || !refusal.contains(line))
+        }
     }
 
     /// A claim cut out of a bold phrase keeps one of its two markers, and Fact Check showed it as typed: the answer's
@@ -814,9 +846,14 @@ extension StructuredAnswer {
         return citations
     }
 
+    /// The key a claim is matched by. Latin text keeps a to z and digits; other scripts keep their letters, vowel signs
+    /// and digits, which through 5.9 were removed, so their claims had an empty key and no verdict (2026-12-24).
     nonisolated private static func normalizeForMatch(_ text: String) -> String {
-        text.lowercased()
-            .replacingOccurrences(of: #"[^a-z0-9]"#, with: "", options: .regularExpression)
+        text.precomposedStringWithCanonicalMapping.lowercased()
+            // The micro sign is a Greek letter to one source and a symbol to another.
+            .replacingOccurrences(of: "\u{00B5}", with: "\u{03BC}")
+            .replacingOccurrences(
+                of: #"[^a-z0-9\p{Nd}[[\p{L}\p{M}]--[\p{Latin}\p{Zyyy}\p{Zinh}]]]"#, with: "", options: .regularExpression)
     }
 
     nonisolated private static func uniqueClaims(_ claims: [String]) -> [String] {
@@ -991,7 +1028,7 @@ extension StructuredAnswer {
         }
 
         for claim in verificationResult.claimResults where claim.verdict == .unsupported {
-            _ = builder.addMissing("Verification could not support claim: \(gapQuote(claim.claim))")
+            _ = builder.addMissing(unsupportedClaimGap(claim.claim))
         }
 
         if verificationResult.shouldAbstain, let reason = verificationResult.abstainReason {
@@ -1013,6 +1050,13 @@ extension StructuredAnswer {
             || !verificationResult.claimResults.isEmpty
 
         guard hasClaimVerification else { return structuredAnswer }
+
+        // Claims in another script have been matched with their verdicts only since 2026-12-24. The check compares whole
+        // words, which misses more of them in those languages, so Fact Check marks them and the answer still stands.
+        let hasClaimInAnotherScript = structuredAnswer.claims.contains {
+            cleanClaimText($0.claim).range(of: "[A-Za-z0-9]", options: .regularExpression) == nil
+        }
+        if acceptedClaims.isEmpty, hasClaimInAnotherScript { return structuredAnswer }
 
         if acceptedClaims.isEmpty && !allowUngroundedFallback {
             let refusalReason = verificationResult.abstainReason ?? "I couldn't verify a reliable answer from the retrieved evidence."
@@ -1059,11 +1103,13 @@ extension StructuredAnswer {
             answerIntent: answerIntent
         ) ? structuredAnswer.answer : sanitizedAnswer
 
+        // Every claim is listed, with its verdict, as in Deep Think and Maximum (5.9.1). Through 5.9 the unsupported ones
+        // were left out here, while the answer shown kept their sentences, so "3 Verified" could stand under four claims.
         return StructuredAnswer(
             refuse: false,
             answerType: structuredAnswer.answerType,
             answer: resolvedAnswer,
-            claims: acceptedClaims,
+            claims: structuredAnswer.claims,
             evidence: filteredEvidence,
             missing: structuredAnswer.missing,
             debug: structuredAnswer.debug

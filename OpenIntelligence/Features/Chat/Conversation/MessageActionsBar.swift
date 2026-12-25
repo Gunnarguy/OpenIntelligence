@@ -131,6 +131,7 @@ struct MessageActionsBar: View {
                     ActionButton(icon: "doc.text.magnifyingglass", label: "Trace", color: .cyan) {
                         onExportTrace()
                     }
+                    .help(PipelineTraceExporter.contentsNote)
                 }
 
                 // Hide / Unhide (assistant only)
@@ -226,6 +227,9 @@ private struct ActionButton: View {
     let label: String
     let color: Color
     let action: () -> Void
+    // 50 by 40 at the default text size, growing with the words in it.
+    @ScaledMetric(relativeTo: .body) private var width: CGFloat = 50
+    @ScaledMetric(relativeTo: .body) private var height: CGFloat = 40
 
     var body: some View {
         Button(action: {
@@ -234,12 +238,12 @@ private struct ActionButton: View {
         }) {
             VStack(spacing: 2) {
                 Image(systemName: icon)
-                    .font(.system(size: 14, weight: .medium))
+                    .scaledFont(size: 14, weight: .medium)
                 Text(label)
-                    .font(.system(size: 9, weight: .medium))
+                    .scaledFont(size: 9, weight: .medium)
             }
             .foregroundStyle(color)
-            .frame(width: 50, height: 40)
+            .frame(width: width, height: height)
             .contentShape(Rectangle())
         }
         .buttonStyle(ActionButtonStyle())

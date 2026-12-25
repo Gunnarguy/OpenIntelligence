@@ -66,6 +66,12 @@ import Foundation
         UserDefaults.standard.removeObject(forKey: key)
     }
 
+    /// Forgets this question once its answer, or the reason there is none, is saved in the conversation. The record of a
+    /// question asked since stays.
+    static func clear(question messageId: UUID) {
+        if current?.messageId == messageId { clear() }
+    }
+
     static func save(_ record: Record) {
         if let data = try? JSONEncoder().encode(record) { UserDefaults.standard.set(data, forKey: key) }
     }

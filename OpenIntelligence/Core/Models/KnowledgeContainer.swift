@@ -78,6 +78,9 @@ struct KnowledgeContainer: Identifiable, Codable, Equatable, Sendable {
     var autoTagOnIngestion: Bool?
     var preferredTranslationLanguage: String?
     var syncMode: LibrarySyncMode
+    /// When a person last saved this library's settings (`ContainerSettingsSheet`). Sync keeps the settings of the copy
+    /// saved last. Nil in a library saved by 5.9 or earlier, and in one such a version has written since.
+    var settingsEditedAt: Date?
 
     // MARK: - Coding Keys for Migration
 
@@ -89,7 +92,7 @@ struct KnowledgeContainer: Identifiable, Codable, Equatable, Sendable {
         case retrievalConfig
         case totalDocuments, totalChunks, dbSizeBytes, lastIndexedAt
         case autoTagOnIngestion, preferredTranslationLanguage
-        case syncMode
+        case syncMode, settingsEditedAt
         // Legacy key for migration
         case strictMode
     }
@@ -99,7 +102,13 @@ struct KnowledgeContainer: Identifiable, Codable, Equatable, Sendable {
 
         id = try container.decode(UUID.self, forKey: .id)
         name = try container.decode(String.self, forKey: .name)
-        icon = try container.decode(String.self, forKey: .icon)
+        // Names the app offered through 5.9 that are not symbols, so a library given one showed no icon (2026-12-24).
+        // The replacements are what `LibraryIconSuggestionService` and `SFSymbolPicker` offer now. 5.9 takes the icon
+        // iCloud's copy has, so a device still on it settles on the new name and does not write the old one back.
+        let savedIcon = try container.decode(String.self, forKey: .icon)
+        icon =
+            ["microscope": "cross.vial", "anchor.circle.fill": "ferry.fill", "measuring.tape": "ruler.fill"][savedIcon]
+            ?? savedIcon
         colorHex = try container.decode(String.self, forKey: .colorHex)
         createdAt = try container.decode(Date.self, forKey: .createdAt)
         description = try container.decodeIfPresent(String.self, forKey: .description)
@@ -114,6 +123,7 @@ struct KnowledgeContainer: Identifiable, Codable, Equatable, Sendable {
         totalChunks = try container.decodeIfPresent(Int.self, forKey: .totalChunks) ?? 0
         dbSizeBytes = try container.decodeIfPresent(Int64.self, forKey: .dbSizeBytes) ?? 0
         lastIndexedAt = try container.decodeIfPresent(Date.self, forKey: .lastIndexedAt)
+        settingsEditedAt = try container.decodeIfPresent(Date.self, forKey: .settingsEditedAt)
 
         autoTagOnIngestion = try container.decodeIfPresent(Bool.self, forKey: .autoTagOnIngestion)
         preferredTranslationLanguage = try container.decodeIfPresent(String.self, forKey: .preferredTranslationLanguage)
@@ -156,6 +166,7 @@ struct KnowledgeContainer: Identifiable, Codable, Equatable, Sendable {
         try container.encodeIfPresent(autoTagOnIngestion, forKey: .autoTagOnIngestion)
         try container.encodeIfPresent(preferredTranslationLanguage, forKey: .preferredTranslationLanguage)
         try container.encode(syncMode, forKey: .syncMode)
+        try container.encodeIfPresent(settingsEditedAt, forKey: .settingsEditedAt)
     }
 
     init(
@@ -179,7 +190,8 @@ struct KnowledgeContainer: Identifiable, Codable, Equatable, Sendable {
         lastIndexedAt: Date? = nil,
         autoTagOnIngestion: Bool? = nil,
         preferredTranslationLanguage: String? = nil,
-        syncMode: LibrarySyncMode = .localOnly
+        syncMode: LibrarySyncMode = .localOnly,
+        settingsEditedAt: Date? = nil
     ) {
         self.id = id
         self.name = name
@@ -202,6 +214,7 @@ struct KnowledgeContainer: Identifiable, Codable, Equatable, Sendable {
         self.autoTagOnIngestion = autoTagOnIngestion
         self.preferredTranslationLanguage = preferredTranslationLanguage
         self.syncMode = syncMode
+        self.settingsEditedAt = settingsEditedAt
     }
 
     // MARK: - Factory Methods

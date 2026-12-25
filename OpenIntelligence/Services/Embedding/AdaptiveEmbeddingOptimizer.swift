@@ -303,29 +303,29 @@ actor LibraryIntelligenceCenter {
             strategy = .densePrecision
             window = 280 // Increased from 220 for more complete code blocks
             overlap = 50 // Reduced from 110 (~18% vs 50%)
-            reasons.append("Code detected → balanced windows for syntax + context")
+            reasons.append("Code found, so chunks can be smaller and keep their structure")
         } else if hasMath {
             strategy = .densePrecision
             window = 320 // Increased from 260 for complete equations
             overlap = 55
-            reasons.append("Mathematical notation → larger chunks for complete derivations")
+            reasons.append("Math found, so chunks can be smaller and keep their structure")
         } else if structuredRatio > 0.35 {
             strategy = .densePrecision
             window = 300 // Increased from 240
             overlap = 55
-            reasons.append("Structured content → larger chunks to keep tables/lists intact")
+            reasons.append("Many lists found, so chunks can be smaller and keep their structure")
         } else if multilingualScore > 0.6 {
             strategy = .elastic
             window = 380 // Increased from 320
             overlap = 65
-            reasons.append("Multilingual corpus → larger context windows for coherence")
+            reasons.append("Several languages found, so very short chunks are avoided")
         } else {
             window = Int(max(300, min(420, avgWords.rounded()))) // Raised floor from 220→300
-            reasons.append("Balanced prose → optimized for context efficiency")
+            reasons.append("Mostly prose, so each file type's usual smallest passage and splitting rules are used")
         }
 
         if documents.contains(where: { isVisionAsset($0.contentType) }) {
-            reasons.append("OCR assets present → slight overlap increase for extraction noise")
+            reasons.append("Images found, so their text comes from text recognition")
             overlap = max(overlap, 70) // Reduced from 120
         }
 
@@ -447,18 +447,18 @@ actor LibraryIntelligenceCenter {
     ) -> [String] {
         var alerts: [String] = []
         if signals.multilingualScore > 0.75 {
-            alerts.append("High language diversity – consider container-per-language or translation review.")
+            alerts.append("Several languages found. Consider a separate library for each one.")
         }
         if signals.hasCode, signals.hasMath {
-            alerts.append("Mixed code + math corpus, enable precision QA before publishing responses.")
+            alerts.append("Code and math found. Check both against the source before you use an answer.")
         } else if signals.hasCode {
-            alerts.append("Code-heavy corpus detected – verify syntax highlighting in UI snippets.")
+            alerts.append("Code found. Check it against the source before you use an answer.")
         }
         if embeddingPlan.requiresCloudConsent {
-            alerts.append("Apple FM embeddings need PCC consent before first run.")
+            alerts.append("The analysis points to a larger model that isn't in the app. The library keeps its own.")
         }
         if documents.contains(where: { isVisionAsset($0.contentType) }) {
-            alerts.append("OCR documents present – rerun ingestion if lighting artifacts change.")
+            alerts.append("Images found. If one was read badly, import a clearer copy.")
         }
         return alerts
     }
@@ -551,13 +551,13 @@ actor LibraryIntelligenceCenter {
 
     private func makePreview(from chunks: [DocumentChunk]) -> String {
         guard let firstChunk = chunks.first else {
-            return "Awaiting chunk extraction."
+            return "No passages yet."
         }
         let cleaned = firstChunk.content
             .replacingOccurrences(of: "\n", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else {
-            return "Content indexed without an available preview."
+            return "No text to preview."
         }
         if cleaned.count <= 160 {
             return cleaned
@@ -577,16 +577,16 @@ actor LibraryIntelligenceCenter {
 
     private func friendlyName(for type: DocumentType) -> String {
         switch type {
-        case .pdf: return "PDF brief"
+        case .pdf: return "PDF"
         case .markdown: return "Markdown note"
         case .text: return "Text file"
         case .rtf: return "Rich text"
-        case .image, .png, .jpeg, .heic, .tiff, .gif: return "Scanned asset"
+        case .image, .png, .jpeg, .heic, .tiff, .gif: return "Image"
         case .swift, .python, .javascript, .typescript, .java, .cpp, .c, .objc, .go, .rust, .ruby, .php, .shell, .code:
-            return "Code reference"
-        case .html, .css, .xml: return "Web snippet"
+            return "Code file"
+        case .html, .css, .xml: return "Web file"
         case .json, .yaml: return "Config/JSON"
-        case .sql: return "Data script"
+        case .sql: return "SQL file"
         case .word: return "Word doc"
         case .excel: return "Spreadsheet"
         case .powerpoint: return "Presentation"
@@ -983,7 +983,7 @@ extension LibraryIntelligenceCenter.CorpusSignals: Codable {
 nonisolated enum LibraryIntelligenceCache {
     /// Raise this when the analysis itself changes, so that reports made by the older analysis
     /// are not used.
-    static let analysisVersion = 1
+    static let analysisVersion = 2
 
     /// What a kept file was made from.
     struct Signature: Equatable, Sendable {

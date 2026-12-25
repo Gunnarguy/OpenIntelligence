@@ -31,6 +31,9 @@ struct DeleteDocumentsIntent: DeleteIntent, UndoableIntent {
 
     static var openAppWhenRun: Bool = false
 
+    // Deleting asks for an unlock first, so nobody can do it from a locked device (5.9.1).
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
     @Parameter(title: "Documents")
     var entities: [OIDocumentEntity]
 
@@ -67,7 +70,7 @@ struct DeleteDocumentsIntent: DeleteIntent, UndoableIntent {
                     try await engine.removeDocument(document)
                 } catch {
                     Log.error("[Shortcuts] Delete failed: \(error.localizedDescription)", category: .pipeline)
-                    throw OIIntentError("\(document.filename) could not be deleted. \(error.localizedDescription)")
+                    throw OIIntentError("\(document.filename) couldn't be deleted. \(error.localizedDescription)")
                 }
             }
             Log.info("[Shortcuts] Deleted \(documents.count) document(s)", category: .pipeline)

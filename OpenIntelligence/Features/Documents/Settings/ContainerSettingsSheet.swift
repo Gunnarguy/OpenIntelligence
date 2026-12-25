@@ -22,6 +22,12 @@ struct ContainerSettingsSheet: View {
     @State var syncMode: LibrarySyncMode = .localOnly
     @State var providerId: String = "coreml_sentence_embedding"
     @State var dim: Int = 384
+    /// The library's embedding model and vector size as the sheet read them, to tell a pick from what was there.
+    @State private var openedProviderId = ""
+    @State private var openedDim = 0
+    /// The settings and the sync choice as the sheet read them, so Save writes only what the person changed.
+    @State private var openedForm: LibrarySettingsForm?
+    @State private var openedSyncMode: LibrarySyncMode = .localOnly
     @State var dbKind: VectorDBKind = .persistentJSON
     @State var autoAdaptDimension: Bool = true
     @State var pendingReembedContext: ReembedContext?
@@ -29,10 +35,9 @@ struct ContainerSettingsSheet: View {
     @State var isReembedding = false
     @State var reembedProgress: ReembedProgress?
     @State var reembedError: String?
+    @State private var reembedErrorTitle = "Re-embed failed"
     @State var hasInitialized = false
-    @State var providerAvailability: [String: Bool] = [:]
-    @State var showingDBChangeConfirmation = false
-    @State var pendingDBChange: VectorDBKind?
+    @State private var showingLeaveICloudConfirmation = false
     @State private var showingPlanSheet = false
     @State private var planEntryPoint: PlanUpgradeEntryPoint = .iCloudSync
     @State var showingDeleteConfirmation = false
@@ -47,13 +52,8 @@ struct ContainerSettingsSheet: View {
 
     // Chunking configuration
     @State var chunkingStrategy: String = "balanced"
-    @State var targetWordWindow: Int = 350
-    @State var overlapWords: Int = 60
-    @State var chunkingSource: ChunkingDirective.Source = .baseline
-
-    // Provider fallback tracking
-    @State var actualProviderInUse: String?
-    @State var providerFallbackReason: String?
+    @State var targetWordWindow: Int = SemanticChunker.ChunkingConfig.maxTargetSize
+    @State var overlapWords: Int = SemanticChunker.ChunkingConfig.maxOverlap
 
     // Library Deep Stats (Nerd Mode)
     @State var showNerdStats: Bool = false
@@ -81,10 +81,10 @@ struct ContainerSettingsSheet: View {
         let suffix = docCount == 1 ? "" : "s"
         if lib.syncMode == .iCloudShared {
             return
-                "This will permanently delete \"\(lib.name)\" from iCloud Sync and remove it from every device using that shared library, along with all \(docCount) document\(suffix). This cannot be undone."
+                "This will permanently delete \"\(lib.name)\" from iCloud Sync and remove it from every device using that shared library, along with all \(docCount) document\(suffix). This can't be undone."
         } else {
             return
-                "This will permanently delete \"\(lib.name)\" only on this device, along with all \(docCount) document\(suffix) inside it. This cannot be undone."
+                "This will permanently delete \"\(lib.name)\" only on this device, along with all \(docCount) document\(suffix) inside it. This can't be undone."
         }
     }
 
@@ -99,80 +99,12 @@ struct ContainerSettingsSheet: View {
         return formatter.localizedString(for: stamp, relativeTo: Date())
     }
 
-    /// Check if current provider selection is actually available
-    private var isCurrentProviderAvailable: Bool {
-        providerAvailability[providerId] ?? true
-    }
-
-    /// Get warning message if provider is unavailable
-    private var providerUnavailableWarning: String? {
-        guard !isCurrentProviderAvailable else { return nil }
-        switch providerId {
-        case "apple_fm_embed":
-            return "Apple Foundation Model embeddings are not yet available. Select a different provider."
-        case "nl_contextual_embedding":
-            return "Contextual embeddings require a one-time model download. Check network connection."
-        case "coreml_sentence_embedding":
-            return "No Core ML model found. Import a .mlpackage to use this provider."
-        case "coreai_sentence_embedding":
-            #if canImport(CoreAI)
-                if #available(iOS 27.0, macOS 27.0, *) {
-                    if CoreAISentenceEmbeddingProvider.shared.isModelLoaded {
-                        return nil
-                    } else if CoreAISentenceEmbeddingProvider.shared.isModelLoadingFailed {
-                        return "Failed to load Core AI model. Check model asset presence in bundle."
-                    } else {
-                        return "Core AI model is still loading..."
-                    }
-                }
-            #endif
-            return "Core AI is not supported on this build/device."
-        default:
-            return "This provider is not available on your device."
-        }
-    }
-
-    /// User-friendly name for the current provider
-    private var currentProviderName: String {
-        switch providerId {
-        case "nl_embedding":
-            return "Apple Natural Language"
-        case "nl_contextual_embedding":
-            return "Contextual Embeddings"
-        case "coreml_sentence_embedding":
-            return "Core ML Sentence"
-        case "coreai_sentence_embedding":
-            return "Core AI Sentence"
-        case "apple_fm_embed":
-            return "Apple Foundation Model"
-        default:
-            return "This provider"
-        }
-    }
-
     /// Get supported dimensions for a provider ID
     private func supportedDimensions(for provider: String) -> [Int] {
         guard let option = embeddingProviderOptions.first(where: { $0.id == provider && $0.isSelectable }) else {
             return [512]  // Safe fallback
         }
         return option.supportedDimensions.sorted()
-    }
-
-    /// Validate and correct dimension if needed for current provider
-    private func validateDimensionForProvider(_ newDim: Int) {
-        let validDims = supportedDimensions(for: providerId)
-        guard !validDims.contains(newDim) else { return }
-
-        // Current dimension is invalid, auto-correct
-        if let firstValid = validDims.first {
-            Log.warning(
-                "[ContainerSettings] Dimension \(newDim) invalid for \(providerId), correcting to \(firstValid)",
-                category: .embedding)
-            // Use DispatchQueue to avoid state modification during view update
-            DispatchQueue.main.async {
-                self.dim = firstValid
-            }
-        }
     }
 
     /// Documents in the active container
@@ -260,10 +192,13 @@ struct ContainerSettingsSheet: View {
                     Log.info(
                         "[ContainerSettings] onAppear: Loading container '\(c.name)' with provider=\(c.embeddingProviderId), dim=\(c.embeddingDim)",
                         category: .embedding)
-                    name = c.name
-                    icon = c.icon
-                    colorHex = c.colorHex
+                    let opened = LibrarySettingsForm(c, taggingDefault: settings.enableContentTagging)
+                    openedForm = opened
+                    name = opened.name
+                    icon = opened.icon
+                    colorHex = opened.colorHex
                     syncMode = c.syncMode
+                    openedSyncMode = c.syncMode
                     providerId = c.embeddingProviderId
                     // Validate dimension for provider before setting
                     let validDims = supportedDimensions(for: c.embeddingProviderId)
@@ -272,31 +207,25 @@ struct ContainerSettingsSheet: View {
                     // the engine then treats as a mismatch and answers by wiping the library's vectors. Reading a
                     // setting must never change it.
                     dim = c.embeddingDim
+                    openedProviderId = c.embeddingProviderId
+                    openedDim = c.embeddingDim
                     if !validDims.contains(c.embeddingDim) {
                         Log.warning(
                             "[ContainerSettings] Library dimension \(c.embeddingDim) isn't offered for \(c.embeddingProviderId) on this device",
                             category: .embedding)
                     }
                     dbKind = c.vectorDBKind
-                    retrievalConfig = c.retrievalConfig
-                    autoAdaptDimension = c.autoAdaptDimension
+                    retrievalConfig = opened.retrievalConfig
+                    autoAdaptDimension = opened.autoAdaptDimension
 
                     // Load per-library AI feature overrides
-                    autoTagOnIngestion = c.autoTagOnIngestion ?? settings.enableContentTagging
-                    preferredTranslationLanguage = c.preferredTranslationLanguage ?? "auto"
+                    autoTagOnIngestion = opened.autoTagOnIngestion
+                    preferredTranslationLanguage = opened.preferredTranslationLanguage
 
                     // Load chunking settings
-                    if let directive = c.chunkingDirective {
-                        chunkingStrategy = directive.strategy
-                        targetWordWindow = directive.targetWordWindow
-                        overlapWords = directive.overlapWords
-                        chunkingSource = directive.source
-                    } else {
-                        chunkingStrategy = "balanced"
-                        targetWordWindow = 350
-                        overlapWords = 60
-                        chunkingSource = .baseline
-                    }
+                    chunkingStrategy = opened.chunkingStrategy
+                    targetWordWindow = opened.targetWordWindow
+                    overlapWords = opened.overlapWords
                 } else {
                     Log.warning("[ContainerSettings] onAppear: No active container found", category: .embedding)
                 }
@@ -306,12 +235,15 @@ struct ContainerSettingsSheet: View {
                 } else {
                     ragService.refreshIntelligence(for: nil)
                 }
-
-                // Check provider availability asynchronously
-                refreshProviderAvailability()
             }
             .onChange(of: providerId) { oldProvider, newProvider in
                 guard oldProvider != newProvider else { return }
+                // The library's own model is no pick, though this runs as the sheet reads it in. Swapped here for one
+                // that can be picked, a retired one made saving a new name ask for a rebuild (2026-12-24).
+                guard newProvider != openedProviderId else {
+                    dim = openedDim
+                    return
+                }
                 Log.info("[ContainerSettings] Provider changed: \(oldProvider) → \(newProvider)", category: .embedding)
                 normalizeProviderAndDimension()
             }
@@ -321,28 +253,21 @@ struct ContainerSettingsSheet: View {
                 ragService.refreshIntelligence(for: newValue)
                 dismiss()
             }
-            .confirmationDialog(
-                "Switch to In-Memory storage?",
-                isPresented: $showingDBChangeConfirmation,
-                presenting: pendingDBChange
-            ) { _ in
-                Button("Use In-Memory (data lost on restart)", role: .destructive) {
-                    pendingDBChange = nil
-                    showingDBChangeConfirmation = false
-                }
-                Button("Keep Persistent Storage", role: .cancel) {
-                    if let container = activeContainer {
-                        dbKind = container.vectorDBKind
-                    } else {
-                        dbKind = .persistentJSON
+            // Asked before the copy in iCloud goes, as the Documents page asks (2026-12-24: Save removed it unasked).
+            .alert(
+                "Move \"\(activeContainer?.name ?? "this library")\" off iCloud?",
+                isPresented: $showingLeaveICloudConfirmation
+            ) {
+                Button("Cancel", role: .cancel) {}
+                Button("Move Off iCloud", role: .destructive) {
+                    // Once this alert has closed: the rebuild question Save can ask next is often missed while one closes.
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(50))
+                        handleSave(leavingICloudConfirmed: true)
                     }
-                    pendingDBChange = nil
-                    showingDBChangeConfirmation = false
                 }
-            } message: { _ in
-                Text(
-                    "In-Memory storage doesn't persist between app launches. Your \(activeContainerDocuments.count) document(s) will need to be re-indexed every time you restart the app."
-                )
+            } message: {
+                Text(WorkspaceSyncService.movingOffExplanation)
             }
             .confirmationDialog(
                 "Rebuild embeddings now?",
@@ -359,11 +284,13 @@ struct ContainerSettingsSheet: View {
                 }
             } message: { context in
                 Text(
-                    "You changed the \(context.reason). We'll refresh \(context.documentCount) document\(context.documentCount == 1 ? "" : "s") so search quality stays sharp."
+                    "You changed the \(context.reason). The app rebuilds \(context.documentCount) document\(context.documentCount == 1 ? "" : "s") so search uses the new settings."
+                        + (context.changesTranslation
+                            ? " If you choose Later, the translation language stays as it was." : "")
                 )
             }
             .alert(
-                "Re-embed failed",
+                reembedErrorTitle,
                 isPresented: Binding(
                     get: { reembedError != nil },
                     set: { if !$0 { reembedError = nil } }
@@ -436,27 +363,45 @@ struct ContainerSettingsSheet: View {
             // The Local Only line said again what `shortDescription` says just above it (5.8 premium pass).
             if syncMode == .iCloudShared {
                 Text(
-                    "Only this library uses iCloud Sync. Local Only libraries in the app stay on-device and do not enter the shared iCloud workspace."
+                    "This setting is for this library only. Your Local Only libraries stay on this device."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            }
+
+            if let library = activeContainer, library.syncMode == .localOnly {
+                if workspaceSyncService.hasCopyLeftInICloud(library.id) {
+                    Text(
+                        "Some or all of this library can still be in iCloud. To take it out, set the library to iCloud Sync, let it finish, and set it to Local Only again."
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                if !hasICloudSyncAccess, !workspaceSyncService.pausedLibraries(in: [library]).isEmpty {
+                    Text(WorkspaceSyncService.pausedMessage([library.name]))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Keep Local Only") {
+                        workspaceSyncService.noteSyncModeChosen(.localOnly, for: library.id)
+                    }
+                }
             }
         }
     }
 
     var embeddingProviderOptions: [EmbeddingProviderOption] {
-        var options = [
+        [
             // MARK: - CoreML Sentence Embedding (Primary)
 
             // Core ML model: IBM granite-embedding-small-english-r2 (Apache 2.0) since 5.8, 384-dim output, its CLS token
-            // L2-normalised inside the model (`CoreMLSentenceEmbeddingProvider.poolingRecipe`). MiniLM, mean-pooled, through 5.7.
+            // L2-normalized inside the model (`CoreMLSentenceEmbeddingProvider.poolingRecipe`). MiniLM, mean-pooled, through 5.7.
             EmbeddingProviderOption(
                 id: "coreml_sentence_embedding",
                 icon: "cpu.fill",
                 title: "Neural Engine (Granite)",
                 tagline: "granite-embedding-small-english-r2 • 384-dim",
                 detail:
-                    "IBM's Granite embedding model, licensed Apache 2.0. Produces 384-dimensional vectors from its CLS token, normalised inside the model. Core ML plans 485 of its 1,071 operations on the Neural Engine on an M3 Pro; in the iOS Simulator it runs on the CPU.",
+                    "IBM's Granite embedding model, licensed Apache 2.0. Produces 384-dimensional vectors from its CLS token, normalized inside the model. Core ML plans 485 of its 1,071 operations on the Neural Engine on an M3 Pro. In the iOS Simulator it runs on the CPU.",
                 isSelectable: true,
                 // The badge follows the platform default since 5.7: Core ML on iPhone and iPad,
                 // Core AI on macOS 27 (`EmbeddingProviderDefaults`).
@@ -479,138 +424,30 @@ struct ContainerSettingsSheet: View {
                     OptionMetric(icon: "iphone", text: "100% on-device"),
                 ],
                 alert: nil
-            )
-        ]
-
-        var coreAISelectable = false
-        // "Experimental" (was "⚡ Native"): the Core AI model's retrieval in its current, mean-pooled form has no
-        // benchmark on record (LEDGER.md "Open, not yet run": "Corrected Core AI export"), so the owner asked for the tag
-        // on 2026-11-10. The tagline carries it too, because this card's badge gives way to "ACTIVE" when selected.
-        var coreAIBadge = "Experimental"
-        // Provenance, not marketing. `THIRD_PARTY_NOTICES.md:3-8` binds the bundled
-        // `EmbeddingModel.mlpackage` to `sentence-transformers/all-MiniLM-L6-v2`, so this option is
-        // the SAME model as the Neural Engine option, recompiled for the Core AI runtime. It was
-        // described as "Apple Intelligence-backed sentence embeddings", which reads as an Apple
-        // model and is not one. The latency figure was also removed: it traces to
-        // `AppleIntelligenceTransitionPlan.md:16`, where "a 40%+ reduction" is stated as a GOAL,
-        // and no measurement of it exists in this repository. Flagged unverified by
-        // `LIBRARY_SURFACES_AUDIT_2026-08-11.md:196` and resolved here.
-        //
-        // 2026-11-10: "Runs zero-copy on Apple Silicon, which changes speed rather than accuracy" came out. Apple's page
-        // for the initializer the provider uses, `NDArray.init(scalars:shape:)`, says it makes "a copy of some sequence
-        // of scalars" (developer.apple.com/documentation/coreai/ndarray/init(scalars:shape:), read 2026-11-10), so the
-        // input is copied; and no benchmark compares its accuracy with the Core ML copy since the mean-pooling
-        // re-export. "A library keeps the option it was built with" stays: nothing switches between the two copies
-        // (`EmbeddingProviderDefaults.areCopiesOfOneModel` in `evaluateEmbeddingShift`).
-        let coreAIDetail =
-            "Retired in 5.8. It ran a Core AI copy of all-MiniLM-L6-v2, whose training data allows non-commercial use only, and there is no Core AI copy of the Granite model. A library built with it is rebuilt with Neural Engine (Granite)."
-        var coreAIAlertMessage: ProviderAvailabilityAlert? = nil
-
-        #if canImport(CoreAI)
-            if #available(iOS 27.0, macOS 27.0, *) {
-                coreAISelectable = true
-                if EmbeddingProviderDefaults.preferredSentenceProviderId == EmbeddingProviderDefaults.coreAI {
-                    coreAIBadge = "✓ Default"
-                }
-            } else {
-                coreAIAlertMessage = ProviderAvailabilityAlert(
-                    id: "coreai_sentence_embedding_os_req",
-                    icon: "exclamationmark.triangle.fill",
-                    title: "iOS 27 Required",
-                    description: "Core AI features require iOS 27.0+ or macOS 27.0+ APIs.",
-                    bullets: ["Update your device to the latest OS version."],
-                    accent: .orange
-                )
-                coreAIBadge = "iOS 27+"
-            }
-        #else
-            coreAIAlertMessage = ProviderAvailabilityAlert(
-                id: "coreai_sentence_embedding_build_req",
-                icon: "hammer.fill",
-                title: "Build Toolchain Issue",
-                description: "Core AI is not compiled into this application binary.",
-                bullets: ["Rebuild the application using Xcode 27.0+ and the iOS 27 SDK."],
-                accent: .red
-            )
-            coreAIBadge = "Unsupported build"
-        #endif
-
-        options.append(
+            ),
+            // The Core AI copy of all-MiniLM-L6-v2, retired in 5.8 and not in the app since, so it can't be picked
+            // (2026-12-24: the card could be, and Save then put the library back on Granite). Listed so a person whose
+            // library was built with it can read what happened to it.
             EmbeddingProviderOption(
                 id: "coreai_sentence_embedding",
                 icon: "sparkles",
                 title: "Core AI Sentence",
                 tagline: "Retired in 5.8 • 384-dim",
-                detail: coreAIDetail,
-                isSelectable: coreAISelectable,
-                badgeText: coreAIBadge,
+                detail:
+                    "Retired in 5.8. It ran a Core AI copy of all-MiniLM-L6-v2, whose training data allows non-commercial use only, and there is no Core AI copy of the Granite model. A library built with it is rebuilt with Neural Engine (Granite).",
+                isSelectable: false,
+                badgeText: "Retired",
                 supportedDimensions: [384],
-                metrics: [
-                    // Was "Silicon-native ANE". Loading this model prints a Neural Engine validation
-                    // failure, and its rate against CPU-only puts it on the GPU (iPhone 16 Pro Max
-                    // 2026-10-10: 88.5 passages a second against 5.4; M3 Pro Mac 2026-10-12: 4.71 ms
-                    // a passage against 112.26).
-                    OptionMetric(icon: "bolt.fill", text: "Runs on the GPU", tint: .accentColor),
-                    // Was "Zero-copy memory" until 2026-11-10: the provider builds its input with
-                    // `NDArray.init(scalars:shape:)`, which Apple documents as making a copy. Mean pooling is what
-                    // the provider can be shown to do: `modelRevision` "MiniLM-L6-v2/coreai-mlirb-meanpool", and the
-                    // attention mask it passes so the graph averages the real tokens.
-                    OptionMetric(icon: "target", text: "384-dim"),
-                    // Was "40%+ faster". That figure is a goal from
-                    // AppleIntelligenceTransitionPlan.md:16, never measured here.
-                    // "Lower latency" followed it out on 2026-10-12: on the same iPhone the Core ML copy
-                    // measured 115.8 passages a second against 88.5 for this one. The precision of the
-                    // weights is the property that can be checked. `metadata.json` in EmbeddingModel.bundle names
-                    // only the producer, but `main.mlirb` is 90,352,203 bytes, 4 bytes a weight for MiniLM-L6's
-                    // roughly 22.7 million, and its strings name F32 (checked 2026-11-10).
-                    OptionMetric(icon: "gauge.with.needle", text: "32-bit weights"),
-                ],
-                alert: coreAIAlertMessage
-            )
-        )
-
-        return options
-    }
-
-    private var availableDimensionValues: [Int] {
-        guard let option = embeddingProviderOptions.first(where: { $0.id == providerId && $0.isSelectable }) else {
-            return [512]
-        }
-        return option.supportedDimensions.sorted()
+                metrics: [],
+                alert: nil
+            ),
+        ]
     }
 
     /// Alerts for the model this library has chosen only (5.8 premium pass). The retired Core AI option's build alert
     /// ("Build Toolchain Issue... Rebuild the application using Xcode 27") showed in every library that doesn't use it.
     var providerAlerts: [ProviderAvailabilityAlert] {
         embeddingProviderOptions.filter { $0.id == providerId }.compactMap { $0.alert }
-    }
-
-    var vectorDBOptions: [VectorDBOptionDescriptor] {
-        [
-            VectorDBOptionDescriptor(
-                kind: .persistentJSON,
-                icon: "doc.badge.gearshape.fill",
-                title: "Persistent JSON",
-                caption: "Exact k-NN • Durable",
-                detail:
-                    "Brute-force cosine similarity over persisted vectors. O(n) search but 100% recall. Survives app restarts."
-            ),
-            VectorDBOptionDescriptor(
-                kind: .vecturaHNSW,
-                icon: "point.3.connected.trianglepath.dotted",
-                title: "HNSW Graph",
-                caption: "Approximate • O(log n)",
-                detail:
-                    "Hierarchical Navigable Small World graph for sub-ms search on 10K+ vectors. ~95% recall tradeoff."
-            ),
-            VectorDBOptionDescriptor(
-                kind: .inMemory,
-                icon: "memorychip.fill",
-                title: "In-Memory",
-                caption: "Volatile • Testing",
-                detail: "RAM-only storage, cleared on app termination. Use for quick experiments without disk I/O."
-            ),
-        ]
     }
 
     private func normalizeProviderAndDimension() {
@@ -637,40 +474,59 @@ struct ContainerSettingsSheet: View {
         }
     }
 
-    /// Refresh provider availability by checking each embedding service
-    private func refreshProviderAvailability() {
-        Task {
-            #if canImport(CoreAI)
-                if #available(iOS 27.0, macOS 27.0, *) {
-                    await CoreAISentenceEmbeddingProvider.shared.awaitReady()
-                }
-            #endif
-
-            var availability: [String: Bool] = [:]
-
-            // Check each provider's runtime availability
-            for option in embeddingProviderOptions {
-                let service = EmbeddingService.forProvider(
-                    id: option.id, targetDimension: option.supportedDimensions.first, allowFallback: false)
-                availability[option.id] = service.isAvailable
-            }
-
-            await MainActor.run {
-                self.providerAvailability = availability
-                Log.info("[ContainerSettings] Provider availability: \(availability)", category: .embedding)
-
-                // If current provider is unavailable, suggest fallback
-                if let currentAvailable = availability[self.providerId], !currentAvailable {
-                    Log.warning(
-                        "[ContainerSettings] Current provider \(self.providerId) is unavailable", category: .embedding)
-                }
-            }
-        }
+    /// The settings as the sheet has them now.
+    private var form: LibrarySettingsForm {
+        LibrarySettingsForm(
+            name: name, icon: icon, colorHex: colorHex, retrievalConfig: retrievalConfig,
+            autoAdaptDimension: autoAdaptDimension, autoTagOnIngestion: autoTagOnIngestion,
+            preferredTranslationLanguage: preferredTranslationLanguage, chunkingStrategy: chunkingStrategy,
+            targetWordWindow: targetWordWindow, overlapWords: overlapWords)
     }
 
-    private func handleSave() {
-        guard var container = activeContainer else { return }
+    /// How many files the import queue still holds that would keep a library's old translation language: a rebuild leaves
+    /// out a document that is in the queue, and an import or a rebuild under way goes on with the language it started
+    /// with. `documents` are the library's. Another device's import counts only when it holds one of them.
+    static func filesInProgress(
+        in library: UUID, documents: [Document], items: [IngestionItem], firstLibrary: UUID?
+    ) -> Int {
+        let listed = Set(documents.map(\.fileURL))
+        return items.filter { item in
+            guard !item.stage.isTerminal else { return false }
+            if listed.contains(item.url) { return true }
+            return !RAGService.isAnotherDevicesItem(item) && (item.containerId ?? firstLibrary) == library
+        }.count
+    }
+
+    /// Whether a new translation language has to wait for the import queue. Saved while it was busy, questions were
+    /// translated and searched against passages still in the old language, and Save offered no rebuild again (2026-12-24).
+    private func languageHasToWait(in library: UUID) -> Bool {
+        ragService.libraryRebuildProgress?.libraryId == library
+            || Self.filesInProgress(
+                in: library, documents: documents(for: library), items: ragService.ingestionItems,
+                firstLibrary: containerService.containers.first?.id) > 0
+    }
+
+    private func sayLanguageHasToWait(nothingSaved: Bool) {
+        reembedErrorTitle = "Language not changed"
+        reembedError =
+            "Some of this library's files are still being imported or rebuilt, and they'd keep the old translation language."
+            + (nothingSaved ? " Nothing was saved." : "") + " Save again when the import queue is clear."
+    }
+
+    private func handleSave(leavingICloudConfirmed: Bool = false) {
+        guard var container = activeContainer, let opened = openedForm else { return }
+        // Asked first, so nothing is saved and the sheet keeps what was changed.
+        if preferredTranslationLanguage != opened.preferredTranslationLanguage,
+            preferredTranslationLanguage != container.preferredTranslationLanguage ?? "auto",
+            languageHasToWait(in: container.id)
+        {
+            sayLanguageHasToWait(nothingSaved: true)
+            return
+        }
+        let previous = container
         let previousSyncMode = container.syncMode
+        // Not changed here, so it stays as the library has it now: a sync pass can have moved it while this was open.
+        if syncMode == openedSyncMode { syncMode = previousSyncMode }
 
         if previousSyncMode != .iCloudShared,
             syncMode == .iCloudShared,
@@ -682,6 +538,11 @@ struct ContainerSettingsSheet: View {
             return
         }
 
+        if previousSyncMode == .iCloudShared, syncMode == .localOnly, !leavingICloudConfirmed {
+            showingLeaveICloudConfirmation = true
+            return
+        }
+
         let previousProvider = container.embeddingProviderId
         let previousDim = container.embeddingDim
         let previousDB = container.vectorDBKind
@@ -689,45 +550,40 @@ struct ContainerSettingsSheet: View {
         let previousChunking = container.chunkingDirective
         let previousTranslationLanguage = container.preferredTranslationLanguage
 
-        container.name = name
-        container.icon = icon
-        container.colorHex = colorHex
+        let saved = form
+        saved.write(to: &container, opened: opened, taggingDefault: settings.enableContentTagging)
+        openedForm = saved
         container.syncMode = syncMode
-        container.embeddingProviderId = providerId
-        container.embeddingDim = dim
-        container.vectorDBKind = dbKind
-        container.retrievalConfig = retrievalConfig
-        container.autoAdaptDimension = autoAdaptDimension
-
-        // Save per-library AI feature overrides
-        container.autoTagOnIngestion = autoTagOnIngestion == settings.enableContentTagging ? nil : autoTagOnIngestion
-        let resolvedTranslationLanguage = preferredTranslationLanguage == "auto" ? nil : preferredTranslationLanguage
-        container.preferredTranslationLanguage = resolvedTranslationLanguage
-
-        let resolvedChunkingDirective: ChunkingDirective?
-        if autoAdaptDimension {
-            resolvedChunkingDirective = previousChunking?.source == .auto ? previousChunking : nil
-        } else {
-            resolvedChunkingDirective = ChunkingDirective(
-                source: .manual,
-                strategy: chunkingStrategy,
-                targetWordWindow: targetWordWindow,
-                overlapWords: overlapWords,
-                rationale: ["Manually configured by user"]
-            )
+        openedSyncMode = syncMode
+        // Only a model picked here: the check at launch can move the library off a retired one while this sheet is open.
+        if providerId != openedProviderId || dim != openedDim {
+            container.embeddingProviderId = providerId
+            container.embeddingDim = dim
+            // The sheet stays open when a rebuild fails, and the next Save compares with what this one stored.
+            openedProviderId = providerId
+            openedDim = dim
         }
-        container.chunkingDirective = resolvedChunkingDirective
+        container.vectorDBKind = dbKind
 
-        if autoAdaptDimension, !previousAutoAdapt {
+        // A new translation language waits for the rebuild it needs, and Later drops it. Saved here, questions were
+        // searched in the new language against passages made in the old one, and nothing said so (2026-12-24).
+        let resolvedTranslationLanguage = container.preferredTranslationLanguage
+        let translationChanged = previousTranslationLanguage != resolvedTranslationLanguage
+        if translationChanged, !activeContainerDocuments.isEmpty {
+            container.preferredTranslationLanguage = previousTranslationLanguage
+            openedForm?.preferredTranslationLanguage = opened.preferredTranslationLanguage
+        }
+
+        let resolvedChunkingDirective = container.chunkingDirective
+        if container.autoAdaptDimension, !previousAutoAdapt {
             container.lastSelfTuneAt = nil
         }
 
-        let providerChanged = previousProvider != providerId
+        let providerChanged = previousProvider != container.embeddingProviderId
         let syncModeChanged = previousSyncMode != syncMode
-        let dimensionChanged = previousDim != dim
+        let dimensionChanged = previousDim != container.embeddingDim
         let dbKindChanged = previousDB != dbKind
-        let chunkingModeChanged = previousAutoAdapt != autoAdaptDimension
-        let translationChanged = previousTranslationLanguage != resolvedTranslationLanguage
+        let chunkingModeChanged = previousAutoAdapt != container.autoAdaptDimension
         let chunkingChanged =
             chunkingModeChanged || previousChunking?.source != resolvedChunkingDirective?.source
             || previousChunking?.targetWordWindow != resolvedChunkingDirective?.targetWordWindow
@@ -735,7 +591,7 @@ struct ContainerSettingsSheet: View {
             || previousChunking?.strategy != resolvedChunkingDirective?.strategy
 
         // Mark as user-configured to prevent auto-adapt from immediately overriding
-        let userConfiguredChunking = !autoAdaptDimension && chunkingChanged
+        let userConfiguredChunking = !container.autoAdaptDimension && chunkingChanged
         if providerChanged || dimensionChanged || userConfiguredChunking {
             container.lastSelfTuneAt = Date()
             var manualChanges: [String] = []
@@ -772,13 +628,30 @@ struct ContainerSettingsSheet: View {
             ragService.invalidateVectorStore(for: container.id, clearStorage: false)
         }
 
+        // Dated only when a setting changed: the later date wins on every device, so turning on sync here, or a Save with
+        // nothing changed, put this device's old name over a newer one (2026-12-24).
+        if LibrarySettingsForm.differ(previous, container) { container.settingsEditedAt = Date() }
+        if syncModeChanged {
+            if syncMode == .iCloudShared {
+                workspaceSyncService.noteSyncModeChosen(.iCloudShared, for: container.id)
+            } else {
+                // Still iCloud Sync until its files have been checked (`WorkspaceSyncService.moveLibraryOffICloud`).
+                container.syncMode = previousSyncMode
+            }
+        }
         containerService.updateContainer(container)
 
         if syncModeChanged {
+            let library = container
             Task { @MainActor in
                 if syncMode == .iCloudShared {
                     _ = await workspaceSyncService.reconfigureForExplicitICloudOptIn()
                 } else {
+                    let outcome = await workspaceSyncService.moveLibraryOffICloud(library) {
+                        containerService.setLocalOnly(library.id)
+                    }
+                    // In Documents: this sheet has closed by now.
+                    workspaceSyncService.noteSync(outcome)
                     _ = await workspaceSyncService.reconfigureIfNeeded()
                 }
                 containerService.reloadFromDisk()
@@ -786,7 +659,7 @@ struct ContainerSettingsSheet: View {
             }
         }
 
-        if autoAdaptDimension, !previousAutoAdapt {
+        if container.autoAdaptDimension, !previousAutoAdapt {
             ragService.refreshIntelligence(for: container.id, force: true)
         }
 
@@ -797,11 +670,6 @@ struct ContainerSettingsSheet: View {
         }
         if dbKindChanged {
             Log.info("[ContainerSettings] Vector DB changed to \(dbKind.rawValue).", category: .vectorDB)
-        }
-        if translationChanged {
-            let targetDisplay = resolvedTranslationLanguage ?? "none"
-            Log.info(
-                "[ContainerSettings] Retrieval translation target changed to \(targetDisplay).", category: .retrieval)
         }
 
         let needsReembed =
@@ -814,7 +682,11 @@ struct ContainerSettingsSheet: View {
                 reason: reembedReason(
                     providerChanged: providerChanged, dimensionChanged: dimensionChanged,
                     translationChanged: translationChanged),
-                documentCount: activeContainerDocuments.count
+                providerChanged: providerChanged,
+                dimensionChanged: dimensionChanged,
+                documentCount: activeContainerDocuments.count,
+                changesTranslation: translationChanged,
+                translationLanguage: resolvedTranslationLanguage
             )
             showingReembedConfirmation = true
         } else if needsRechunk {
@@ -858,9 +730,9 @@ struct ContainerSettingsSheet: View {
             case .deleted:
                 dismiss()
             case .iCloudDeleteFailed(let message):
-                deleteError = "\(container.name) was not deleted, because iCloud refused: \(message)"
+                deleteError = "\(container.name) wasn't deleted, because iCloud refused: \(message)"
             case .refusedLastLibrary:
-                deleteError = "\(container.name) is your only library, so it was not deleted."
+                deleteError = "\(container.name) is your only library, so it wasn't deleted."
             }
         }
     }
@@ -887,15 +759,40 @@ struct ContainerSettingsSheet: View {
     private func startReembedding(_ context: ReembedContext) {
         pendingReembedContext = nil
         showingReembedConfirmation = false
+        // A watched folder can have queued a file while the question was up.
+        if context.changesTranslation, languageHasToWait(in: context.containerId) {
+            Task { @MainActor in
+                // Once the question has closed: an alert set while one closes is often missed.
+                try? await Task.sleep(for: .milliseconds(50))
+                sayLanguageHasToWait(nothingSaved: false)
+            }
+            return
+        }
         isReembedding = true
         reembedProgress = ReembedProgress(completed: 0, total: context.documentCount, currentFilename: "")
+
+        if context.changesTranslation,
+            var library = containerService.containers.first(where: { $0.id == context.containerId })
+        {
+            library.preferredTranslationLanguage = context.translationLanguage
+            library.settingsEditedAt = Date()
+            containerService.updateContainer(library)
+            openedForm?.preferredTranslationLanguage = context.translationLanguage ?? "auto"
+            Log.info(
+                "[ContainerSettings] Retrieval translation target changed to \(context.translationLanguage ?? "none").",
+                category: .retrieval)
+        }
 
         // Delete the old vectors here, not in `handleSave`.
         //
         // They are unusable once the provider or dimension has changed, so they do have to go,
         // but only once the user has chosen to rebuild them. Doing it in `handleSave` meant
         // "Later" left the library with documents and no vectors.
-        ragService.invalidateVectorStore(for: context.containerId, clearStorage: true)
+        //
+        // Only for those two. For a new translation language or passage size the stored passages stay until each
+        // document's turn: cleared first, as through 5.9, they came back from the keyword index without the text around
+        // them, their keywords and their table titles, and a document whose file is gone came back with none.
+        context.dropVectors(in: ragService)
 
         Task {
             do {
@@ -909,6 +806,7 @@ struct ContainerSettingsSheet: View {
             } catch {
                 if Task.isCancelled { return }
                 await MainActor.run {
+                    reembedErrorTitle = "Re-embed failed"
                     reembedError = error.localizedDescription
                     isReembedding = false
                 }
@@ -955,16 +853,6 @@ struct EmbeddingProviderOption: Identifiable {
     let alert: ProviderAvailabilityAlert?
 }
 
-struct VectorDBOptionDescriptor: Identifiable {
-    let kind: VectorDBKind
-    let icon: String
-    let title: String
-    let caption: String
-    let detail: String
-
-    var id: VectorDBKind { kind }
-}
-
 struct ProviderAvailabilityAlert: Identifiable {
     let id: String
     let icon: String
@@ -974,25 +862,106 @@ struct ProviderAvailabilityAlert: Identifiable {
     let accent: Color
 }
 
-private struct LibraryThemePreset: Identifiable {
-    let id: String
-    let title: String
-    let icon: String
-    let colorHex: String
-    let description: String
-    let retrievalPreset: RetrievalConfig?
-
-    var subtitle: String {
-        retrievalPreset?.summary ?? "Balanced"
-    }
-}
-
 struct ReembedContext: Identifiable {
     let containerId: UUID
     let reason: String
+    /// Another model, or another vector size: the stored vectors are of no use to it.
+    var providerChanged = false
+    var dimensionChanged = false
     let documentCount: Int
+    /// Whether the rebuild is for a new translation language, saved only when the person starts it (nil is none).
+    var changesTranslation = false
+    var translationLanguage: String?
 
     var id: UUID { containerId }
+    var clearsVectors: Bool { providerChanged || dimensionChanged }
+
+    /// Drops the library's open store before the rebuild, and what it holds only when that can't be used again.
+    @MainActor func dropVectors(in service: RAGService) {
+        service.invalidateVectorStore(for: containerId, clearStorage: clearsVectors)
+    }
+}
+
+/// The settings Library Settings shows that a sync merges by the date they were saved
+/// (`WorkspaceSyncService.mergeContainer`), as the sheet shows them. Save writes only what differs from the form the
+/// sheet opened with: written back whole, an old name undid a rename made on another device (2026-12-24).
+struct LibrarySettingsForm: Equatable {
+    var name: String
+    var icon: String
+    var colorHex: String
+    var retrievalConfig: RetrievalConfig
+    var autoAdaptDimension: Bool
+    var autoTagOnIngestion: Bool
+    /// "auto" for none.
+    var preferredTranslationLanguage: String
+    var chunkingStrategy: String
+    var targetWordWindow: Int
+    var overlapWords: Int
+}
+
+extension LibrarySettingsForm {
+    /// `taggingDefault` is this device's own setting, which a library with no choice of its own follows.
+    init(_ library: KnowledgeContainer, taggingDefault: Bool) {
+        let directive = library.chunkingDirective
+        let words = SemanticChunker.ChunkingConfig.maxTargetSize
+        let overlap = SemanticChunker.ChunkingConfig.maxOverlap
+        self.init(
+            name: library.name, icon: library.icon, colorHex: library.colorHex,
+            retrievalConfig: library.retrievalConfig, autoAdaptDimension: library.autoAdaptDimension,
+            autoTagOnIngestion: library.autoTagOnIngestion ?? taggingDefault,
+            preferredTranslationLanguage: library.preferredTranslationLanguage ?? "auto",
+            chunkingStrategy: directive?.strategy ?? "balanced",
+            // What import uses: it cuts a larger saved value to these limits.
+            targetWordWindow: min(directive?.targetWordWindow ?? words, words),
+            overlapWords: min(directive?.overlapWords ?? overlap, overlap))
+    }
+
+    /// Writes what differs from `opened` into `library`, which is the library as it is now.
+    func write(to library: inout KnowledgeContainer, opened: LibrarySettingsForm, taggingDefault: Bool) {
+        // A name with nothing in it keeps the old one: a library with no name can't be told from another.
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name != opened.name, !trimmedName.isEmpty { library.name = trimmedName }
+        if icon != opened.icon { library.icon = icon }
+        if colorHex != opened.colorHex { library.colorHex = colorHex }
+        if retrievalConfig != opened.retrievalConfig { library.retrievalConfig = retrievalConfig }
+        if autoTagOnIngestion != opened.autoTagOnIngestion {
+            library.autoTagOnIngestion = autoTagOnIngestion == taggingDefault ? nil : autoTagOnIngestion
+        }
+        if preferredTranslationLanguage != opened.preferredTranslationLanguage {
+            library.preferredTranslationLanguage =
+                preferredTranslationLanguage == "auto" ? nil : preferredTranslationLanguage
+        }
+        if autoAdaptDimension != opened.autoAdaptDimension || chunkingStrategy != opened.chunkingStrategy
+            || targetWordWindow != opened.targetWordWindow || overlapWords != opened.overlapWords
+        {
+            library.autoAdaptDimension = autoAdaptDimension
+            library.chunkingDirective = chunkingDirective(replacing: library.chunkingDirective)
+        }
+    }
+
+    private func chunkingDirective(replacing current: ChunkingDirective?) -> ChunkingDirective? {
+        if autoAdaptDimension { return current?.source == .auto ? current : nil }
+        if let current, current.source == .manual, current.strategy == chunkingStrategy,
+            min(current.targetWordWindow, SemanticChunker.ChunkingConfig.maxTargetSize) == targetWordWindow,
+            min(current.overlapWords, SemanticChunker.ChunkingConfig.maxOverlap) == overlapWords
+        {
+            // Left as it was. A value saved over the limit reads as the limit here, and saving that would look like a
+            // change and offer a rebuild that alters nothing.
+            return current
+        }
+        return ChunkingDirective(
+            source: .manual, strategy: chunkingStrategy, targetWordWindow: targetWordWindow,
+            overlapWords: overlapWords, rationale: ["Manually configured by user"])
+    }
+
+    /// Whether two versions of a library differ in one of these settings.
+    static func differ(_ one: KnowledgeContainer, _ other: KnowledgeContainer) -> Bool {
+        one.name != other.name || one.icon != other.icon || one.colorHex != other.colorHex
+            || one.retrievalConfig != other.retrievalConfig || one.autoAdaptDimension != other.autoAdaptDimension
+            || one.autoTagOnIngestion != other.autoTagOnIngestion
+            || one.preferredTranslationLanguage != other.preferredTranslationLanguage
+            || one.chunkingDirective != other.chunkingDirective
+    }
 }
 
 struct SelectableOptionCard: View {
@@ -1076,7 +1045,7 @@ struct SelectableOptionCard: View {
         .accessibilityValue(isActive ? "Currently active" : (isDisabled ? "Unavailable" : "Available"))
         .accessibilityHint(
             isDisabled
-                ? "This provider is not available on your device" : "Double tap to select this embedding provider"
+                ? "This model can't be picked" : "Double tap to select this embedding provider"
         )
         .accessibilityAddTraits(isActive ? [.isSelected] : [])
     }
@@ -1181,6 +1150,9 @@ struct AutoIntelligencePanel: View {
     /// The saved library's model. The Embeddings line shows this, not `report.embedding`: the analysis's pick is never
     /// applied (see `libraryModelCard` in ContainerSettingsSheet+Search.swift), so showing it read as the library's model.
     var libraryEmbedding: (providerId: String, dimension: Int)? = nil
+    /// The library's search settings, which are what search uses. `report.retrieval` is a plan nothing applies, and its
+    /// weights read as the library's own on this same sheet (2026-12-24).
+    var libraryRetrieval: RetrievalConfig? = nil
     let isAutoEnabled: Bool
     var onToggleAuto: (() -> Void)?
 
@@ -1189,7 +1161,7 @@ struct AutoIntelligencePanel: View {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: DSSpacing.xs) {
                     Label(
-                        isAutoEnabled ? "Auto Intelligence is orchestrating" : "Latest intelligence snapshot",
+                        isAutoEnabled ? "Auto Intelligence is on" : "Latest analysis",
                         systemImage: "wand.and.stars"
                     )
                     .font(.subheadline.weight(.semibold))
@@ -1219,7 +1191,7 @@ struct AutoIntelligencePanel: View {
                 icon: "square.stack.3d.down.right",
                 title: "Chunking",
                 value:
-                    "\(report.chunking.strategy.displayName) • \(report.chunking.targetWordWindow)w window / \(report.chunking.overlapWords) overlap",
+                    "\(report.chunking.strategy.displayName) • \(min(report.chunking.targetWordWindow, SemanticChunker.ChunkingConfig.maxTargetSize))w window / \(min(report.chunking.overlapWords, SemanticChunker.ChunkingConfig.maxOverlap)) overlap",
                 detail: report.chunking.rationales.joined(separator: " · ")
             )
 
@@ -1231,13 +1203,15 @@ struct AutoIntelligencePanel: View {
                 detail: "The library keeps this model. The analysis doesn't change it."
             )
 
-            InsightLine(
-                icon: "line.3.horizontal.decrease.circle",
-                title: "Retrieval",
-                value:
-                    "\(report.retrieval.fusionStyle.displayName) • vector \(percentage(report.retrieval.vectorWeight)) / lexical \(percentage(report.retrieval.lexicalWeight))",
-                detail: retrievalDetails
-            )
+            if let libraryRetrieval {
+                InsightLine(
+                    icon: "line.3.horizontal.decrease.circle",
+                    title: "Retrieval",
+                    value:
+                        "\(libraryRetrieval.summary) • vector \(percentage(Double(libraryRetrieval.vectorWeight))) / lexical \(percentage(Double(libraryRetrieval.lexicalWeight)))",
+                    detail: "These are this library's search settings. The analysis doesn't change them."
+                )
+            }
 
             if let languageDetail = dominantLanguageDetail {
                 InsightLine(
@@ -1288,48 +1262,41 @@ struct AutoIntelligencePanel: View {
             return "No documents yet. Add some and the app profiles them."
         }
         if corpus.hasMath && corpus.technicalDensity > 0.55 {
-            return "Treating this as a precision research stack with deep technical context."
+            return "These documents hold math and many technical terms."
         }
         if corpus.hasCode {
-            return "Profiling the library as an engineering playbook that mixes prose and code."
+            return "These documents hold code as well as prose."
         }
         if corpus.multilingualScore > 0.6 {
-            return "Detected a multilingual knowledge base and widened the semantic space."
+            return "These documents are in more than one language."
         }
         if corpus.documentCount >= 5 && corpus.vocabularyRichness < 0.35 {
-            return "Blending diverse topics into a general knowledge base while tracking overlaps."
+            return "These documents use many of the same words."
         }
-        return "Dialed in as a focused library built around your recent uploads."
+        return "No code or strong mix of languages was found."
     }
 
     private var relationshipSummary: String {
         let corpus = report.corpus
         if corpus.documentCount == 0 {
-            return "Auto Intelligence will relate documents as soon as the first batch lands."
+            return "The analysis appears here after the first import."
         }
         let docWord = corpus.documentCount == 1 ? "document" : "documents"
         let chunkWord = corpus.chunkCount == 1 ? "chunk" : "chunks"
         var fragments = ["\(corpus.documentCount) \(docWord)", "\(corpus.chunkCount) \(chunkWord)"]
         if corpus.structuredRatio > 0.3 {
-            fragments.append("structure-rich sections detected")
+            fragments.append("many lists")
         }
         if corpus.hasMath {
-            fragments.append("math-heavy passages linked")
+            fragments.append("math detected")
         }
         if corpus.hasCode {
-            fragments.append("code + prose blended")
+            fragments.append("code + prose")
         }
-        return "Currently orchestrating " + fragments.joined(separator: " • ")
+        return fragments.joined(separator: " • ")
             // Was "We'll keep rebalancing windows and embeddings": the splitting style follows each new file
             // (`prescanChunkingPlan`), the embedding model never follows the analysis (`libraryModelCard`).
-            + ". New files get a splitting style picked from their text; the embedding model stays as it is."
-    }
-
-    private var retrievalDetails: String {
-        var parts = report.retrieval.notes
-        parts.append("MMR λ=\(String(format: "%.2f", report.retrieval.mmrLambda))")
-        parts.append("Reranker: \(report.retrieval.reranker.displayName)")
-        return parts.joined(separator: " · ")
+            + ". New files get a splitting style picked from their text. The embedding model stays as it is."
     }
 
     private var dominantLanguageDetail: String? {
@@ -1415,7 +1382,7 @@ private struct DocumentContextSummary: View {
             }
 
             if documents.count > featuredDocuments.count {
-                Text("+\(documents.count - featuredDocuments.count) more captured in this library")
+                Text("+\(documents.count - featuredDocuments.count) more in this library")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -1483,26 +1450,6 @@ extension LibraryIntelligenceCenter.ChunkingPlan.Strategy {
     }
 }
 
-extension LibraryIntelligenceCenter.RetrievalPlan.FusionStyle {
-    fileprivate var displayName: String {
-        switch self {
-        case .hybrid: return "Hybrid"
-        case .vectorOnly: return "Vector-first"
-        case .lexicalBoosted: return "Lexical boosted"
-        }
-    }
-}
-
-extension LibraryIntelligenceCenter.RetrievalPlan.RerankerStrategy {
-    fileprivate var displayName: String {
-        switch self {
-        case .none: return "None"
-        case .semantic: return "Semantic"
-        case .structural: return "Structural"
-        }
-    }
-}
-
 struct ReembedStatusBanner: View {
     let progress: ReembedProgress
 
@@ -1529,7 +1476,7 @@ struct ReembedStatusBanner: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Text("We’ll refresh embeddings so retrieval quality matches your new configuration.")
+            Text("The app is rebuilding these documents so search uses the new settings.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -1561,7 +1508,7 @@ extension ContainerSettingsSheet {
         Section {
             Label {
                 Text(
-                    "The OpenIntelligence Guide comes with the app and stays as it is. Its guides can't be changed, removed or added to, and the library can't be deleted. Ask it how the app works; your own files go in your own libraries."
+                    "The OpenIntelligence Guide comes with the app and stays as it is. Its guides can't be changed, removed or added to, and the library can't be deleted. Ask it how the app works. Your own files go in your own libraries."
                 )
                 .font(.callout)
                 .foregroundStyle(.secondary)

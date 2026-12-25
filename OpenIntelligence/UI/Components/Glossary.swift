@@ -193,7 +193,7 @@ extension GlossaryTermID {
                 term: "Extract",
                 icon: "doc.text",
                 section: .pipeline,
-                plain: "Getting the text out of a file. A PDF made on a computer already contains text and is read straight through. A photo or a scan is a picture of text, so the letters have to be recognised first.",
+                plain: "Getting the text out of a file. A PDF made on a computer already contains text and is read straight through. A photo or a scan is a picture of text, so the letters have to be recognized first.",
                 technical: "PDFKit for text-layer PDFs, Vision for image pages, and format-specific parsers for Office files, code and transcripts. Structure is preserved on the way through: a table arrives as rows and a heading stays a heading rather than dissolving into a paragraph.",
                 seeAlso: [.ocr, .chunk, .words],
                 synonyms: ["parse", "read", "import", "pdf"]
@@ -227,13 +227,10 @@ extension GlossaryTermID {
                 term: "Vector",
                 icon: "brain.head.profile",
                 section: .pipeline,
-                plain: "A list of numbers standing for what a passage means. Two passages about the same thing get similar numbers, and that is how the app finds the right paragraph when you did not use the document's exact words.",
-                // Corrected 2026-08-22: this stated 384D/MiniLM-L6-v2 as if it were the only
-                // path. `AboutView.swift` shows the app switching live between four embedding
-                // providers by `settings.defaultEmbeddingProvider` — 384D (MiniLM-L6-v2, the
-                // default), 512D (NLContextual or NLEmbedding), or 1024D (Apple FM) — so a fixed
-                // number here was accurate for one configuration and wrong for the other three.
-                technical: "384 dimensions per passage by default, from IBM's Granite small english r2 through Core ML (MiniLM-L6-v2 through 5.7). The app also supports three other embedding providers at 512 or 1024 dimensions, Settings → About shows the default for a new library, and each library's Library Settings shows its own. Retrieval compares your question's vector against stored passage vectors by cosine similarity, which is the semantic half of the search regardless of which provider produced them.",
+                plain: "A list of numbers standing for what a passage means. Two passages about the same thing get similar numbers, and that is how the app finds the right paragraph when you didn't use the document's exact words.",
+                // Corrected 2026-12-24: this named three other embedding providers. Library Settings offers none of them;
+                // `EmbeddingService` still reads a library made with Apple's word vectors (`nl_embedding`).
+                technical: "384 dimensions per passage by default, from IBM's Granite small english r2 through Core ML (MiniLM-L6-v2 through 5.7). A library from an early version may still use Apple's word vectors, at 512. Settings → About shows the default for a new library, and each library's Library Settings shows its own. Retrieval compares your question's vector against stored passage vectors by cosine similarity, which is the semantic half of the search whichever model produced them.",
                 seeAlso: [.chunk, .hybridSearch, .neuralEngine],
                 synonyms: ["embedding", "embeddings", "vectors", "semantic", "dimension"]
             )
@@ -244,14 +241,14 @@ extension GlossaryTermID {
                 term: "Index",
                 icon: "magnifyingglass",
                 section: .pipeline,
-                plain: "The searchable copy the app builds once, up front. It is the reason an answer comes back in a moment rather than the app rereading every document each time you ask a question.",
+                plain: "The searchable copy the app builds once, up front. It's the reason an answer comes back in a moment rather than the app rereading every document each time you ask a question.",
                 // Deliberately says "per library" and not "local". Both indexes are
                 // per-library, by separate mechanisms: the vector store is one file per
                 // container, `vector_database_<containerId>.json`, while FTS5 isolates by a
                 // `containerId` column in one database. A library shared through iCloud
                 // syncs its index along with it, so a flat "lives locally" claim here would
                 // be wrong for exactly the libraries a user is most careful about.
-                technical: "Two indexes over the same passages: a vector store for meaning and a SQLite FTS5 table for exact terms. Both are scoped per library, so a query cannot reach a library you do not have open.",
+                technical: "Two indexes over the same passages: a vector store for meaning and a SQLite FTS5 table for exact terms. Both are kept per library, so a question reads only the library it's asked in.",
                 seeAlso: [.chunk, .hybridSearch, .onDevice],
                 synonyms: ["indexing", "database", "store", "search index"]
             )
@@ -262,7 +259,7 @@ extension GlossaryTermID {
                 term: "OCR",
                 icon: "eye",
                 section: .pipeline,
-                plain: "Reading letters off a picture. A scan or a photograph of a page holds no text at all, only an image of text, so the shapes have to be recognised before anything can be searched.",
+                plain: "Reading letters off a picture. A scan or a photograph of a page holds no text at all, only an image of text, so the shapes have to be recognized before anything can be searched.",
                 technical: "Apple's Vision framework. Pages render at an adaptive 360 to 432 DPI and go through `RecognizeDocumentsRequest`, which reads a page as a document and returns its structure rather than a bag of strings.",
                 seeAlso: [.extraction, .words],
                 synonyms: ["scan", "scanned", "vision", "recognition", "photo", "image"]
@@ -287,7 +284,7 @@ extension GlossaryTermID {
                 icon: "arrow.up.arrow.down",
                 section: .pipeline,
                 plain: "A second, more careful look at the passages the search turned up, moving the ones that genuinely answer your question to the top. The first pass is fast and rough, so this one only ever sees the shortlist.",
-                technical: "A cross-encoder scores your question and a passage together in a single pass, rather than comparing two vectors that were built independently. The shipped model is IBM's `granite-embedding-reranker-english-r2` under Core ML, on the Neural Engine (it replaced `ms-marco-TinyBERT-L2-v2` in 5.8).",
+                technical: "A cross-encoder scores your question and a passage together in a single pass, rather than comparing two vectors that were built independently. The shipped model is IBM's `granite-embedding-reranker-english-r2` under Core ML (it replaced `ms-marco-TinyBERT-L2-v2` in 5.8). It starts on the CPU, and the form that asks for the Neural Engine takes over once it has loaded.",
                 seeAlso: [.hybridSearch, .citation],
                 synonyms: ["rerank", "cross-encoder", "ranking", "reorder"]
             )
@@ -299,7 +296,7 @@ extension GlossaryTermID {
                 icon: "quote.opening",
                 section: .pipeline,
                 plain: "The link under an answer back to the passage it came from. Tapping it shows you the real text inside your own document, which is how you check an answer instead of trusting it.",
-                technical: "Answers are assembled from retrieved passages and carry the source and position of each. The `[S1]`, `[S2]`… markers the model writes inline and the numbered source chips shown under the answer share one numbering: `[S3]` in the text is the same source as chip #3, not a separate reference. When the retrieved passages do not support an answer, the app reports that rather than writing one anyway.",
+                technical: "Answers are assembled from retrieved passages and carry the source and position of each. The `[S1]`, `[S2]`… markers the model writes inline and the numbered source chips shown under the answer share one numbering: `[S3]` in the text is the same source as chip #3, not a separate reference. When the passages don't support an answer, Standard can withhold it. Deep Think and Maximum usually label it, and can withhold an answer about a state or an exact value.",
                 seeAlso: [.rag, .reranking],
                 synonyms: ["source", "sources", "reference", "evidence", "cited"]
             )
@@ -310,8 +307,8 @@ extension GlossaryTermID {
                 term: "RAG",
                 icon: "point.3.filled.connected.trianglepath.dotted",
                 section: .pipeline,
-                plain: "Retrieval-augmented generation. The app finds the relevant passages in your files first, then asks a language model to answer using only those. The model is not remembering your documents. It is reading pieces handed to it a moment earlier.",
-                technical: "Retrieve, rerank, pack, generate. Because the model only ever sees retrieved context, a question with no supporting passage produces an explicit \"not supported\" rather than a fluent guess.",
+                plain: "Retrieval-augmented generation. The app finds the relevant passages in your files first, then asks a language model to answer using only those. The model isn't remembering your documents. It's reading passages handed to it a moment earlier.",
+                technical: "Retrieve, rerank, pack, generate. The model reads only what the search found, not your whole library. When what it finds doesn't match the question, the app can say so instead of answering. In Standard, when the library has no documents or the search finds nothing, a question asked in the app gets the model's own answer, marked No Sources.",
                 seeAlso: [.citation, .languageModel, .contextWindow],
                 synonyms: ["retrieval augmented generation", "pipeline", "how it works"]
             )
@@ -337,7 +334,7 @@ extension GlossaryTermID {
                 icon: "cpu",
                 section: .hardware,
                 plain: "The processor in this device. The app works out which one it is and sizes its own work to match, so it does more per second on newer hardware instead of running the same way everywhere.",
-                technical: "The name Metal gives the GPU on any device (\"Apple A18 Pro GPU\", \"Apple M3 Pro\"); where Metal gives none, the Mac's CPU brand string or Apple's Tech Specs for an iPhone or iPad identifier (`AppleDeviceCatalog`). The ceilings the app sets follow the device identifier's tier and the memory the system reports.",
+                technical: "The name Metal gives the GPU on any device (\"Apple A18 Pro GPU\", \"Apple M3 Pro\"). Where Metal gives none, the Mac's CPU brand string or Apple's Tech Specs for an iPhone or iPad identifier (`AppleDeviceCatalog`). The ceilings the app sets follow the device identifier's tier and the memory the system reports.",
                 seeAlso: [.neuralEngine, .unifiedMemory, .tops],
                 synonyms: ["processor", "silicon", "soc", "a19", "m4", "apple silicon"]
             )
@@ -348,8 +345,8 @@ extension GlossaryTermID {
                 term: "Neural Engine",
                 icon: "cpu.fill",
                 section: .hardware,
-                plain: "A part of the chip built for machine learning. On an iPhone or iPad the app asks for it, along with the processor and sometimes the graphics chip, when it turns your documents into searchable vectors.",
-                technical: "16 cores on most Apple Intelligence chips, in Apple's specs; the Ultra chips have 32, and some of the newest chips, such as the A20 Pro, have two 16-core engines. Apple's specs for each chip give its count. The app asks Core ML for it through each model's `MLModelConfiguration.computeUnits`, and Core ML makes the final scheduling decision, so this is a stated preference rather than a guarantee that the Neural Engine ran. On a Mac, new libraries embed with Core AI on the GPU, and the Simulator runs Core ML on the CPU.",
+                plain: "A part of the chip built for machine learning. The app asks for it, along with the processor and sometimes the graphics chip, when it turns your documents into searchable vectors.",
+                technical: "16 cores on most Apple Intelligence chips, in Apple's specs. The Ultra chips have 32, and some of the newest chips, such as the A20 Pro, have two 16-core engines. Apple's specs for each chip give its count. The app asks Core ML for it through each model's `MLModelConfiguration.computeUnits`, and Core ML makes the final scheduling decision, so this is a stated preference rather than a guarantee that the Neural Engine ran. On every platform the app embeds with Core ML, and the Simulator runs it on the CPU.",
                 seeAlso: [.tops, .chip, .vector],
                 synonyms: ["ane", "npu", "16-core", "core ml", "coreml"]
             )
@@ -360,8 +357,8 @@ extension GlossaryTermID {
                 term: "TOPS",
                 icon: "sparkles",
                 section: .hardware,
-                plain: "Trillions of operations per second. It is Apple's rating for the Neural Engine in a chip, in the way horsepower is a rating for an engine. Apple gives the number for some chips only, so on the others the app shows none rather than an estimate.",
-                technical: "Apple's published figure, looked up by chip and not measured on your device. Apple's newsroom states one for A12 and A12X (5), A14 (11), A15 (15.8), A16 (nearly 17), M1 (11), M1 Ultra (22), M2, M2 Pro and M2 Max (15.8), M2 Ultra (31.6) and M4 (38); the A12Z, A13, A17 Pro, A18, A19, A20, M3, M5 and M6 announcements give none (M6's says only \"up to 2x the peak compute\"), so the app shows none for them. Apple exposes no live Neural Engine occupancy API, so no app can report real utilisation.",
+                plain: "Trillions of operations per second. It's Apple's rating for the Neural Engine in a chip, in the way horsepower is a rating for an engine. Apple gives the number for some chips only, so on the others the app shows none rather than an estimate.",
+                technical: "Apple's published figure, looked up by chip and not measured on your device. Apple's newsroom states one for A12 and A12X (5), A14 (11), A15 (15.8), A16 (nearly 17), M1 (11), M1 Ultra (22), M2, M2 Pro and M2 Max (15.8), M2 Ultra (31.6) and M4 (38). The A12Z, A13, A17 Pro, A18, A19, A20, M3, M5 and M6 announcements give none (M6's says only \"up to 2x the peak compute\"), so the app shows none for them. Apple exposes no live Neural Engine occupancy API, so no app can report real utilisation.",
                 seeAlso: [.neuralEngine, .chip],
                 synonyms: ["tera operations", "38 tops", "npu", "throughput", "rating"]
             )
@@ -372,8 +369,8 @@ extension GlossaryTermID {
                 term: "Embed batch",
                 icon: "square.grid.3x3",
                 section: .hardware,
-                plain: "How many passages an import hands over together before it reports progress. The model still embeds each passage on its own: several side by side on most devices, one at a time for a newer library on a Mac.",
-                technical: "`embeddingBatchSize` in `DeviceCapabilityService`: the embedding concurrency, at least 16, used by `EmbeddingService` to slice an import for progress reports. Each prediction embeds one passage; `CoreMLSentenceEmbeddingProvider` runs more than 4 in parallel tasks, `CoreAISentenceEmbeddingProvider` runs them in turn.",
+                plain: "How many passages an import hands over together before it reports progress. The model still embeds each passage on its own, with several running side by side.",
+                technical: "`embeddingBatchSize` in `DeviceCapabilityService`: the embedding concurrency, at least 16, used by `EmbeddingService` to slice an import for progress reports. Each prediction embeds one passage. `CoreMLSentenceEmbeddingProvider` runs more than 4 in parallel tasks.",
                 seeAlso: [.vector, .searchBatch, .unifiedMemory],
                 synonyms: ["batch", "batch size", "32/batch", "per batch"]
             )
@@ -385,7 +382,7 @@ extension GlossaryTermID {
                 icon: "magnifyingglass",
                 section: .hardware,
                 plain: "On most devices, once a library holds enough passages, the app compares all of them against your question in one block instead of one at a time. Devices that can't run Apple Intelligence compare them one at a time.",
-                technical: "`batchMatrixMultiplyThreshold`: from this many passages the CPU scores the whole library with one `vDSP_mmul` in `BNNSVectorDatabase` (16 to 100 by device tier; never on a device below Apple Intelligence's tiers). Under Performance and Full Power a library of 1,000 passages or more goes to Metal instead, unless the import is a background one without the GPU.",
+                technical: "`batchMatrixMultiplyThreshold`: from this many passages the CPU scores the whole library with one `vDSP_mmul` in `BNNSVectorDatabase` (16 to 100 by device tier, and never on a device below Apple Intelligence's tiers). Under Performance and Full Power a library of 1,000 passages or more goes to Metal instead, unless the import is a background one without the GPU.",
                 seeAlso: [.vector, .embedBatch, .hybridSearch],
                 synonyms: ["matrix", "one pass", "similarity", "vdsp", "accelerate"]
             )
@@ -396,8 +393,8 @@ extension GlossaryTermID {
                 term: "Unified memory",
                 icon: "memorychip",
                 section: .hardware,
-                plain: "Memory that the processor, the graphics cores and the Neural Engine share, so work does not have to be copied between them. On the larger chips more of it lets more of your library be in flight at once.",
-                technical: "Read from `ProcessInfo.physicalMemory` and shown to a tenth of a gigabyte (a value within 0.05 of a whole number shows as whole); Apple publishes no memory figure for any iPhone. On every Mac, and on an iPad or iPhone in the app's top tier, it scales some concurrency ceilings, and on every device it bounds how many full-resolution PDF pages are held at once.",
+                plain: "Memory that the processor, the graphics cores and the Neural Engine share, so work doesn't have to be copied between them. On the larger chips more of it lets more of your library be in flight at once.",
+                technical: "Read from `ProcessInfo.physicalMemory` and shown to a tenth of a gigabyte (a value within 0.05 of a whole number shows as whole). Apple publishes no memory figure for any iPhone. On every Mac, and on an iPad or iPhone in the app's top tier, it scales some concurrency ceilings, and on every device it bounds how many full-resolution PDF pages are held at once.",
                 seeAlso: [.chip, .embedBatch, .gpuProfile],
                 synonyms: ["ram", "memory", "gb", "shared memory"]
             )
@@ -409,7 +406,7 @@ extension GlossaryTermID {
                 icon: "gauge.with.needle",
                 section: .hardware,
                 plain: "Which parts of the chip the app's own work may use: its embedding model, searches of a large library, and an extra cleanup pass over scanned PDF pages. Settings, Device & Performance, lists what each profile changes on your device. Apple's frameworks make the final choice. A higher profile isn't automatically faster.",
-                technical: "Four discrete profiles rather than a percentage, because Apple's frameworks keep final hardware scheduling control and a percentage would imply precision the app cannot deliver. `GPUExecutionProfile.engagement` builds the Settings list from the rules the app runs. `maxSafeGPUAccelerationLevel` is the device's ceiling; with `BackgroundGPUAllowance` it decides which profiles let an import keep the GPU in the background. The per-device batch sizes and embedding concurrency were lowered after Metal command-buffer crashes (`DeviceCapabilityService`). On an M3 Pro Mac the app's Metal search was slower than Accelerate's `vDSP_mmul` at every size measured (2026-10-19), which is why Balanced, which keeps search on the CPU, is the default. Answers from Apple's model work the same way in every profile.",
+                technical: "Four discrete profiles rather than a percentage, because Apple's frameworks keep final hardware scheduling control and a percentage would imply precision the app can't deliver. `GPUExecutionProfile.engagement` builds the Settings list from the rules the app runs. `maxSafeGPUAccelerationLevel` is the device's ceiling. With `BackgroundGPUAllowance` it decides which profiles let an import keep the GPU in the background. The per-device batch sizes and embedding concurrency were lowered after Metal command-buffer crashes (`DeviceCapabilityService`). On an M3 Pro Mac the app's Metal search was slower than Accelerate's `vDSP_mmul` at every size measured (2026-10-19), which is why Balanced, which keeps search on the CPU, is the default. Answers from Apple's model work the same way in every profile.",
                 seeAlso: [.unifiedMemory, .chip, .neuralEngine],
                 synonyms: ["gpu", "metal", "acceleration", "efficiency", "performance", "maximum"]
             )
@@ -478,8 +475,8 @@ extension GlossaryTermID {
                 term: "Private Cloud Compute",
                 icon: "cloud",
                 section: .answering,
-                plain: (DeviceCapabilities.pccRoutingCompiledIn ? "" : "Not in this version: support is built and arrives with iOS and macOS 27; every answer is written on this device. When it is on: ") + "Apple's servers. They can write an answer too big for this device, a Deep Think or Maximum answer from more than one document, or every answer if you pick them in the model picker. Only with your permission, unless you allowed it without asking. Your files aren't uploaded; the passages the answer needs are.",
-                technical: "Only the writing step goes there, unless Private Cloud Compute is picked in the model picker; then a Deep Think or Maximum answer's working steps can go there too. `CloudEvidenceMinimizer` bounds the payload to a selected set of source IDs, names, page numbers and passage text. The consent sheet shows the provider, the model, prompt size, context size, chunk count and total estimated bytes before anything leaves. Setting routing to On-Device means this path is never taken.",
+                plain: (DeviceCapabilities.pccRoutingCompiledIn ? "" : "Not in this version: support is built and arrives with iOS and macOS 27. Every answer is written on this device. When it is on: ") + "Apple's servers. They can write an answer too big for this device, a Deep Think or Maximum answer from more than one document, or every answer if you pick them in the model picker. Only with your permission, unless you allowed it without asking. Your files aren't uploaded, but your question, your recent conversation and the passages the answer needs are.",
+                technical: "Only the writing step goes there, unless Private Cloud Compute is picked in the model picker, and then a Deep Think or Maximum answer's working steps can go there too. The prompt holds the question and, in Standard, the recent conversation, which is left out when the question is about documents you name. `CloudEvidenceMinimizer` bounds the evidence sent with it to a selected set of source IDs, names, page numbers and passage text. The consent sheet comes first, unless you allowed it without asking, and its Show Details lists the provider, the model, the prompt and context sizes, the chunk count and the total estimated bytes. Setting routing to On-Device means this path is never taken.",
                 seeAlso: [.onDevice, .routing, .contextWindow, .languageModel],
                 synonyms: ["pcc", "cloud", "apple", "consent", "routing", "escalate"]
             )
@@ -503,7 +500,7 @@ extension GlossaryTermID {
                 icon: "gauge.medium",
                 section: .answering,
                 plain: "Standard, Deep Think, or Maximum: how much work the app puts into one answer. Standard reads and answers in a single pass. Deep Think and Maximum can search again, check their own draft, and take longer to do it.",
-                technical: "Deep Think and Maximum route through an agentic loop instead of a single retrieve-then-write pass, and unlock query expansion, document-level summaries, and the verification gates below. Maximum additionally keeps the full context window rather than compressing it, which is the reason it is the slowest of the three.",
+                technical: "Deep Think and Maximum route through an agentic loop instead of a single retrieve-then-write pass: they search several phrasings of the question, then can reason over what they found in up to 8 sessions (Deep Think) or up to 50 (Maximum), which is the reason Maximum is the slowest of the three. Every mode runs the verification gates below. Standard can withhold an answer that fails them. Deep Think and Maximum usually label it, and can withhold an answer about a state or an exact value.",
                 seeAlso: [.selfRAG, .verificationGates, .contextWindow],
                 synonyms: ["standard", "deep think", "maximum", "mode", "modes"]
             )
@@ -515,7 +512,7 @@ extension GlossaryTermID {
                 icon: "arrow.triangle.2.circlepath",
                 section: .answering,
                 plain: "The app grading its own draft before showing it to you, and trying again if it doesn't hold up. Deep Think and Maximum can retrieve, write, check what they wrote against the evidence, and search again several times rather than answering on the first attempt.",
-                technical: "An agentic loop bounded by a session count and a confidence threshold. Deep Think's chain stops at 8 sessions on every device and Maximum's at 50, and research rounds can follow Deep Think's chain; the confidence Deep Think aims for is set by the device's tier, from 85% to 95%. Each pass can retrieve more evidence, rewrite the query, or accept the draft; `AgenticPolicyService.verificationAction` decides to accept, retry or escalate once the chain has run.",
+                technical: "An agentic loop bounded by a session count and a confidence threshold. Deep Think's chain stops at 8 sessions on every device and Maximum's at 50, and research rounds can follow Deep Think's chain. The confidence Deep Think aims for is 95% on every device with Apple Intelligence. Each pass can retrieve more evidence, rewrite the query, or accept the draft. `AgenticPolicyService.verificationAction` decides to accept, retry or escalate once the chain has run.",
                 seeAlso: [.qualityMode, .verificationGates, .confidence],
                 synonyms: ["agentic", "agentic orchestrator", "self-rag", "iterative retrieval", "agentic loop"]
             )
@@ -528,7 +525,7 @@ extension GlossaryTermID {
                 section: .answering,
                 plain: DeviceCapabilities.pccRoutingCompiledIn
                     ? "The decision behind every answer about where it gets written: on this device, or on Apple's Private Cloud Compute, only with your permission. You can pin it to always stay on-device in Settings."
-                    : "The decision behind every answer about where it gets written. In this version the answer is always on this device; Private Cloud Compute is built and arrives with iOS and macOS 27, and the picker already lets you pin routing to On-Device for then.",
+                    : "The decision behind every answer about where it gets written. In this version the answer is always on this device. Private Cloud Compute is built and arrives with iOS and macOS 27, and the picker already lets you pin routing to On-Device for then.",
                 technical: "On-Device, Private Cloud Compute, and Hybrid (decided per query from the evidence actually retrieved) are the three routes most people see. Setting routing to On-Device removes Private Cloud Compute as an option entirely rather than merely preferring the other path.",
                 seeAlso: [.onDevice, .privateCloudCompute],
                 synonyms: ["route", "routed", "hybrid"]
@@ -540,8 +537,8 @@ extension GlossaryTermID {
                 term: "Confidence",
                 icon: "percent",
                 section: .trust,
-                plain: "A percentage on every answer for how strongly the app believes it, based on how relevant the evidence was and how well the wording is actually backed by it. It is not a measure of how long or detailed the answer is.",
-                technical: "50% answer relevance, 50% citation/grounding score, with a floor so a genuinely ungrounded answer can report near zero rather than settling on a reassuring middle number. An earlier version also weighted answer length and source count; both saturated for any real answer and made confidence unable to fall below roughly 30% no matter how wrong the answer was, so that term was removed.",
+                plain: "A percentage the app works out for an answer. In Standard it comes mostly from how closely the best passage matches your question. In Deep Think and Maximum it comes from how far their reasoning got and a check of the finished answer. It isn't the chance that the answer is right, and a longer answer doesn't score higher.",
+                technical: "Standard: 50% the best passage's score, 20% how many passages, 20% how many of the library's documents they come from, and 10% the length of the question. A reasoning chain's comes from its progress and a self-check, Maximum's loop from its sessions' progress blended with that check, and other routes from 50% answer relevance and 50% citations, held between 5% and 95%. A value read straight from a passage starts at 85% or more. A failed source check caps it in every mode.",
                 seeAlso: [.fidelity, .verificationGates],
                 synonyms: ["confidence score", "confident"]
             )
@@ -552,10 +549,10 @@ extension GlossaryTermID {
                 term: "Fidelity",
                 icon: "shield.lefthalf.filled",
                 section: .trust,
-                plain: "Source-Locked, Partially Supported, or Not Enough Evidence: a label for what the verification step actually concluded, shown next to the confidence percentage rather than replacing it. The two can disagree, confidence is a number about the evidence, fidelity is what the check itself decided.",
-                technical: "Read from the same gating decision self-checking produces, not computed independently: a failed or missing-citations or abstain decision reads as Not Enough Evidence, a low-confidence or fallback decision reads as Partially Supported, and everything else, including no gate having run at all (which is Standard mode's default), reads as Source-Locked.",
+                plain: "Source-Locked, Partially Supported, Not Enough Evidence or Not Checked: a label for what the checks concluded, shown next to the confidence percentage rather than replacing it. The two can disagree: confidence is a number about the evidence, fidelity is what the checks decided. Not Checked means no check ran on that answer.",
+                technical: "Read from the gating decision saved with the answer (`VerificationOutcome`), not computed independently: a failed, missing-citations, abstain or no-sources decision reads as Not Enough Evidence. A low-confidence or fallback decision, or one where only part of the answer held up, reads as Partially Supported. A decision that passed reads as Source-Locked, and no decision reads as Not Checked. Every mode runs the gates, so Not Checked is for an answer no check read, such as one Quotes only wrote.",
                 seeAlso: [.confidence, .selfRAG, .citation],
-                synonyms: ["source-locked", "partially supported", "not enough evidence", "insufficient evidence"]
+                synonyms: ["source-locked", "partially supported", "not enough evidence", "insufficient evidence", "not checked"]
             )
 
         case .verificationGates:
@@ -564,8 +561,8 @@ extension GlossaryTermID {
                 term: "Verification gates",
                 icon: "checkmark.seal.fill",
                 section: .trust,
-                plain: "A live checklist Deep Think and Maximum run before handing you an answer: whether retrieval actually covered the question, whether numbers in the draft match the source, whether the wording matches what was actually retrieved. You can watch it happen while an answer is being written.",
-                technical: "Named checks vary by mode; Deep Think runs eight (Intent Formulation, Query Expansion, Vector & BM25, RRF Fusion, MMR Diversity, Compression, Semantic Grounding, Agentic Loop), Maximum runs a different eight built around broader retrieval and a higher confidence target. A red \"ABSTAINED\" badge means at least one gate in the current pass reported a failure.",
+                plain: "Checks the app runs on an answer: whether the search covered the question, whether the numbers match the source, whether the wording matches the passages. In Standard a failed check can withhold the answer. In Deep Think and Maximum it usually changes only the label. A live checklist shows the steps while an answer is being written.",
+                technical: "`VerificationGateService` runs gates A to I on the written answer in every mode, but H, completeness, passes without judging in Standard. The live checklist is a list of pipeline steps, not those gates, and it varies by mode: Standard's has Intent Formulation, Scope Validation, Data Confidence and Semantic Grounding. Deep Think's and Maximum's are longer and follow their search (Query Expansion, vector and BM25 search, RRF Fusion, MMR) and their reasoning loop. A red \"CHECK FAILED\" badge means a step in it reported a failure.",
                 seeAlso: [.selfRAG, .abstained, .qualityMode],
                 synonyms: ["verification", "gates", "gate", "anti-hallucination"]
             )
@@ -573,13 +570,13 @@ extension GlossaryTermID {
         case .abstained:
             return GlossaryTerm(
                 id: self,
-                term: "Abstained",
+                term: "Check failed",
                 icon: "hand.raised.fill",
                 section: .trust,
-                plain: "A red badge shown while an answer is being checked, meaning at least one internal check did not pass. It doesn't always mean you get no answer: the app can retry, or hand back a more cautious one instead.",
-                technical: "Set live whenever any verification gate in the current pass reports failed status; it is a mid-pipeline signal, not necessarily the terminal outcome. What happens next (retry, fall back to a lower-confidence draft, or genuinely decline to answer) is decided afterward, so this badge can be visible before the real outcome is known.",
+                plain: "A red CHECK FAILED badge on the live checklist while an answer is being written, meaning one of its steps reported a failure or a warning. It doesn't always mean you get no answer: the app can retry, or hand back a more cautious one instead.",
+                technical: "Set live when a step's own event says it failed, or when a warning follows the last step reached. It is a mid-pipeline signal, not necessarily the terminal outcome. Standard's verification gates report a failure here. In Deep Think and Maximum they run after the answer is written and set its label and warnings instead. What happens next (retry, fall back to a lower-confidence draft, or genuinely decline to answer) is decided afterward, so this badge can be visible before the real outcome is known.",
                 seeAlso: [.verificationGates, .selfRAG],
-                synonyms: ["abstain", "abstention"]
+                synonyms: ["abstained", "abstain", "abstention"]
             )
         }
     }

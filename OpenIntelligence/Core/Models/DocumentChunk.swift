@@ -544,7 +544,7 @@ struct Document: Identifiable, Codable, Equatable, Sendable {
     let processingMetadata: ProcessingMetadata?
     let containerId: UUID?
 
-    /// Auto-generated content tags from Apple's content tagging model (iOS 26+)
+    /// Auto-generated content tags from Apple's on-device model (iOS 26+)
     /// Contains topics, actions, emotions, and objects extracted from document content
     let contentTags: [String]?
 

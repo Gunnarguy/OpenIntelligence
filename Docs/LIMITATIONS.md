@@ -10,7 +10,7 @@ These are the things OpenIntelligence can't do, does badly, or hasn't been teste
 - **Identical files import once.** The same file under two names shows "Already imported".
 - **Full storage isn't reported.** The app doesn't tell you when the device runs out of space.
 - **iCloud Drive libraries haven't passed my check between two devices.** The check is one library used from an iPhone and a Mac through a session. Until it passes, the plans screen doesn't list sync as a benefit.
-- **It isn't an SDK.** The code has an `OIEngine` type, and it still runs through the app's own services. There's no finished SDK and no binary to license. Building the app from source takes Xcode and some experience with Apple platforms. Using the app takes neither.
+- **It isn't an SDK.** The code has an `OIEngine` type, and it still runs through the app's own services. There's no finished SDK and no binary to license. From 5.9.1 the engine can be used as a Swift package from a checkout of the repository. It needs C++ interoperability turned on, and it holds one library and five documents. Through 5.9 every import in that package failed. Building the app from source takes Xcode and some experience with Apple platforms. Using the app takes neither.
 
 ## Safety Limits
 

@@ -631,8 +631,8 @@ extension SuggestedQuestionsService {
             options: .regularExpression
         ).trimmingCharacters(in: .whitespacesAndNewlines)
 
-        guard cleaned.count >= 8 else { return nil }
-        if !cleaned.hasSuffix("?") {
+        guard cleaned.count >= Self.shortestQuestion(cleaned) else { return nil }
+        if !Self.endsAsWritten(cleaned) {
             cleaned += "?"
         }
         guard !isBoilerplateQuestionTemplate(cleaned) else { return nil }
@@ -736,10 +736,12 @@ extension SuggestedQuestionsService {
         return false
     }
 
+    /// Letters and numbers of any script. Through 5.9 only a to z counted, so a question in Japanese or Russian had an
+    /// empty key and was thrown away (2026-12-24).
     func normalizedQuestionKey(_ question: String) -> String {
         question
             .lowercased()
-            .replacingOccurrences(of: #"[^a-z0-9]+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"[^\p{L}\p{M}\p{N}]+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -808,7 +810,7 @@ extension SuggestedQuestionsService {
         // This check previously accepted one overlap token from the document name, the section
         // path, or the body, counted together. Document-name tokens made it vacuous: a question
         // sharing nothing but words from the filename passed as "grounded", which is how a library
-        // of surgical IFUs produced questions aligned with titles rather than with what the
+        // of device manuals produced questions aligned with titles rather than with what the
         // documents actually say. The owner's complaint was literal: it cannot just use the
         // document title. Body and section tokens still count, because section titles carry real
         // content; the filename no longer does.
@@ -818,7 +820,43 @@ extension SuggestedQuestionsService {
         let contentOverlap = tokens.intersection(passage.bodyTokens).count
             + tokens.intersection(passage.sectionTokens).count
 
-        return contentOverlap >= 1
+        if contentOverlap >= 1 { return true }
+        // Without spaces a whole clause is one token, so its words are looked for in the passage instead.
+        let text = [passage.sectionName ?? "", passage.content].joined(separator: "\n")
+        return Self.unspacedWords(in: question).contains { text.contains($0) }
+    }
+
+    /// The words that can carry the subject in a text written without spaces (Chinese, Japanese, Thai and others), or
+    /// none for any other text. Words in hiragana are grammar, and the words a question is asked with say nothing.
+    nonisolated static func unspacedWords(in text: String) -> Set<String> {
+        guard VerificationGateService.usesUnspacedScript(text) else { return [] }
+        let askingWords: Set<String> = [
+            "什么", "什麼", "多少", "多久", "如何", "哪些", "哪个", "哪個", "是否", "怎么", "怎麼", "可以", "需要", "何年", "何回", "何日",
+        ]
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.string = text
+        var words = Set<String>()
+        for range in tokenizer.tokens(for: text.startIndex..<text.endIndex) {
+            let word = String(text[range])
+            let scalars = word.unicodeScalars
+            // Two characters make a word in Chinese and Japanese, and rarely one with a subject in the other scripts.
+            let isEastAsian = scalars.contains { (0x3040...0x9FFF).contains($0.value) }
+            guard word.count >= (isEastAsian ? 2 : 4), !askingWords.contains(word),
+                !scalars.allSatisfy({ (0x3040...0x309F).contains($0.value) })
+            else { continue }
+            words.insert(word)
+        }
+        return words
+    }
+
+    /// Whether a question already ends in a question mark of its own script, or in a full stop that stands for one.
+    nonisolated static func endsAsWritten(_ question: String) -> Bool {
+        question.last.map { "?？؟;。".contains($0) } ?? false
+    }
+
+    /// The fewest characters a question can have: a script without spaces says in five what English says in eight.
+    nonisolated static func shortestQuestion(_ question: String) -> Int {
+        VerificationGateService.usesUnspacedScript(question) ? 5 : 8
     }
 
     private func isUsableGeneratedQuestion(
@@ -1008,7 +1046,7 @@ extension SuggestedQuestionsService {
 
         // A question that gestures at an entity instead of naming it is a riddle, not a question.
         //
-        // Observed on a device capture of a surgical IFU library, 2026-08-16: "How does combining
+        // Observed on a device capture of a library of device manuals, 2026-08-16: "How does combining
         // certain parts affect performance?" and "What characteristic might affect device
         // reliability after sterilization?" Each is grammatical, on topic, and unanswerable as
         // posed, because the entity it asks about is hidden behind a placeholder. The passage names

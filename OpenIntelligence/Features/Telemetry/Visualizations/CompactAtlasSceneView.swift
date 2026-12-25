@@ -18,7 +18,6 @@ struct CompactAtlasSceneView: View {
     @EnvironmentObject private var ragService: RAGService
     @EnvironmentObject private var containerService: ContainerService
 
-    let profile: LibraryProfile
     let height: CGFloat
 
     // Settings passed from parent
@@ -42,6 +41,9 @@ struct CompactAtlasSceneView: View {
     @State private var drawnLibrary: UUID?
     /// What the card last loaded (`AtlasContentKey`).
     @State private var loadedKey: AtlasContentKey?
+    /// How many passages the library held when the map on screen was drawn; nil once an import or a rebuild has started
+    /// since (`isAlreadyDrawn`).
+    @State private var drawnPassageCount: Int?
 
     // Dynamic axis labels derived from content analysis
     @State private var dynamicAxisLabels: Embedding3DSceneView.AxisLabels = .placeholder
@@ -65,7 +67,8 @@ struct CompactAtlasSceneView: View {
             depthCue: depthCue,
             backgroundStyle: backgroundStyle,
             projectionMethod: projectionMethod,
-            axisLabels: dynamicAxisLabels
+            axisLabels: dynamicAxisLabels,
+            smallestPointRadius: AtlasSceneLabels.smallestPointRadius(for: pointScale)
         )
     }
 
@@ -96,7 +99,11 @@ struct CompactAtlasSceneView: View {
         // load finishes, and an interrupted load is done again.
         .task(id: contentKey) {
             let key = contentKey
-            guard !(key.onlyStartsAnImport(after: loadedKey) && !isLoading) else { return }
+            guard !(key.onlyStartsAnImport(after: loadedKey) && !isLoading) else {
+                drawnPassageCount = nil
+                return
+            }
+            if await isAlreadyDrawn(key) { return }
             if key.settlesFirst(after: loadedKey) {
                 try? await Task.sleep(for: AtlasContentKey.settleDelay)
                 guard !Task.isCancelled else { return }
@@ -112,7 +119,7 @@ struct CompactAtlasSceneView: View {
                 .scaleEffect(1.2)
                 .tint(.white.opacity(0.7))
 
-            Text("Mapping semantic space…")
+            Text("Drawing the map…")
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.6))
         }
@@ -132,7 +139,10 @@ struct CompactAtlasSceneView: View {
                 .scaledFont(size: 36)
                 .foregroundStyle(.white.opacity(0.4))
 
-            Text("Add documents to visualize")
+            // A library with documents gets here when its passages can't be read (2026-12-24).
+            Text(
+                ragService.documentsForContainer(containerService.activeContainerId).isEmpty
+                    ? "Add documents to visualize" : "This library's passages can't be read right now")
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.5))
         }
@@ -261,7 +271,19 @@ struct CompactAtlasSceneView: View {
     private var contentKey: AtlasContentKey {
         AtlasContentKey(
             containerId: containerService.activeContainerId, documentCount: ragService.documents.count,
-            importing: ragService.isProcessing, variant: projectionMethod.rawValue)
+            importing: ragService.isProcessing, variant: projectionMethod.rawValue,
+            contents: AtlasContentKey.contents(
+                documents: ragService.documents,
+                libraries: containerService.containers.filter { $0.id == containerService.activeContainerId }))
+    }
+
+    /// Whether the map on screen already shows what `key` names. Through 5.9 every visit read, placed and clustered up to
+    /// 6,000 passages again and put the map back to its starting angle, with nothing changed (2026-12-24). On the Mac
+    /// they still are: the Atlas is rebuilt on each visit there (`ContentView.macBuiltAreas`), and this view with it.
+    private func isAlreadyDrawn(_ key: AtlasContentKey) async -> Bool {
+        guard key == loadedKey, key.settledDocumentCount != nil, !isLoading, !points.isEmpty, let drawnPassageCount
+        else { return false }
+        return await ragService.passageCountForActiveContainer() == drawnPassageCount
     }
 
     private func loadAndProject() async {
@@ -278,6 +300,16 @@ struct CompactAtlasSceneView: View {
             }
         }
 
+        // An answer comes first (5.8), as for the analysis (`LibraryVisualizationEngine.analyze`), until this library
+        // has a profile: through 5.9 the map came after that, and it now loads beside the analysis (2026-12-24).
+        while AnswerModelPriority.isAnswerRunning, !LibraryVisualizationEngine.shared.hasProfile(of: activeId),
+            !Task.isCancelled
+        {
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        guard !Task.isCancelled, activeId == containerService.activeContainerId else { return }
+
+        let passageCount = await ragService.passageCountForActiveContainer()
         let allChunks = await ragService.allChunksForActiveContainer()
 
         guard !allChunks.isEmpty else {
@@ -312,9 +344,17 @@ struct CompactAtlasSceneView: View {
         let seed = deterministicSeed(from: containerService.activeContainerId.uuidString)
         // Off the main actor: UMAP and t-SNE take seconds on a few thousand passages (`ProjectionService`).
         let method = projectionMethod
-        let coords3D = await Task.detached(priority: .userInitiated) {
+        // A detached task isn't cancelled with this one, so it is told to stop: leaving the Atlas would otherwise leave
+        // t-SNE or UMAP running to its end.
+        let projection = Task.detached(priority: .userInitiated) {
             ProjectionService.shared.project3D(embeddings: embeddings, method: method, seed: seed)
-        }.value
+        }
+        let coords3D = await withTaskCancellationHandler {
+            await projection.value
+        } onCancel: {
+            projection.cancel()
+        }
+        guard !Task.isCancelled else { return }
 
         // === CLUSTER MEMBERSHIP & NAMING ===
         // Cluster membership derives deterministically from embeddings via k-means.
@@ -401,6 +441,7 @@ struct CompactAtlasSceneView: View {
             legendItems = clusterLegend
             dynamicAxisLabels = axisLabels
             drawnLibrary = activeId
+            drawnPassageCount = passageCount
             sceneReloadToken = UUID()
             isLoading = false
         }

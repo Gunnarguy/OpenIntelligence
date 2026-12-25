@@ -15,7 +15,7 @@ extension ContainerSettingsSheet {
     var aiFeatureOverridesSection: some View {
         Section(header: Text("AI features for this library")) {
             Text(
-                "Control which Apple Intelligence features are active for this library. Where supported, these can diverge from the global defaults."
+                "These settings are for this library only. Until you change tagging here, it follows the app's own setting."
             )
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -23,7 +23,7 @@ extension ContainerSettingsSheet {
             Toggle(isOn: $autoTagOnIngestion) {
                 VStack(alignment: .leading, spacing: DSSpacing.xxs) {
                     Text("Auto-Tag on Ingestion")
-                    Text("Automatically generate content tags when documents are added")
+                    Text("Writes tags for each document when it's added")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -73,7 +73,7 @@ extension ContainerSettingsSheet {
                 Image(systemName: "bolt.horizontal.fill")
                     .font(.caption)
                     .foregroundStyle(Color.accentColor)
-                Text("Silicon-Native Acceleration")
+                Text("How Search Runs Here")
                     .font(.subheadline.weight(.medium))
                 Spacer()
                 Text(DeviceCapabilityService.shared.chipDisplayName)
@@ -98,7 +98,7 @@ extension ContainerSettingsSheet {
                 siliconFeatureRow(
                     icon: "function",
                     label: "vDSP Vector Math",
-                    detail: "Hardware-accelerated similarity"
+                    detail: "Compares passages on the CPU"
                 )
                 siliconFeatureRow(
                     icon: "text.line.first.and.arrowtriangle.forward",
@@ -169,7 +169,7 @@ extension ContainerSettingsSheet {
                 Image(systemName: "brain.head.profile")
                     .font(.subheadline)
                     .foregroundStyle(Color.accentColor)
-                Text("Live Corpus Intelligence")
+                Text("Library Analysis")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 Text("Analyzed")
@@ -265,7 +265,7 @@ extension ContainerSettingsSheet {
                     Text("Recommended: \(report.chunking.strategy.rawValue.capitalized)")
                         .font(.caption.weight(.semibold))
                     Spacer()
-                    Text("\(report.chunking.targetWordWindow)w / \(report.chunking.overlapWords)w overlap")
+                    Text("\(min(report.chunking.targetWordWindow, SemanticChunker.ChunkingConfig.maxTargetSize))w / \(min(report.chunking.overlapWords, SemanticChunker.ChunkingConfig.maxOverlap))w overlap")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
@@ -325,94 +325,4 @@ extension ContainerSettingsSheet {
         default: return "Dense"
         }
     }
-
-    @ViewBuilder
-    private func retrievalIntelligenceCard(report: LibraryIntelligenceCenter.IntelligenceReport) -> some View {
-        VStack(alignment: .leading, spacing: DSSpacing.sm) {
-            HStack(spacing: DSSpacing.sm) {
-                Image(systemName: "magnifyingglass.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(Color.accentColor)
-                Text("Smart Retrieval Config")
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-                Text(report.retrieval.fusionStyle.rawValue.capitalized)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(Color.accentColor)
-                    .padding(.horizontal, DSSpacing.xs)
-                    .padding(.vertical, DSSpacing.xxs)
-                    .background(Color.accentColor.opacity(0.15))
-                    .clipShape(Capsule())
-            }
-
-            // Weight visualization
-            HStack(spacing: DSSpacing.sm) {
-                VStack(alignment: .leading, spacing: DSSpacing.xxs) {
-                    Text("Semantic")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: DSSpacing.xs) {
-                        GeometryReader { geo in
-                            RoundedRectangle(cornerRadius: DSCorners.chip, style: .continuous)
-                                .fill(Color.accentColor)
-                                .frame(width: geo.size.width * report.retrieval.vectorWeight)
-                        }
-                        .frame(height: 6)
-                        Text("\(Int(report.retrieval.vectorWeight * 100))%")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(Color.accentColor)
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: DSSpacing.xxs) {
-                    Text("Keyword")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: DSSpacing.xs) {
-                        GeometryReader { geo in
-                            RoundedRectangle(cornerRadius: DSCorners.chip, style: .continuous)
-                                .fill(Color.secondary)
-                                .frame(width: geo.size.width * report.retrieval.lexicalWeight)
-                        }
-                        .frame(height: 6)
-                        Text("\(Int(report.retrieval.lexicalWeight * 100))%")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-
-            // MMR and Reranker info
-            HStack(spacing: DSSpacing.md) {
-                HStack(spacing: DSSpacing.xs) {
-                    Image(systemName: "arrow.triangle.branch")
-                        .font(.caption)
-                    Text("MMR: \(String(format: "%.2f", report.retrieval.mmrLambda))")
-                        .font(.caption.weight(.medium))
-                }
-                .foregroundStyle(Color.accentColor)
-
-                if report.retrieval.reranker != .none {
-                    HStack(spacing: DSSpacing.xs) {
-                        Image(systemName: "arrow.up.arrow.down")
-                            .font(.caption)
-                        Text("Reranker: \(report.retrieval.reranker.rawValue.capitalized)")
-                            .font(.caption.weight(.medium))
-                    }
-                    .foregroundStyle(.secondary)
-                }
-            }
-
-            // Notes
-            if !report.retrieval.notes.isEmpty {
-                Text(report.retrieval.notes.first ?? "")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(DSSpacing.md)
-        .background(Color.accentColor.opacity(0.08))
-        .clipShape(RoundedRectangle(cornerRadius: DSCorners.card, style: .continuous))
-    }
-
 }

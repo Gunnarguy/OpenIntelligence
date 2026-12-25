@@ -368,6 +368,12 @@ that deleting a library deletes its conversation memory, from 5.8 (`ContainerSer
 `ConversationMemoryService.removeMemory`). `[evidence_level: code_verified, confidence: high, evidence_source:
 PrivacyPolicyView.swift]`
 
+*2026-12-24:* `scripts/privacy_policy.py` had fallen behind the screen: a run would have put older words back in the app. It
+now writes the same text as `PrivacyPolicyView.swift`: what a Spotlight entry holds, the speech model Apple downloads the
+first time dictation is used (`VoiceDictation`, `AssetInventory.assetInstallationRequest`), and that the App Store rating is
+read when the plans screen opens. The two copies in the Gunzino repository, one of them the website's page, keep the
+older words until the script is run there and the site is published. `[evidence_level: code_verified, confidence: high]`
+
 What the policy says, checked against the code on 2026-10-15:
 
 - No advertising or tracking code: no `AdSupport`, `AppTrackingTransparency`, `SKAdNetwork` or `AdAttributionKit`

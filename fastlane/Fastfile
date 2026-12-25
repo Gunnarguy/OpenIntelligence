@@ -32,6 +32,12 @@ def clear_asc_conflicting_env!
   end
 end
 
+# The App Store text folder for a platform: iPhone and iPad's is metadata-ios, the Mac's is metadata. Until 2026-12-24
+# every lane sent the Mac's, so the two folders had to be swapped before a lane ran for iOS.
+def metadata_folder(platform_name)
+  platform_name.to_s == "osx" ? fastlane_path("metadata") : fastlane_path("metadata-ios")
+end
+
 platform :ios do
   private_lane :asc_api_key do
     key = app_store_connect_api_key(
@@ -69,7 +75,7 @@ platform :ios do
       # family, so letting deliver push them would replace 20 current screenshots with 3
       # old ones. Screenshots are deliberately not fastlane's job here.
       skip_screenshots: true,
-      metadata_path: fastlane_path("metadata"),
+      metadata_path: metadata_folder("ios"),
       precheck_include_in_app_purchases: false,
       submission_information: release_submission_information
     )
@@ -81,7 +87,7 @@ platform :ios do
     build_number = options[:build] || "150"
     output_name = "OpenIntelligence-#{version}-#{build_number}.ipa"
     build_output_directory = project_root("build")
-    release_notes_path = fastlane_path("metadata", "en-US", "release_notes.txt")
+    release_notes_path = fastlane_path("metadata-ios", "en-US", "release_notes.txt")
     ipa_path = File.join(build_output_directory, output_name)
     skip_build = options[:skip_build] == true || options[:skip_build].to_s == "true"
 
@@ -122,9 +128,9 @@ platform :ios do
       skip_binary_upload: true,
       skip_screenshots: true,
       skip_metadata: true,
-      metadata_path: fastlane_path("metadata"),
+      metadata_path: metadata_folder("ios"),
       submit_for_review: submit_for_review,
-      automatic_release: false,
+      automatic_release: true,
       reject_if_possible: reject_if_possible,
       precheck_include_in_app_purchases: false,
       submission_information: release_submission_information
@@ -173,9 +179,9 @@ platform :ios do
       force: true,
       skip_binary_upload: true,
       skip_screenshots: true,
-      metadata_path: fastlane_path("metadata"),
+      metadata_path: metadata_folder(platform_name),
       submit_for_review: true,
-      automatic_release: false,
+      automatic_release: true,
       reject_if_possible: options.key?(:reject_if_possible) ? options[:reject_if_possible] : true,
       precheck_include_in_app_purchases: false,
       submission_information: release_submission_information
@@ -195,7 +201,7 @@ platform :ios do
       force: true,
       skip_binary_upload: true,
       skip_screenshots: true,
-      metadata_path: fastlane_path("metadata"),
+      metadata_path: metadata_folder(platform_name),
       submit_for_review: false,
       precheck_include_in_app_purchases: false
     )

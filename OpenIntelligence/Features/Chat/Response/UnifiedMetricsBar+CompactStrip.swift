@@ -99,6 +99,35 @@ extension UnifiedMetricsBar {
         .contentShape(Rectangle())
     }
 
+    /// The strip's figures with their units, for VoiceOver: on screen most are a symbol and a number (2026-12-24).
+    var spokenStats: String {
+        func counted(_ count: Int, _ one: String, _ many: String) -> String { "\(count) \(count == 1 ? one : many)" }
+        var parts = [qualityModeLabel]
+        if shouldShowLiveReasoning { parts.append(liveReasoningSummary) }
+        if sourceCount > 0 || isProcessing {
+            if isMaximumMode {
+                parts.append("\(Int(liveConfidence * 100))% confidence")
+            } else if isRecursiveRAG {
+                parts.append("\(Int((liveConfidence > 0 ? liveConfidence : 0.10) * 100))% confidence")
+            } else {
+                parts.append("\(Int(computedMatchScore * 100))% match")
+            }
+        }
+        let sessions = isMaximumMode ? maximumModeSessionCount : (isRecursiveRAG ? recursiveCallCount : 0)
+        if sessions > 0 { parts.append(counted(sessions, "session", "sessions")) }
+        if contextTokens > 0 && !isRecursiveRAG && !isMaximumMode { parts.append(counted(contextTokens, "token read", "tokens read")) }
+        if tokensPerSecond >= 1, tokensPerSecond.isFinite { parts.append("\(Int(tokensPerSecond.rounded())) tokens per second") }
+        if tokensGenerated > 0 { parts.append(counted(tokensGenerated, "token written", "tokens written")) }
+        if characterCount > 0 { parts.append(counted(characterCount, "character", "characters")) }
+        if elapsedTime > 0 { parts.append(counted(Int(elapsedTime.rounded()), "second", "seconds")) }
+        if sourceCount > 0 { parts.append(counted(sourceCount, "source", "sources")) }
+        if toolCallCount > 0 { parts.append(counted(toolCallCount, "tool call", "tool calls")) }
+        let thermal = systemMonitor.currentState.thermalState
+        if thermal == .serious || thermal == .critical { parts.append("Device is hot") }
+        parts.append(showExpandedDetails ? "expanded" : "collapsed")
+        return parts.joined(separator: ", ")
+    }
+
     // MARK: - Mode-Specific Detail Row (Row 2)
 
     @ViewBuilder

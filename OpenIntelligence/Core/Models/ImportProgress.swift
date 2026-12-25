@@ -38,6 +38,20 @@ nonisolated enum ImportProgress {
         return min(1, (Double(finished) + inProgress) / Double(items.count))
     }
 
+    /// Whether what is left is the app rebuilding documents a library already has, not files being added. A rebuild can
+    /// start by itself at launch.
+    static func isRebuild(_ items: [IngestionItem]) -> Bool {
+        let pending = items.filter { !$0.stage.isTerminal }
+        let counted = pending.isEmpty ? items : pending
+        return !counted.isEmpty && counted.allSatisfy { $0.metrics.isRebuild }
+    }
+
+    /// What the system's background card is titled. Through 5.9 a rebuild's card began as "Rebuilding a library" and
+    /// read "Importing documents" from its first progress on, so it looked like an import the person had started.
+    static func title(of items: [IngestionItem]) -> String {
+        isRebuild(items) ? "Rebuilding a library" : "Importing documents"
+    }
+
     /// The share done as a whole percentage, for a sentence, rounded as the Live Activity's own
     /// spoken label rounds it.
     static func percent(of items: [IngestionItem]) -> Int {

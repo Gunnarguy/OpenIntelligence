@@ -21,6 +21,8 @@ extension AgenticOrchestrator {
         let sessionsRun: Int
         let confidence: Float
         let terminationReason: TerminationReason
+        /// The passages in the order the final prompt labels them, which is what a citation in the answer opens.
+        let sources: [RetrievedChunk]
 
         enum TerminationReason: String, Sendable {
             /// Deliberately not "98% confidence achieved": the string is shown beside
@@ -28,6 +30,7 @@ extension AgenticOrchestrator {
             /// "98% confidence achieved - Confidence: 78%" in a single row.
             case confidenceReached = "Confidence target reached"
             case contentSaturated = "No new insights (content saturated)"
+            case allPassagesRead = "Every passage found was read"
             /// Sub-question coverage stopped improving: the chain kept finding new
             /// text but none of it answered more of the question, which means the
             /// remaining parts are not in this corpus.
@@ -422,12 +425,24 @@ extension AgenticOrchestrator {
             return extracted
         }
 
-        private func normalizedFactKey(_ fact: String) -> String {
-            fact.lowercased()
-                .replacingOccurrences(of: #"[^a-z0-9\s]"#, with: " ", options: .regularExpression)
+        /// The words a claim is told apart by, in any script. Until 2026-12-24 only a-z and digits counted, so a claim in
+        /// Russian or Chinese had none and was never kept. Four letters make a word; in a script without capitals
+        /// (Chinese, Hindi, Arabic) two do.
+        private static func claimWords(_ text: String) -> [String] {
+            text.lowercased()
+                .replacingOccurrences(of: #"[^\p{L}\p{M}\p{N}\s]"#, with: " ", options: .regularExpression)
                 .split(separator: " ")
                 .map(String.init)
-                .filter { $0.count > 3 && !Self.factStopWords.contains($0) }
+                .filter { word in
+                    let hasNoCapitals = word.unicodeScalars.contains {
+                        $0.value > 0x2FF && $0.properties.isAlphabetic && !$0.properties.isCased
+                    }
+                    return word.count > (hasNoCapitals ? 1 : 3) && !factStopWords.contains(word)
+                }
+        }
+
+        private func normalizedFactKey(_ fact: String) -> String {
+            Self.claimWords(fact)
                 .prefix(20)
                 .joined(separator: " ")
         }
@@ -451,11 +466,7 @@ extension AgenticOrchestrator {
 
         private func supportTerms(for fact: String) -> [String] {
             var seen: Set<String> = []
-            return fact.lowercased()
-                .replacingOccurrences(of: #"[^a-z0-9\s]"#, with: " ", options: .regularExpression)
-                .split(separator: " ")
-                .map(String.init)
-                .filter { $0.count > 3 && !Self.factStopWords.contains($0) }
+            return Self.claimWords(fact)
                 .filter { seen.insert($0).inserted }
                 .prefix(5)
                 .map { $0 }
@@ -476,13 +487,7 @@ extension AgenticOrchestrator {
         }
 
         private func tokenSet(for text: String) -> Set<String> {
-            Set(
-                text.lowercased()
-                    .replacingOccurrences(of: #"[^a-z0-9\s]"#, with: " ", options: .regularExpression)
-                    .split(separator: " ")
-                    .map(String.init)
-                    .filter { $0.count > 3 && !Self.factStopWords.contains($0) }
-            )
+            Set(Self.claimWords(text))
         }
 
         private static let factStopWords: Set<String> = [
@@ -492,8 +497,9 @@ extension AgenticOrchestrator {
             "would",
         ]
 
-        /// Get fact bank as context string (sorted by relevance)
-        func asContext() -> String {
+        /// Get fact bank as context string (sorted by relevance). `line` can rewrite each claim, given the session that
+        /// added it.
+        func asContext(line: (String, Int) -> String = { text, _ in text }) -> String {
             if scoredFacts.isEmpty { return "" }
             let sorted = scoredFacts.sorted { $0.relevanceScore > $1.relevanceScore }
             // Only the claim and its attribution. `evidenceKind` and `supportTerms`
@@ -508,7 +514,7 @@ extension AgenticOrchestrator {
             return "CLAIM BANK:\n"
                 + sorted.map { fact in
                     let sourceSummary = fact.sources.isEmpty ? "" : " " + fact.sources.joined(separator: " ")
-                    return "• \(fact.content)\(sourceSummary)"
+                    return line("• \(fact.content)\(sourceSummary)", fact.sessionAdded)
                 }.joined(separator: "\n")
         }
 
@@ -607,6 +613,8 @@ extension AgenticOrchestrator {
         let startTime = Date()
         var totalTokens = 0
         var allInsights: [String] = []
+        // The passages each insight's session read, in the order its [S1] to [S3] number them.
+        var insightSources: [[UUID]] = []
         var steps: [ThinkingStep] = []
 
         // Create detailed event forwarder for console output (Maximum mode gets full pipeline visibility)
@@ -734,7 +742,12 @@ extension AgenticOrchestrator {
                 )
             }
             if completed || converged {
-                terminationReason = .confidenceReached
+                // `converged` also comes true when nothing is left to read, whatever the last sessions added.
+                let findingsSettled =
+                    lowNoveltyStreak >= unlimitedPolicy.noveltyExhaustionStreakThreshold
+                    || saturationStreak >= unlimitedPolicy.saturationStreakThreshold
+                terminationReason =
+                    completed ? .confidenceReached : findingsSettled ? .contentSaturated : .allPassagesRead
                 Log.info(
                     "[Unlimited] Session \(sessionNum): confidence=\(Int(confidence * 100))%, coverage=\(Int(factBank.subQuestionConfidence * 100))%, lowNoveltyStreak=\(lowNoveltyStreak) - STOPPING",
                     category: .llm
@@ -758,6 +771,10 @@ extension AgenticOrchestrator {
                         .iterative, "Adaptive expansion", "Generating \(expansionQueries.count) new search queries")
 
                     var newChunks: [RetrievedChunk] = []
+                    // A passage already in the pool, or found by two of these searches, is added once (2026-12-24: the
+                    // answer's sources listed it twice). An unread one still counts as something left to read.
+                    var pooledIds = Set(sortedChunks.map { $0.chunk.id })
+                    var foundUnread = false
                     for (idx, expQuery) in expansionQueries.enumerated() {
                         await detailedForwarder?(
                             .retrieval, "Expansion \(idx + 1)/\(expansionQueries.count)",
@@ -773,12 +790,13 @@ extension AgenticOrchestrator {
                             onDetailedEvent: detailedForwarder
                         ) {
                             for chunk in chunks where !usedChunkIds.contains(chunk.chunk.id) {
-                                newChunks.append(chunk)
+                                foundUnread = true
+                                if pooledIds.insert(chunk.chunk.id).inserted { newChunks.append(chunk) }
                             }
                         }
                     }
 
-                    if !newChunks.isEmpty {
+                    if foundUnread {
                         // Add new chunks to the pool
                         sortedChunks.append(contentsOf: newChunks)
                         sortedChunks.sort { $0.similarityScore > $1.similarityScore }
@@ -881,7 +899,7 @@ extension AgenticOrchestrator {
                     id: UUID(),
                     type: .searching,
                     input: "Session \(sessionNum)/\(effectiveMaxSessions)",
-                    output: "Skipped — no query-relevant text in this window",
+                    output: "Skipped, because no text in this window is about the question",
                     tokensUsed: 0,
                     duration: 0,
                     timestamp: Date(),
@@ -898,7 +916,7 @@ extension AgenticOrchestrator {
                 query: query,
                 context: context,
                 previousInsights: allInsights,
-                currentAnswer: currentAnswer
+                currentAnswer: RAGService.removingStopNote(currentAnswer)
             )
 
             // Adaptive temperature: higher early (exploration), lower late (precision)
@@ -913,6 +931,7 @@ extension AgenticOrchestrator {
 
             // Execute LLM call - tools DISABLED to prevent context overflow
             // Chunks are already gathered and passed in the prompt
+            await ragService.waitBeforeModelCallWhileInBackground("session \(sessionNum)", onDevice: true)
             let sessionStart = Date()
             let response: LLMResponse
             do {
@@ -934,6 +953,8 @@ extension AgenticOrchestrator {
                     // through adaptive retrieval when it saturates, so the live pool is
                     // what the planner must judge.
                     sourceChunks: sortedChunks,
+                    // The prompt above labels this session's passages [S1] to [S3].
+                    citationOrder: sessionChunks,
                     forceOnDevice: true
                 )
             } catch is CancellationError {
@@ -973,8 +994,9 @@ extension AgenticOrchestrator {
             let sessionDuration = Date().timeIntervalSince(sessionStart)
             totalTokens += response.tokensGenerated
 
-            let insight = cleanupFinalAnswer(response.text, isFinalAnswer: false)
-            let responseTextLength = response.text.trimmingCharacters(in: .whitespacesAndNewlines).count
+            let replyText = RAGService.removingStopNote(response.text)
+            let insight = cleanupFinalAnswer(replyText, isFinalAnswer: false)
+            let responseTextLength = replyText.trimmingCharacters(in: .whitespacesAndNewlines).count
             let insightLength = insight.trimmingCharacters(in: .whitespacesAndNewlines).count
 
             // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -1040,6 +1062,7 @@ extension AgenticOrchestrator {
             // Reset failure counter on successful response
             consecutiveFailures = 0
             allInsights.append(insight)
+            insightSources.append(sessionChunks.map { $0.chunk.id })
 
             // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
             // HIERARCHICAL COMPRESSION: Extract facts into Fact Bank
@@ -1093,14 +1116,25 @@ extension AgenticOrchestrator {
             // Every 5 sessions, compress insights using the Fact Bank
             // This prevents the "alternator overflow" problem
             if sessionNum % 5 == 0 {
-                currentAnswer = try await synthesizeRunningAnswer(
-                    query: query,
-                    factBank: factBank,
-                    recentInsights: Array(allInsights.suffix(3)),
-                    previousAnswer: currentAnswer,
-                    sourceChunks: sortedChunks
-                )
-                totalTokens += 200  // Estimate for synthesis
+                // The summary only helps later sessions, so a failure keeps the previous one (2026-12-24: a refusal here
+                // threw away the whole run).
+                await ragService.waitBeforeModelCallWhileInBackground("the running summary", onDevice: true)
+                do {
+                    currentAnswer = try await synthesizeRunningAnswer(
+                        query: query,
+                        factBank: factBank,
+                        recentInsights: Array(allInsights.suffix(3)),
+                        previousAnswer: RAGService.removingStopNote(currentAnswer),
+                        sourceChunks: sortedChunks
+                    )
+                    totalTokens += 200  // Estimate for synthesis
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    Log.warning(
+                        "[Unlimited] Session \(sessionNum): the running summary failed (\(type(of: error))); keeping the previous one",
+                        category: .llm)
+                }
             }
 
             // Every session here is a reasoning pass over evidence that was already
@@ -1138,7 +1172,7 @@ extension AgenticOrchestrator {
             id: UUID(),
             type: .synthesizing,
             input: "Final synthesis",
-            output: "Integrating \(allInsights.count) insights into comprehensive answer...",
+            output: "Writing one answer from \(allInsights.count) findings...",
             tokensUsed: 0,
             duration: 0.1,
             timestamp: Date(),
@@ -1147,10 +1181,12 @@ extension AgenticOrchestrator {
         steps.append(synthesisStep)
         await onStep?(synthesisStep)
 
+        await ragService.waitBeforeModelCallWhileInBackground("the write-up")
         let finalAnswer = try await synthesizeFinalUnlimitedAnswer(
             query: query,
             factBank: factBank,
             allInsights: allInsights,
+            insightSources: insightSources,
             currentAnswer: currentAnswer,
             sourceChunks: sortedChunks
         )
@@ -1182,7 +1218,8 @@ extension AgenticOrchestrator {
             totalTokens: totalTokens,
             sessionsRun: allInsights.count,
             confidence: confidence,
-            terminationReason: terminationReason
+            terminationReason: terminationReason,
+            sources: sortedChunks
         )
     }
 
@@ -1341,6 +1378,7 @@ extension AgenticOrchestrator {
             forceOnDevice: true
         )
 
+        // With the note a cut-off one carries, since this is the answer shown when the final write-up fails.
         return cleanupFinalAnswer(response.text, isFinalAnswer: false)
     }
 
@@ -1352,6 +1390,7 @@ extension AgenticOrchestrator {
         query: String,
         factBank: FactBank,
         allInsights: [String],
+        insightSources: [[UUID]],
         currentAnswer: String,
         /// The live retrieved pool, for post-retrieval planning. This is the final
         /// synthesis, so unlike the session loop it is deliberately *not* pinned
@@ -1368,6 +1407,15 @@ extension AgenticOrchestrator {
         // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
         let factContext = factBank.asContext()  // Already compressed to ~1500 chars
+        // The same claims with their markers renumbered to the list the answer's citations open, for the write-up that
+        // cites from the claims themselves (2026-12-24: each session's own [S1] opened the pool's first passage).
+        let pool = sourceChunks.map { $0.chunk.id }
+        let citableFactContext = factBank.asContext { text, session in
+            let read = insightSources.indices.contains(session - 1) ? insightSources[session - 1] : []
+            return Self.inPoolLabels(text, read: read, pool: pool)
+        }
+        // The running answer mixes several sessions' own markers, so it is shown without them.
+        let uncitedCurrentAnswer = Self.inPoolLabels(currentAnswer, read: [], pool: pool)
 
         // Gather supplementary context from recent insights (non-overlapping with FactBank)
         let supplementary: String
@@ -1384,12 +1432,15 @@ extension AgenticOrchestrator {
             // reasoning. Size the input to the window instead of assuming it fits.
             let perInsight = allInsights.count > 20 ? 220 : 320
             let maxKeep = min(8, max(3, allInsights.count / 4))
-            let recent = allInsights.suffix(maxKeep).map { String($0.prefix(perInsight)) }
+            let recent = allInsights.indices.suffix(maxKeep).map { index in
+                let read = insightSources.indices.contains(index) ? insightSources[index] : []
+                return String(Self.inPoolLabels(allInsights[index], read: read, pool: pool).prefix(perInsight))
+            }
             let header = "\n\nSUPPLEMENTARY FINDINGS:\n"
             let joined = recent.joined(separator: "\n")
 
             let remaining = supplementaryCharBudget(
-                factContextChars: factContext.count,
+                factContextChars: citableFactContext.count,
                 queryChars: query.count
             )
             if remaining <= header.count + 80 {
@@ -1428,7 +1479,7 @@ extension AgenticOrchestrator {
                 query: query, factContext: factContext, sourceChunks: sourceChunks)
         {
             return try await finishFinalUnlimitedAnswer(
-                synthesisPrompt: sourcePrompt, currentAnswer: currentAnswer, sourceChunks: sourceChunks,
+                synthesisPrompt: sourcePrompt, currentAnswer: uncitedCurrentAnswer, sourceChunks: sourceChunks,
                 ragService: ragService)
         }
 
@@ -1437,7 +1488,7 @@ extension AgenticOrchestrator {
             Q: \(query)
 
             DOCUMENT FINDINGS:
-            \(factContext)\(supplementary)
+            \(citableFactContext)\(supplementary)
 
             Write a thorough answer using ONLY the document findings above:
             - Include ALL specific values, numbers, names, and details from the findings
@@ -1460,21 +1511,23 @@ extension AgenticOrchestrator {
         // than a placeholder. Degrade to it instead of failing the query outright.
         let coreResponse: LLMResponse
         do {
-            coreResponse = try await LLMStreamingContext.$handler.withValue(LLMStreamingContext.answerHandler) {
-                try await ragService.generateWithProperConsent(
-                    prompt: synthesisPrompt,
-                    context: "",
-                    systemPrompt:
-                        "Document analyst. Answer using ONLY the provided findings. Never fabricate facts or statistics. Use **bold** sparingly for key terms only. Never repeat content. Reply in plain prose only — never JSON, key-value pairs, or field names.",
-                    maxTokens: Self.synthesisOutputTokenReserve,  // must match supplementaryCharBudget
-                    disableTools: true,
-                    sourceChunks: sourceChunks
-                )
+            coreResponse = try await writingAgainIfCutOff(ragService) {
+                try await LLMStreamingContext.$handler.withValue(LLMStreamingContext.answerHandler) {
+                    try await ragService.generateWithProperConsent(
+                        prompt: synthesisPrompt,
+                        context: "",
+                        systemPrompt:
+                            "Document analyst. Answer using ONLY the provided findings. Never fabricate facts or statistics. Use **bold** sparingly for key terms only. Never repeat content. Reply in plain prose only — never JSON, key-value pairs, or field names.",
+                        maxTokens: Self.synthesisOutputTokenReserve,  // must match supplementaryCharBudget
+                        disableTools: true,
+                        sourceChunks: sourceChunks
+                    )
+                }
             }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            let fallback = cleanupFinalAnswer(currentAnswer).trimmingCharacters(in: .whitespacesAndNewlines)
+            let fallback = cleanupFinalAnswer(uncitedCurrentAnswer).trimmingCharacters(in: .whitespacesAndNewlines)
             Log.warning(
                 "[Unlimited] Final synthesis threw (\(type(of: error))); "
                     + "returning the accumulated running answer (\(fallback.count) chars)",
@@ -1494,7 +1547,7 @@ extension AgenticOrchestrator {
                 Q: \(query)
 
                 FACT BANK (all known facts):
-                \(factContext)
+                \(citableFactContext)
 
                 DRAFT ANSWER:
                 \(String(finalAnswer.prefix(1800)))
@@ -1510,8 +1563,8 @@ extension AgenticOrchestrator {
             // This pass is optional by design -- it only replaces the answer when it
             // comes back substantial. A throw should therefore cost nothing at all,
             // rather than discarding a core synthesis that already succeeded.
-            let refinedText = try? await ragService.runFinishableStage {
-                try await ragService.generateWithProperConsent(
+            let refinedText = try? await ragService.runFinishableStage { () async throws -> String in
+                let refinement = try await ragService.generateWithProperConsent(
                     prompt: refinementPrompt,
                     context: "",
                     systemPrompt:
@@ -1519,7 +1572,9 @@ extension AgenticOrchestrator {
                     maxTokens: Self.synthesisOutputTokenReserve,  // must match supplementaryCharBudget
                     disableTools: true,
                     sourceChunks: sourceChunks
-                ).text
+                )
+                // A cut-off rewrite is half an answer; the finished draft stands.
+                return refinement.streamCutOff ? "" : refinement.text
             }
             let refined = cleanupFinalAnswer(refinedText ?? "")
 
@@ -1548,6 +1603,38 @@ extension AgenticOrchestrator {
             "[Synthesis] Final answer: \(finalAnswer.count) chars from \(allInsights.count) insights", category: .llm)
 
         return finalAnswer
+    }
+
+    /// A session's text with its own [S1] to [S3] renumbered to each passage's place in `pool`, the list the answer's
+    /// citations open. `read` is what the session read, in its label order. A marker with no place there comes off.
+    /// Square brackets only: "(S1)" can be the document's own word.
+    nonisolated static func inPoolLabels(_ text: String, read: [UUID], pool: [UUID]) -> String {
+        guard
+            let marker = try? NSRegularExpression(
+                pattern: #"([ \t]*)\[(S[0-9]+(?:\s*(?:[,;&\-\u2013]|and)\s*S?[0-9]+)*)\]"#)
+        else { return text }
+        var result = text
+        // From the end, so the ranges still to come stay right.
+        for match in marker.matches(in: text, range: NSRange(text.startIndex..., in: text)).reversed() {
+            guard let whole = Range(match.range, in: result), let space = Range(match.range(at: 1), in: result),
+                let inside = Range(match.range(at: 2), in: result)
+            else { continue }
+            var numbers = result[inside].split { !("0"..."9").contains($0) }.compactMap { Int($0) }
+            if result[inside].contains(where: { $0 == "-" || $0 == "\u{2013}" }), numbers.count == 2,
+                numbers[0] < numbers[1], numbers[1] - numbers[0] < 10
+            {
+                numbers = Array(numbers[0]...numbers[1])
+            }
+            var places: [Int] = []
+            for number in numbers where read.indices.contains(number - 1) {
+                if let place = pool.firstIndex(of: read[number - 1]), !places.contains(place + 1) {
+                    places.append(place + 1)
+                }
+            }
+            let labels = places.map { "S\($0)" }.joined(separator: ", ")
+            result.replaceSubrange(whole, with: labels.isEmpty ? "" : "\(result[space])[\(labels)]")
+        }
+        return result
     }
 
     /// Maximum's final prompt with the top retrieved passages in the documents' own words (5.8,
@@ -1612,16 +1699,18 @@ extension AgenticOrchestrator {
     ) async throws -> String {
         let coreResponse: LLMResponse
         do {
-            coreResponse = try await LLMStreamingContext.$handler.withValue(LLMStreamingContext.answerHandler) {
-                try await ragService.generateWithProperConsent(
-                    prompt: synthesisPrompt,
-                    context: "",
-                    systemPrompt:
-                        "Document analyst. Answer from the source passages, taking every value from them exactly as written. Never fabricate facts or statistics. Use **bold** sparingly. Never repeat content. Reply in plain prose only, never JSON, key-value pairs or field names.",
-                    maxTokens: Self.synthesisOutputTokenReserve,
-                    disableTools: true,
-                    sourceChunks: sourceChunks
-                )
+            coreResponse = try await writingAgainIfCutOff(ragService) {
+                try await LLMStreamingContext.$handler.withValue(LLMStreamingContext.answerHandler) {
+                    try await ragService.generateWithProperConsent(
+                        prompt: synthesisPrompt,
+                        context: "",
+                        systemPrompt:
+                            "Document analyst. Answer from the source passages, taking every value from them exactly as written. Never fabricate facts or statistics. Use **bold** sparingly. Never repeat content. Reply in plain prose only, never JSON, key-value pairs or field names.",
+                        maxTokens: Self.synthesisOutputTokenReserve,
+                        disableTools: true,
+                        sourceChunks: sourceChunks
+                    )
+                }
             }
         } catch is CancellationError {
             throw CancellationError()

@@ -53,7 +53,7 @@ struct EmbeddingSpaceView: View {
                     .font(.title2)
                     .fontWeight(.bold)
 
-                Text("\(chunkCount) chunks translated into a map—dots that sit close together discuss similar ideas.")
+                Text("\(chunkCount) chunks on a map. Dots close together are about similar things.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -90,7 +90,7 @@ struct EmbeddingSpaceView: View {
 
             InfoButtonView(
                 title: "Projection Method",
-                explanation: "We flatten \(embeddingDimension)-number vectors into something you can see.\n\n• PCA: super fast overview of the biggest themes.\n• t-SNE: highlights tiny topic bubbles.\n• UMAP: balanced layout when your library mixes formats."
+                explanation: "Each chunk's \(embeddingDimension) numbers are reduced to a point on the map.\n\n• PCA: quick, shows the biggest differences.\n• t-SNE: pulls small groups apart.\n• UMAP: keeps small groups and the overall layout."
             )
         }
         .padding(.horizontal, DSSpacing.lg)
@@ -137,14 +137,14 @@ struct EmbeddingLegendCard: View {
                     .font(.headline)
             }
 
-            Text("Each dot is a document chunk. Neighbors share meaning, tone, or phrasing—spread apart points are unrelated topics.")
+            Text("Each dot is a document chunk. Dots close together are about similar things, and dots far apart usually aren't.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
             VStack(alignment: .leading, spacing: DSSpacing.sm) {
-                AxisRow(title: "X axis", detail: "Left ↔ Right shows the biggest difference our model detected (often topic vs. reference material).", color: .blue)
-                AxisRow(title: "Y axis", detail: "Up ↕ Down captures the second strongest pattern, like narrative vs. tables.", color: .green)
-                AxisRow(title: "Z axis", detail: "Depth adds nuance—tilt the scene with two fingers to reveal stacked subtopics.", color: .purple)
+                AxisRow(title: "X axis", detail: "With PCA, left ↔ right is the biggest difference between chunks.", color: .blue)
+                AxisRow(title: "Y axis", detail: "With PCA, up ↕ down is the second biggest difference.", color: .green)
+                AxisRow(title: "Z axis", detail: "With PCA, depth is the third. Tilt the scene with two fingers to see it.", color: .purple)
             }
         }
         .padding(DSSpacing.lg)

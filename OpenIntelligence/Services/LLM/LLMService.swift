@@ -267,6 +267,8 @@ nonisolated enum AnswerWritingSpeed {
         let text: String
         let tokensPerSecond: Float?
         let streamedToChat: Bool
+        /// Seconds from the call's start to its first text, where it was measured.
+        var timeToFirstToken: TimeInterval? = nil
     }
 
     /// The writing speed of the call whose text became the final answer: the latest call of at least 60 characters
@@ -274,6 +276,11 @@ nonisolated enum AnswerWritingSpeed {
     /// cleanup of openings, endings and links leaves alone), else the latest call that streamed into the chat, else
     /// nil. A shorter call (a check's "supported", a value) is never taken: its text can sit inside any answer.
     static func finalAnswerSpeed(finalAnswer: String, calls: [Call]) -> Float? {
+        finalAnswerCall(finalAnswer: finalAnswer, calls: calls)?.tokensPerSecond
+    }
+
+    /// That call itself, for its other measurements.
+    static func finalAnswerCall(finalAnswer: String, calls: [Call]) -> Call? {
         let answer = normalized(finalAnswer)
         if !answer.isEmpty {
             for call in calls.reversed() {
@@ -282,10 +289,10 @@ nonisolated enum AnswerWritingSpeed {
                 let probeLength = 60
                 let start = text.index(text.startIndex, offsetBy: (text.count - probeLength) / 2)
                 let probe = text[start..<text.index(start, offsetBy: probeLength)]
-                if answer.contains(probe) { return call.tokensPerSecond }
+                if answer.contains(probe) { return call }
             }
         }
-        return calls.last(where: \.streamedToChat)?.tokensPerSecond
+        return calls.last(where: \.streamedToChat)
     }
 
     private static func normalized(_ text: String) -> String {
@@ -300,12 +307,26 @@ nonisolated final class AgenticAnswerWritingMeter: @unchecked Sendable {
     @TaskLocal static var current: AgenticAnswerWritingMeter?
     private let lock = NSLock()
     private var recorded: [AnswerWritingSpeed.Call] = []
+    private var recordedReceipts: [ModelExecutionReceipt] = []
 
-    func record(text: String, tokensPerSecond: Float?, streamedToChat: Bool) {
-        let call = AnswerWritingSpeed.Call(text: text, tokensPerSecond: tokensPerSecond, streamedToChat: streamedToChat)
+    func record(
+        text: String, tokensPerSecond: Float?, streamedToChat: Bool, timeToFirstToken: TimeInterval? = nil,
+        receipt: ModelExecutionReceipt? = nil
+    ) {
+        let call = AnswerWritingSpeed.Call(
+            text: text, tokensPerSecond: tokensPerSecond, streamedToChat: streamedToChat,
+            timeToFirstToken: timeToFirstToken)
         lock.lock()
         recorded.append(call)
+        if let receipt { recordedReceipts.append(receipt) }
         lock.unlock()
+    }
+
+    /// Where each call ran, in order.
+    var receipts: [ModelExecutionReceipt] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recordedReceipts
     }
 
     var calls: [AnswerWritingSpeed.Call] {
@@ -362,6 +383,17 @@ struct LLMResponse {
         self.structuredRAGGeneration = structuredRAGGeneration
         self.executionReceipt = executionReceipt
         self.usage = usage
+    }
+
+    /// This response with other text and everything else as it was. `keepingClaims` is false when the new text says
+    /// something else, so the model's own list of claims no longer describes it.
+    func replacingText(_ newText: String, keepingClaims: Bool = true) -> LLMResponse {
+        LLMResponse(
+            text: newText, tokensGenerated: tokensGenerated, timeToFirstToken: timeToFirstToken, totalTime: totalTime,
+            modelName: modelName, toolCallsMade: toolCallsMade,
+            structuredRAGGeneration: keepingClaims ? structuredRAGGeneration : nil,
+            executionReceipt: executionReceipt, usage: usage, streamCutOff: streamCutOff,
+            cutOffByGuardrail: cutOffByGuardrail, writingSpeed: writingSpeed)
     }
 
     /// The answer's writing speed as the generating call measured it (5.8, `AnswerWritingSpeed`): `.measured(nil)`
@@ -540,7 +572,7 @@ enum LLMError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .modelUnavailable:
-            return "LLM model is not available on this device"
+            return "Apple's model isn't available on this device"
         case .generationFailed(let message):
             return "Text generation failed: \(message)"
         case .notImplemented:

@@ -20,7 +20,7 @@ nonisolated enum RedeemCodeOutcome: Equatable, Sendable {
         switch self {
         case .redeemed: return "Your code was redeemed."
         case .closed, .cancelled: return nil
-        case .failed(let reason): return "The code was not redeemed. \(reason)"
+        case .failed(let reason): return "The code wasn't redeemed. \(reason)"
         }
     }
 

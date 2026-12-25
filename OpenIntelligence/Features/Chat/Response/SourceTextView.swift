@@ -18,7 +18,7 @@ nonisolated enum SourceMatch: Hashable, Sendable {
     case notFound
     /// The document's text isn't on this device.
     case noText
-    /// Not the document's words at all: the overview the app wrote of it at import, which an answer can draw on.
+    /// The app's own overview of the document, made at import, which an answer can draw on.
     case overview
 
     var title: String {
@@ -27,7 +27,8 @@ nonisolated enum SourceMatch: Hashable, Sendable {
         case .partial: "Found in part. The rest doesn't match the document's text exactly."
         case .notFound: "Couldn't find this exact passage in the document's text."
         case .noText: "This document's text isn't available on this device."
-        case .overview: "This is the app's own overview of the document, not text from it."
+        // Where Apple's model can't write one, the overview is the document's opening words.
+        case .overview: "This is the app's overview of the document: a summary, or its opening words."
         }
     }
 

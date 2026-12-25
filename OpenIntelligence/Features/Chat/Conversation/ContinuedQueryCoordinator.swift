@@ -158,25 +158,26 @@ final class ContinuedQueryCoordinator: ObservableObject {
         }
     }
 
-    func complete(sessionId: UUID, success: Bool) {
+    func complete(sessionId: UUID, success: Bool, stoppedByPerson: Bool = false) {
         guard trackedSessionId == sessionId else { return }
 
         lastFinishedSessionId = sessionId
         lastFinishedSuccess = success
         heartbeat?.cancel()
         heartbeat = nil
-        QueryRuntimeBridge.shared.completeUserInitiatedQuery(success: success)
+        QueryRuntimeBridge.shared.completeUserInitiatedQuery(success: success, stoppedByPerson: stoppedByPerson)
         trackedSessionId = nil
         firstTokenObserved = false
     }
 
-    func cancelCurrentQuery() {
+    /// - Parameter stoppedByPerson: they pressed Stop or moved on, so iOS's card doesn't say the answer failed.
+    func cancelCurrentQuery(stoppedByPerson: Bool = false) {
         guard let trackedSessionId else {
             QueryRuntimeBridge.shared.endForegroundFallbackQueryExtension()
             return
         }
 
-        complete(sessionId: trackedSessionId, success: false)
+        complete(sessionId: trackedSessionId, success: false, stoppedByPerson: stoppedByPerson)
     }
 
     private func reportProgress(subtitle: String, fraction: Double) {

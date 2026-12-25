@@ -26,8 +26,8 @@ Two requests of 2026-12-24, both finished except for what needs his word:
   starts over instead of losing its first pages; rebuilding the keyword index leaves running imports alone; sync no longer
   removes a library or its documents when it's turned on; the chat no longer freezes on some Markdown; Stop, New Chat and
   Go Deeper in one window no longer end another window's answer. Two defects 5.9 still has: a file imported in the first
-  moments after launch is measured with an estimate and its passages are cut in two (they stay that way until the file is
-  imported again or the library is rebuilt), and a file added at the moment another import ends stays at "Queued". Late the
+  moments after launch is measured with an estimate and its passages are cut in two (they stay that way until the document
+  is deleted and its file added again; a rebuild embeds the same passages), and a file added at the moment another import ends stays at "Queued". Late the
   same day, in the import queue: Discard on an old interrupted import deleted a finished document with the same contents,
   Undo after closing the panel brought a document back without its file, and a canceled import or a deleted library left
   copies of files and passages on the device. All of these are in 5.9.

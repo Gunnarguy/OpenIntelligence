@@ -40,7 +40,7 @@ struct WatchedFolderRow: View {
                 WatchedFolderGlyph()
                     .font(.body)
                     .foregroundStyle(folder == nil ? DSColors.secondaryText : Color.accentColor)
-                Text(folder.map { "Watching \($0.name)" } ?? "Watch a Folder")
+                Text(folder.map { hasAccess ? "Watching \($0.name)" : $0.name } ?? "Watch a Folder")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(DSColors.primaryText)
                     .lineLimit(1)
@@ -51,7 +51,7 @@ struct WatchedFolderRow: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if folder == nil, !hasAccess {
+                if !hasAccess {
                     Text("Pro")
                         .font(.caption2.weight(.bold))
                         .padding(.horizontal, DSSpacing.sm)
@@ -79,7 +79,9 @@ struct WatchedFolderRow: View {
 
     @ViewBuilder private var detail: some View {
         if let folder {
-            if watcher.isChecking {
+            if !hasAccess {
+                Text("Watching is paused")
+            } else if watcher.isChecking {
                 Text("Checking for new files")
             } else if let checked = folder.lastCheckedAt {
                 // `Text(_, style: .relative)` keeps counting by itself, so the row never shows a stale time.

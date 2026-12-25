@@ -16,9 +16,9 @@ import Foundation
 ///
 /// The first load after an install has Core ML compile the 22-layer Granite model for the Neural Engine: about 50 s on
 /// an M3 Pro and 45.5 s on an iPhone 16 Pro Max (journal `reranker.load`, 2026-11-09), then 0.2 to 1.5 s from Core ML's
-/// cache on every later launch. A question asked in that window waits for it (`RAGEngine.rerank` awaits the load
-/// rather than racing it), so without a word on screen the first answer after an install would look slow for no
-/// reason. `RAGEngine` sets this only once a load has run for a second, so the cached load never flashes it.
+/// cache on every later launch. Since 5.9 search starts on the CPU form, which loads in about a second, and the Neural
+/// Engine form is swapped in when it is ready, so a question waits only when the CPU form's own load stalls or fails.
+/// `RAGEngine` sets this only once a load has run for a second, so the cached load never flashes it.
 /// `RerankerSetupCard` shows it on every tab.
 @MainActor
 final class RerankerSetupStatus: ObservableObject {

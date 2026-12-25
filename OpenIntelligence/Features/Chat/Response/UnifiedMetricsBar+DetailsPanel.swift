@@ -71,7 +71,7 @@ extension UnifiedMetricsBar {
                     }
 
                     // Section 8: Agentic Tools (only if tools were used - this IS dynamic per query)
-                    if !isProcessing {
+                    if !isProcessing, toolCallCount > 0 || !toolEvents.isEmpty {
                         agenticToolsSection
                     }
                 }
@@ -146,7 +146,8 @@ extension UnifiedMetricsBar {
     var panelMaxHeight: CGFloat {
         #if os(iOS)
             let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-            let screenHeight = (windows.first { $0.isKeyWindow } ?? windows.first)?.bounds.height ?? 800
+            let window = panelWindow.window ?? windows.first { $0.isKeyWindow } ?? windows.first
+            let screenHeight = window?.bounds.height ?? 800
             return max(150, screenHeight - max(0, panelTop) - Self.panelBottomReserve)
         #else
             return 650
@@ -663,3 +664,32 @@ extension UnifiedMetricsBar {
     }
 
 }
+
+#if os(iOS)
+    /// Which window a stats bar is in (`PanelWindowReader`).
+    final class PanelWindow {
+        weak var window: UIWindow?
+    }
+
+    /// Tells a stats bar's `PanelWindow` which window it is in, as `MacWindowReader` does for a Mac window.
+    struct PanelWindowReader: UIViewRepresentable {
+        let holder: PanelWindow
+
+        func makeUIView(context: Context) -> ReaderView {
+            let view = ReaderView()
+            view.holder = holder
+            return view
+        }
+
+        func updateUIView(_ view: ReaderView, context: Context) {}
+
+        final class ReaderView: UIView {
+            weak var holder: PanelWindow?
+
+            override func didMoveToWindow() {
+                super.didMoveToWindow()
+                holder?.window = window
+            }
+        }
+    }
+#endif

@@ -317,8 +317,9 @@ full session each when rediscovered.
 
 **1. The benchmark app must be built with code signing disabled.** The normal macOS Debug build is
 sandboxed: `OpenIntelligence.entitlements` has carried `com.apple.security.app-sandbox` since
-`98dfa14` on 2026-07-14, with only `files.user-selected.read-only`. A sandboxed app cannot write to
-the per-case storage directory the harness creates under `$TMPDIR`, so ingestion never lands, the run
+`98dfa14` on 2026-07-14, with only `files.user-selected.read-only` through 5.9 and
+`files.user-selected.read-write` from 5.9.1 (2026-12-24). Either one covers only the files a person picks in a panel,
+so a sandboxed app still cannot write to the per-case storage directory the harness creates under `$TMPDIR`, so ingestion never lands, the run
 falls through to `No documents loaded - using direct LLM chat mode`, and every case answers from
 model priors with `Chunks: 0`. The harness reports this as
 `no answer produced (agentic path did not complete headlessly)`, which points away from the cause.
@@ -958,7 +959,9 @@ Version is derived, not set by hand. `ci_scripts/ci_post_clone.sh` stamps `MARKE
 both iOS and macOS from the first `## <number>` heading in `CHANGELOG.md` during the Xcode Cloud
 build. Editing that heading changes what ships. The project file's own `MARKETING_VERSION` is what a build from
 Xcode on the Mac shows; it said 5.3 until 2026-10-20, when the owner, having built from Xcode and seen 5.3, had it
-set to 5.7 in all 14 places. Set it to the version in development when a new one opens.
+set to 5.7 in all 14 places. Set it to the version in development when a new one opens. It has read 5.9.1 in all 14
+places since 2026-12-24, and `Night591ProjectFileTests.testEveryTargetHasTheSameVersion` fails when one of them
+differs. `[evidence_level: code_verified, confidence: exact, evidence_source: project.pbxproj, counted 2026-12-25]`
 
 **The Xcode Cloud workflow, as recorded 2026-09-22.** One workflow, `Default`, pinned to Xcode 27
 (`27A266a`) on macOS `Latest Release`. It has two actions, `Archive - iOS` and `Archive - macOS`, and
@@ -980,12 +983,20 @@ Fastlane lanes in `fastlane/Fastfile`, all *recorded*, none run from here:
 | `submit_latest` | Push metadata and submit using the newest build ASC has already processed. Xcode Cloud is the builder. |
 | `release_to_review` | Metadata, upload, and submit. `release` is an alias. |
 
-**Do not submit with these lanes** (noted 2026-12-24). Every one that sends text sends `fastlane/metadata/`, the Mac's
-notes, to whichever platform it runs for; `upload_release_build` gives them to TestFlight too; and `submit_latest`,
-`submit_release` and `release_to_review` turn automatic release off, against the owner's word of 2026-10-22. Only
-`push_metadata` and `submit_latest` take `platform: ios` (default) or `osx`. Releases since 5.5 went through the API:
-`scripts/asc_push_copy.rb` sends each platform its own notes, and "Submitting for review through the API" below has the
-rest.
+**What the lanes send, since 2026-12-24.** Each lane reads the text folder of the platform it runs for:
+`fastlane/metadata-ios/` for iPhone and iPad, `fastlane/metadata/` for the Mac (`metadata_folder` in the Fastfile).
+`push_metadata` and `submit_latest` take `platform: ios` (the default) or `osx`, and the other lanes run for iOS only.
+`submit_release`, `submit_latest` and `release_to_review` release the version automatically after approval, which is
+the owner's word of 2026-10-22. The lanes send en-US only. The other languages are in
+`fastlane/metadata-locales-draft/`, and `scripts/asc_push_copy.rb` sends those.
+
+No lane has run since that change. Releases since 5.5 went through the API, and that's still the tested way: send the
+text with `scripts/asc_push_copy.rb`, then follow "Submitting for review through the API" below.
+`[evidence_level: code_verified, confidence: exact, evidence_source: fastlane/Fastfile metadata_folder, push_metadata, submit_latest, submit_release, upload_release_metadata, upload_release_build, read 2026-12-25]`
+
+*Until 2026-12-24* every lane that sends text sent `fastlane/metadata/`, the Mac's notes, to whichever platform it ran
+for, `upload_release_build` gave them to TestFlight too, and the submitting lanes turned automatic release off. That's
+why this page said not to submit with them.
 
 ### Do not build a release on this Mac. It cannot be submitted.
 
@@ -1686,8 +1697,9 @@ Find the build ids with `GET /v1/builds?filter[app]=6756559175&filter[version]=<
 the included `preReleaseVersion.attributes.platform` is the only field that says which of the two
 same-numbered builds is iOS and which is macOS. Both must be `processingState: VALID`.
 
-The attach step also lets the App Store Connect UI show the release complete while it waits. (This paragraph used to
-offer the `submit_latest` lane for the submission itself. Do not use it: see the note under the lanes table.)
+The attach step also lets the App Store Connect UI show the release complete while it waits. The submission itself goes
+through the API, as described below. The `submit_latest` lane sends the right text since 2026-12-24 and hasn't run since
+(see the note under the lanes table).
 
 The two scripts that do this now, on both platforms, and never submit anything:
 `zsh -ic 'ruby scripts/asc_prepare_release.rb <X.Y> <build>'` attaches the build and writes What's New,
@@ -1901,41 +1913,38 @@ Connect write happens only at the owner's word.
 `[evidence_level: measured (the refusals and the submission, 2026-10-17); code_verified for the script against the API
 reference read that day; confidence: high]`
 
-## iOS and macOS need different App Store release notes, and the lane cannot do it yet
+## iOS and macOS need different App Store release notes
 
-*Added 2026-08-31.*
+*Added 2026-08-31. Rewritten 2026-12-24, when the lanes began to read each platform's own folder.*
+
+- `fastlane/metadata/en-US/` holds the Mac's text. It's also the shared copy of the name and the description.
+- `fastlane/metadata-ios/en-US/` holds the iPhone and iPad text: `release_notes.txt`, `promotional_text.txt`,
+  `keywords.txt` and `subtitle.txt`. `name.txt` and `description.txt` there are **symlinks** into
+  `fastlane/metadata/en-US/`, so those two can't drift apart.
+- `push_metadata` picks the folder from the platform. Nothing has to be moved or swapped first:
+
+```bash
+LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 fastlane push_metadata version:<v> platform:ios
+LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 fastlane push_metadata version:<v> platform:osx
+```
+
+**Don't swap the two folders by hand anymore.** Until 2026-12-24 `push_metadata` read `fastlane/metadata/` for both
+platforms, and this section told you to copy the iPhone files over the Mac's before a run for iOS and put them back
+after. Following those steps now does nothing for iPhone and iPad, and a Mac run during the swap would send the Mac the
+iPhone's notes. `scripts/asc_push_copy.rb` sends each platform its own text too.
+`[evidence_level: code_verified, confidence: exact, evidence_source: fastlane/Fastfile metadata_folder and push_metadata; ls of fastlane/metadata-ios/en-US; scripts/asc_push_copy.rb:39-42; read 2026-12-25]`
 
 *2026-09-14:* every version of the store copy this repo ever pushed, per platform, is in
 `Docs/Release/APP_STORE_METADATA_HISTORY.md`. It records the divergence this section is about: on 2026-09-10 the 5.2 notes were
-rewritten in `fastlane/metadata/` only, and `fastlane/metadata-ios/` still holds the 2026-09-02
+rewritten in `fastlane/metadata/` only, and `fastlane/metadata-ios/` still held the 2026-09-02
 text. Write the next release's copy against the two newest entries there, and append the new one;
 `scripts/required_docs.sh` fails the commit otherwise.
 
-The platforms have diverged, so one set of notes is wrong for at least one of them. On 2026-08-31,
-macOS was coming from 5.0.2 and iOS from **5.0**, meaning iPhone and iPad had never received 5.0.1
+The two platforms don't always come from the same version, so one set of notes can be wrong for one of them. On
+2026-08-31, macOS was coming from 5.0.2 and iOS from **5.0**, meaning iPhone and iPad had never received 5.0.1
 (17 entries) or 5.0.2 (5 entries), most of which are cross-platform UI and infrastructure fixes that
 only reached the Mac. An iPhone user installing 5.1 gets roughly twenty fixes that a Mac user
 already had, and none of the macOS-only render work matters to them.
-
-**`push_metadata` hardcodes `metadata_path: fastlane_path("metadata")`,** so it cannot select copy
-per platform. Until that lane takes a path, the procedure is:
-
-- `fastlane/metadata/` is canonical **and holds the macOS notes**. `push_metadata ... platform:osx`
-  is correct as-is.
-- `fastlane/metadata-ios/en-US/` holds the iOS `release_notes.txt` and `promotional_text.txt`.
-  `name.txt` and `description.txt` there are **symlinks** into `fastlane/metadata/en-US/`, so the
-  shared identity fields cannot drift between platforms.
-- To push iOS, swap the two files in, run the lane, and restore. Use a `trap` so a failure mid-run
-  cannot leave the canonical copy holding iOS text:
-
-```bash
-M=fastlane/metadata/en-US
-cp "$M/release_notes.txt" /tmp/mac_rn.bak; cp "$M/promotional_text.txt" /tmp/mac_pt.bak
-trap 'cp /tmp/mac_rn.bak "$M/release_notes.txt"; cp /tmp/mac_pt.bak "$M/promotional_text.txt"' EXIT
-cp fastlane/metadata-ios/en-US/release_notes.txt "$M/release_notes.txt"
-cp fastlane/metadata-ios/en-US/promotional_text.txt "$M/promotional_text.txt"
-fastlane push_metadata version:<v> platform:ios
-```
 
 **App Review's notes are nearly full (2026-10-12).** `scripts/asc_listing_extras.rb <version>` appends
 `fastlane/review_notes/<version>.txt` to the notes already on the record and refuses when the total
@@ -1950,11 +1959,7 @@ after. `[evidence_level: measured, confidence: exact, evidence_source: the scrip
 `JSON::ParserError: invalid number: '-----BEGIN'` before contacting Apple. The lane's
 `app_store_connect_api_key(key_id:issuer_id:key_filepath:)` is what handles the `.p8` correctly.
 
-**The durable fix is one line in the Fastfile**: give `push_metadata` a `metadata_path` derived
-from `platform`. `fastlane/Fastfile` is not in the `app_store_copy_update` route's allowed edits, so
-it needs the owner to name the file.
-
-`[evidence_level: measured, confidence: exact, evidence_source: both platform pushes run 2026-08-31; deliver logs confirming platform=ios and platform=osx against app_version 5.1]`
+`[evidence_level: measured, confidence: exact, evidence_source: both platform pushes run 2026-08-31 with the old lane and the swap; deliver logs confirming platform=ios and platform=osx against app_version 5.1]`
 
 ## A local device build on Xcode 27 already enables PCC, and nothing local warns you
 
@@ -2047,21 +2052,22 @@ it. 5.2 is the first build on Xcode 27 / Swift 6.4, and its only job is to turn 
    owner 2026-09-02; macOS `b5d4f680…`, iOS `b724cdfc…`) with the 5.2 copy pushed and verified
    exact the same evening, and release type `AFTER_APPROVAL`. Attach per "Staging a release
    without submitting it". If any metadata file changes after 2026-09-02, re-run
-   `push_metadata version:5.2` for both platforms first; the iOS and macOS 5.2 files are identical
-   so no swap is needed. **Run fastlane with `LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8`**: under the
+   `push_metadata version:5.2` for both platforms first. (Each run sends its own platform's folder since
+   2026-12-24, so no version needs a swap.) **Run fastlane with `LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8`**: under the
    agent shell's default US-ASCII locale, `deliver` dies on the bullet characters in the notes with
    `invalid byte sequence in US-ASCII` before contacting Apple.
 
-5. **Submit.** Follow "Submitting for review through the API" above, only at the owner's word. Do not run
-   `submit_latest` (noted 2026-12-24): it sends the Mac's notes to whichever platform it runs for and turns automatic
-   release off. The two commands below were the plan written for 5.2, kept as the record:
+5. **Submit.** Follow "Submitting for review through the API" above, only at the owner's word. The two
+   commands below were the plan written for 5.2. They're kept as the record and aren't steps to run: the script was a
+   temporary file, and the swap block it needed was removed on 2026-12-24, when the lanes began to send each platform its
+   own text:
 
    ```bash
    fastlane submit_latest version:5.2 platform:osx
    ```
 
    ```bash
-   bash /private/tmp/submit_ios_5_1.sh   # edit version:5.2 first, or use the swap block above
+   bash /private/tmp/submit_ios_5_1.sh   # edit version:5.2 first, or use the swap block
    ```
 
 5b. **Optional: the launch sale.** Lifetime only, `$59.99` to `$39.99`, scheduled as a temporary

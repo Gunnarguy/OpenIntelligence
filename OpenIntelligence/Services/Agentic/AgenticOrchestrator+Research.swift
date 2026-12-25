@@ -147,6 +147,8 @@ extension AgenticOrchestrator {
 
             switch action {
             case .answer:
+                // Half an answer never replaces the one in hand; both callers keep theirs when research fails.
+                if decision.cutOff { throw SynthesisCutOff() }
                 // LLM is confident - create final synthesis step
                 let synthesisStep = ThinkingStep(
                     id: UUID(),
@@ -192,6 +194,7 @@ extension AgenticOrchestrator {
                 let (resultStep, chunks) = try await executeSearchStepWithChunks(
                     subQuery: searchQuery,
                     ragService: ragService,
+                    gathered: allRetrievedChunks,
                     onDetailedEvent: detailedForwarder
                 )
                 steps.append(resultStep)
@@ -271,7 +274,7 @@ extension AgenticOrchestrator {
         /// no evidence at all: it abstained, and the abstention text came back in
         /// place of an `[ANSWER]`/`[SEARCH:]` decision the loop could parse.
         sourceChunks: [RetrievedChunk]
-    ) async throws -> (text: String, tokensUsed: Int, duration: TimeInterval) {
+    ) async throws -> (text: String, tokensUsed: Int, duration: TimeInterval, cutOff: Bool) {
         let startTime = Date()
 
         // Truncate context to ~2000 chars (~1400 tokens) to leave room for prompt overhead
@@ -293,24 +296,28 @@ extension AgenticOrchestrator {
 
         Log.debug("[RecursiveResearch] Decision prompt: \(prompt.count) chars", category: .llm)
 
-        let response = try await ragService.generateWithProperConsent(
-            prompt: prompt,
-            context: "",
-            systemPrompt: "You are a research assistant deciding whether to search or answer.",
-            // This prompt asks for "[ANSWER] (your answer)", so the cap has to cover a whole answer
-            // and 600 tokens does not reliably. Truncation here does not degrade the response, it
-            // erases it: the transcript delta comes back empty and the SDK reports
-            // "Session ended without producing a response". Raised to match the reasoning chain's
-            // headroom, where every generation finished far under a 700 token cap.
-            maxTokens: 900,
-            disableTools: true,
-            sourceChunks: sourceChunks,
-            // A routing decision, not an evidence synthesis. Keep it local.
-            forceOnDevice: true
-        )
+        let response = try await writingAgainIfCutOff(ragService) {
+            try await ragService.generateWithProperConsent(
+                prompt: prompt,
+                context: "",
+                systemPrompt: "You are a research assistant deciding whether to search or answer.",
+                // This prompt asks for "[ANSWER] (your answer)", so the cap has to cover a whole answer
+                // and 600 tokens does not reliably. Truncation here does not degrade the response, it
+                // erases it: the transcript delta comes back empty and the SDK reports
+                // "Session ended without producing a response". Raised to match the reasoning chain's
+                // headroom, where every generation finished far under a 700 token cap.
+                maxTokens: 900,
+                disableTools: true,
+                sourceChunks: sourceChunks,
+                // A routing decision, not an evidence synthesis. Keep it local.
+                forceOnDevice: true
+            )
+        }
 
         let duration = Date().timeIntervalSince(startTime)
-        return (response.text, response.tokensGenerated, duration)
+        return (
+            RAGService.removingStopNote(response.text), response.tokensGenerated, duration, response.streamCutOff
+        )
     }
 
     /// Parse LLM output into action
@@ -387,13 +394,18 @@ extension AgenticOrchestrator {
         // Truncate to fit 4096 token limit
         let contextToUse = String(accumulatedContext.prefix(3500))
 
-        let response = try await ragService.generateWithProperConsent(
-            prompt: query,
-            context: contextToUse,
-            systemPrompt: systemPrompt,
-            maxTokens: 800,
-            disableTools: true
-        )
+        await ragService.waitBeforeModelCallWhileInBackground("the research answer")
+        let response = try await writingAgainIfCutOff(ragService) {
+            try await ragService.generateWithProperConsent(
+                prompt: query,
+                context: contextToUse,
+                systemPrompt: systemPrompt,
+                maxTokens: 800,
+                disableTools: true
+            )
+        }
+        // As for the loop's own answer: both callers keep the one in hand when research fails.
+        if response.streamCutOff { throw SynthesisCutOff() }
 
         return ThinkingStep(
             id: UUID(),

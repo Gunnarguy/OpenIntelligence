@@ -60,6 +60,7 @@ final class FiveChecksSimulatorTests: XCTestCase {
         let result = await engine.ingestDocuments([url], containerId: library.id)
         XCTAssertEqual(result.successCount, 1, "the note was imported")
         let document = try XCTUnwrap(engine.documents.first { $0.filename.hasPrefix(name) })
+        try await engine.waitForOverview(of: document.id, in: library.id)
         return (library.id, document)
     }
 
@@ -120,10 +121,22 @@ final class FiveChecksSimulatorTests: XCTestCase {
         engine.rebuildSemanticIndex(for: library)
         try await waitForSelfHealing(engine)
         for _ in 0..<300 where engine.isProcessing { try await Task.sleep(for: .milliseconds(100)) }
-        let repaired = try await database.chunkCount(forDocument: document.id)
+        let reopened = try await engine.dbForContainer(library)
+        let repaired = try await reopened.chunkCount(forDocument: document.id)
         print(
             "[FiveChecks] \(storeLabel): unblocked rebuild, flag=\(engine.librariesNeedingIndexRebuild.contains(library)) passages of the note=\(repaired)"
         )
+        XCTAssertGreaterThan(repaired, 0, "\(storeLabel): the unblocked rebuild wrote the note's passages")
+        // The vectors and the flag only where this Simulator's model writes vectors: all zeros are flagged again.
+        let service = await engine.resolveEmbeddingContext(preferredContainerId: library).service
+        let probe = try await service.generateEmbedding(for: "The meter in the hall cupboard is read each month.")
+        guard probe.contains(where: { $0 != 0 }) else { return }
+        let count = try await reopened.count()
+        let vectors = await reopened.getEmbeddings(forIndices: Array(0..<count))
+        XCTAssertTrue(
+            vectors.contains { vector in vector.contains { $0 != 0 } }, "\(storeLabel): the rebuilt passages have vectors")
+        XCTAssertFalse(
+            engine.librariesNeedingIndexRebuild.contains(library), "\(storeLabel): the banner is gone after the rebuild")
     }
 
     func testAVetoedRebuildOfALibraryWithNoPassagesIsNotASuccessAndKeepsItsBanner() async throws {
@@ -257,7 +270,7 @@ final class FiveChecksSimulatorTests: XCTestCase {
         ]
         // A conversation of its own, saved the way the chat saves one.
         UserDefaults.standard.removeObject(forKey: RAGService.unsavedNewThreadKey(library))
-        engine.activeThreadId = nil
+        engine.activeThreadIds[library] = nil
         engine.persistChatHistory(messages, for: library)
 
         let saved = try XCTUnwrap(try engine.threadStore.listThreads(containerId: library).first)

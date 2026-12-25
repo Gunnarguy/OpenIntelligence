@@ -93,7 +93,7 @@ Standard works out its evidence budget for each question. The numbers below are 
 
 - offline: importing, indexing, searching and on-device answers work with no network. Private Cloud Compute needs one, a file that isn't on the device has to be downloaded first, and so does Apple's speech model the first time you dictate a question
 - Private Cloud Compute: the servers are Apple's, and the app decides when to ask for them (`ModelExecutionPlanner`, after retrieval)
-- SDK or XCFramework: the code has an `OIEngine` type for evaluation. It isn't a finished SDK
+- SDK or XCFramework: the code has an `OIEngine` type for evaluation. It isn't a finished SDK. From 5.9.1 it can be used as a Swift package from a checkout, with one library and five documents, and there's no binary
 - benchmark results: they compare one build with another on small test sets. Nobody outside has audited them
 
 A new install starts on Hybrid with the permission "Ask when needed". In Deep Think and Maximum only the syntheses can be planned to PCC, unless Private Cloud Compute is picked in the model picker. `[evidence_level: code_verified, confidence: exact, evidence_source: ModelExecutionPlanner.swift makePlan, SettingsStore.swift, RAGService+Agentic.swift:225-231]`
@@ -126,7 +126,7 @@ If you write "graph-style context packing" or "GraphRAG-lite", say what it leave
 ## Repo-Specific Constraints That Matter In Public Claims
 
 - `AppleFMEmbeddingProvider.swift` is a stub, so the app doesn't have Apple embeddings.
-- `OIEngine` exists, and it still runs through the app's own services.
+- `OIEngine` exists, and it still runs through the app's own services. It has the free plan's limits, with no way to raise them: one library and five documents.
 - Libraries share the SQLite tables, and each row has the `container_id` of its library. They aren't separate databases.
 - Each library has its own vector store, in the app's support folder.
 - The benchmark harness runs only in Debug builds.

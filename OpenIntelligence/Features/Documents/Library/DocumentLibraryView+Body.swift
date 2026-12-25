@@ -5,6 +5,7 @@
 //  Part of DocumentLibraryView, moved from DocumentLibraryView.swift on 2026-11-05 (5.8 split); only access keywords changed.
 //
 
+import Accessibility
 import AppIntents
 import StoreKit
 import SwiftUI
@@ -199,7 +200,14 @@ extension DocumentLibraryView {
             .padding(.horizontal, DSSpacing.md)
             .padding(.bottom, DSSpacing.md)
             .transition(.move(edge: .bottom).combined(with: .opacity))
+            // VoiceOver doesn't notice a bar that comes in at the bottom, and it's gone in seconds.
+            .onAppear { Self.announce(removal) }
+            .onChange(of: removal.id) { Self.announce(removal) }
         }
+    }
+
+    private static func announce(_ removal: PendingDocumentRemoval) {
+        AccessibilityNotification.Announcement("\(removal.summary). Undo is available for a few seconds.").post()
     }
 
     /// Explains an automatic sample refresh after the fact.
@@ -222,7 +230,7 @@ extension DocumentLibraryView {
                         .scaledFont(size: 15, weight: .semibold)
                         .foregroundStyle(DSColors.primaryText)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("\(names.joined(separator: ", ")) described things this app does not actually do. Because the app answers questions out of these documents, a wrong sentence in one becomes a wrong answer. They were re-imported with the corrections. Nothing you imported yourself was touched.")
+                    Text(Self.sampleRefreshDetail(names))
                         .font(DSTypography.caption)
                         .foregroundStyle(DSColors.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
@@ -240,6 +248,14 @@ extension DocumentLibraryView {
             .background(Color.accentColor.opacity(0.12))
             .accessibilityElement(children: .combine)
         }
+    }
+
+    static func sampleRefreshDetail(_ names: [String]) -> String {
+        let why = names.count == 1
+            ? "Because the app answers questions out of this document, it was imported again."
+            : "Because the app answers questions out of these documents, they were imported again."
+        return "The text of \(names.formatted(.list(type: .and))) changed with this version of the app. \(why) "
+            + "Nothing you imported yourself was touched."
     }
 
     private var libraryAlertView: some View {
@@ -260,22 +276,22 @@ extension DocumentLibraryView {
                     Text(error)
                 }
             }
-            .alert("Billing Error", isPresented: entitlementErrorBinding) {
-                Button("OK", role: .cancel) {
-                    Task { @MainActor in
-                        entitlementStore.lastError = nil
-                    }
-                }
+            // Through 5.9 there was a "Billing Error" alert here instead, which said a failed purchase a second time after
+            // the plans screen had, even once a later try had gone through (2026-12-24).
+            .alert(notice?.title ?? "", isPresented: noticeBinding) {
+                Button("OK", role: .cancel) { notice = nil }
             } message: {
-                if let error = entitlementStore.lastError {
-                    Text(error)
+                if let notice {
+                    Text(notice.detail)
                 }
             }
             .sheet(isPresented: $showingOpenedFiles, onDismiss: finishOpenedFiles) {
                 OpenedFilesSheet(
                     files: openedFiles,
-                    libraries: containerService.pickableContainers,
-                    initialLibraryId: containerService.activeContainerId,
+                    // Not the guide library, which takes no files: one added there went to another library unsaid.
+                    libraries: containerService.pickableContainers.filter { !containerService.isGuideLibrary($0.id) },
+                    initialLibraryId: containerService.libraryForOwnFiles(
+                        requested: containerService.activeContainerId) ?? containerService.activeContainerId,
                     documentCount: { containerService.documentCount(for: $0) },
                     onAdd: { libraryId in
                         openedFilesLibraryId = libraryId
@@ -288,17 +304,24 @@ extension DocumentLibraryView {
                 .interactiveDismissDisabled(true)
             }
             .alert("Review Import", isPresented: $showingImportReview) {
-                Button("Cancel", role: .cancel) {
+                // Importing is offered only for files that can be read: a batch of old .doc files always failed.
+                let offersImport = pendingImportReview?.importable.isEmpty != true
+                Button(offersImport ? "Cancel" : "OK", role: .cancel) {
                     discardPendingImportFiles()
                     pendingImportReview = nil
                 }
-                Button("Import Anyway") {
-                    confirmPendingImport()
+                if offersImport {
+                    Button(pendingImportReview?.unreadable.isEmpty == false ? "Import the Others" : "Import Anyway") {
+                        confirmPendingImport()
+                    }
                 }
             } message: {
                 if let review = pendingImportReview {
                     Text(review.message)
                 }
+            }
+            .onChange(of: documentsAlertIsUp) { _, isUp in
+                if !isUp { showNextWaitingAlert() }
             }
             .confirmationDialog(sharedSyncReviewTitle, isPresented: $showingSharedSyncReviewDialog, titleVisibility: .visible) {
                 if isDeletionOnlySharedConflict, let conflict = pendingSharedSyncConflict {
@@ -333,7 +356,9 @@ extension DocumentLibraryView {
             }
             .userActivity(AppActivity.documents) { activity in
                 activity.title = "Browse Document Library"
-                activity.isEligibleForSearch = true
+                // Not a search result: libraries and documents have entries of their own, and a tap on a page that carries an
+                // app item can run an action on it instead of opening it (5.9.1). It still hands off.
+                activity.isEligibleForSearch = false
                 activity.isEligibleForHandoff = true
                 activity.userInfo = AppActivity.userInfo(library: containerService.activeContainerId)
                 activity.appEntityIdentifier = .library(containerService.activeContainerId)
@@ -349,6 +374,8 @@ extension DocumentLibraryView {
             if case .document = destination { return true }
             return false
         }
+        // The window that began the wait finishes it, in front or not, so the request can't stay in the queue.
+        guard waited || takesRequests else { return }
         guard AppNavigationRequest.shared.waiting.contains(where: isDocumentRequest) else { return }
         if ragService.documents.isEmpty && !waited {
             // One wait at a time, so a later request is not let go early by an earlier one's timer.
@@ -373,6 +400,18 @@ extension DocumentLibraryView {
         openedDocumentID = id
     }
 
+    /// Whether this window, of a Mac's or an iPad's, is the one a request is for. Through 5.9 every window with
+    /// Documents open took them, so files or a search could end up in a window behind the one in front (2026-12-24).
+    private var takesRequests: Bool {
+        #if os(macOS)
+            macShellCommands?.takesRequests ?? true
+        #elseif os(iOS)
+            windowRequests?.takesRequests ?? true
+        #else
+            true
+        #endif
+    }
+
     @ViewBuilder
     private var librarySheetViewBase: some View {
         #if os(macOS)
@@ -385,6 +424,8 @@ extension DocumentLibraryView {
     private var librarySheetView: some View {
         librarySheetViewBase
             .onReceive(AppNavigationRequest.shared.changes) { _ in
+                guard takesRequests else { return }
+
                 // Files other apps handed over: every waiting batch at once, so several files sent
                 // together get one plan check and one import review.
                 let handedOver = AppNavigationRequest.shared.takeAll { destination in
@@ -455,8 +496,8 @@ extension DocumentLibraryView {
             }
             #endif
             .sheet(isPresented: $showingFilePicker) {
-                DocumentPicker { urls in
-                    reviewAndEnqueueDocuments(urls)
+                DocumentPicker { staged in
+                    takeStaged(staged)
                 }
             }
             .sheet(isPresented: $showingContainerSettings) {
@@ -710,16 +751,10 @@ extension DocumentLibraryView {
         )
     }
 
-    private var entitlementErrorBinding: Binding<Bool> {
+    private var noticeBinding: Binding<Bool> {
         Binding(
-            get: { entitlementStore.lastError != nil },
-            set: { newValue in
-                if !newValue {
-                    Task { @MainActor in
-                        entitlementStore.lastError = nil
-                    }
-                }
-            }
+            get: { notice != nil },
+            set: { if !$0 { notice = nil } }
         )
     }
 

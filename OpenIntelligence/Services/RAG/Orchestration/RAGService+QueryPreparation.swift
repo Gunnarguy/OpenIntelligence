@@ -177,7 +177,7 @@ extension RAGService {
 
     /// Step SC: looks the question up in the persistent semantic query cache and takes an exact, still-current hit.
     /// Moved unchanged from `queryInternal` on 2026-11-06 (`BenchmarkRuns/2026-11-06-decomposition`).
-    func lookUpSemanticQueryCache(question: String, embeddingProviderId: String, selectedDim: Int, selectedId: UUID) async -> (exactCacheHit: Bool, cachedQueryEmbedding: [Float]?, retrievedChunks: [RetrievedChunk], cacheKey: String, isDocumentScoped: Bool, normalizedQueryText: String) {
+    func lookUpSemanticQueryCache(question: String, embeddingProviderId: String, selectedDim: Int, selectedId: UUID, retrievalConfig: RetrievalConfig) async -> (exactCacheHit: Bool, cachedQueryEmbedding: [Float]?, retrievedChunks: [RetrievedChunk], cacheKey: String, skipsCache: Bool, normalizedQueryText: String) {
         // ── Semantic Query Cache ─────────────────────────────────────────────────────
         // Check the persistent SQLite semantic query cache before any LLM/embedding work.
         // Exact hit: bypass Steps 1, 1.5, 2, and 3 entirely.
@@ -194,12 +194,22 @@ extension RAGService {
         let cacheKey = await MainActor.run {
             Self.queryCacheKey(
                 normalizedQueryText, documents: self.documents.map { (id: $0.id, passages: $0.totalChunks) },
-                embeddingProviderId: embeddingProviderId, dimension: selectedDim)
+                embeddingProviderId: embeddingProviderId, dimension: selectedDim,
+                weights: (meaning: retrievalConfig.vectorWeight, words: retrievalConfig.lexicalWeight))
         }
         // A question limited to named documents is searched inside them, so its result is
         // not the library's result for the same words: it skips the cache both ways.
         let isDocumentScoped = !(RAGQueryScope.documentIds ?? []).isEmpty
-        if !isDocumentScoped, let cached = await SQLiteFullTextService.shared.getCachedQuery(
+        // So is a follow-up ("How long does it last?"), searched with what the conversation is about: through 5.9 the
+        // same words asked about another subject got the first subject's passages (found 2026-12-24).
+        let hasConversation = await MainActor.run {
+            !ConversationMemoryService.shared.memory(for: selectedId).recentTurns.isEmpty
+                || chatHistory(for: selectedId).contains { $0.role == .assistant }
+        }
+        let skipsCache =
+            isDocumentScoped
+            || ConversationContextRules.searchNeedsConversation(question, hasConversation: hasConversation)
+        if !skipsCache, let cached = await SQLiteFullTextService.shared.getCachedQuery(
             normalizedQuery: cacheKey,
             containerId: selectedId
         ) {
@@ -219,7 +229,7 @@ extension RAGService {
             }
         }
         // ────────────────────────────────────────────────────────────────────────────
-        return (exactCacheHit: exactCacheHit, cachedQueryEmbedding: cachedQueryEmbedding, retrievedChunks: retrievedChunks, cacheKey: cacheKey, isDocumentScoped: isDocumentScoped, normalizedQueryText: normalizedQueryText)
+        return (exactCacheHit: exactCacheHit, cachedQueryEmbedding: cachedQueryEmbedding, retrievedChunks: retrievedChunks, cacheKey: cacheKey, skipsCache: skipsCache, normalizedQueryText: normalizedQueryText)
     }
 
     /// Step 0: loads the cached or newly built corpus vocabulary and every readable passage, translates the query and decides whether to rewrite it.
@@ -425,7 +435,7 @@ extension RAGService {
                 emitThinkingEvent(
                     .planning,
                     title: "Keeping query literal",
-                    detail: "Simple grounded lookup — skipping rewrite"
+                    detail: "A simple lookup, so the question isn't rewritten"
                 )
             } else {
                 Log.debug("[RAGService] Query rewriting disabled, using original query", category: .pipeline)
@@ -935,7 +945,7 @@ extension RAGService {
                     emitThinkingEvent(
                         .planning,
                         title: "Using summaries + details",
-                        detail: "Definition query → blend document summaries with detail chunks"
+                        detail: "The question asks for a definition, so summaries are searched too"
                     )
                 } else {
                     auditUsedSummaryRouting = true
@@ -945,8 +955,8 @@ extension RAGService {
                     )
                     emitThinkingEvent(
                         .planning,
-                        title: "Using document summaries",
-                        detail: "Overview query → searching L1 summaries first"
+                        title: "Overview question",
+                        detail: "Document summaries are searched along with the passages"
                     )
                 }
             }
@@ -976,7 +986,7 @@ extension RAGService {
             emitThinkingEvent(
                 .iterative,
                 title: "Iterative retrieval skipped",
-                detail: "Extractive intent — prefer direct grounded lookup"
+                detail: "The question asks for exact text, so one search is used"
             )
         }
         return (useIterative: useIterative, iterativeConfig: iterativeConfig)

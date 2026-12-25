@@ -168,7 +168,7 @@ extension RAGService {
             Log.warning("[Responsiveness] The rewrite failed; keeping the generated answer", category: .llm)
             return first
         }
-        let candidate = cleanupResponseText(regenerated.text)
+        let candidate = cleanupResponseText(regenerated.text, sources: generationChunks.map(\.contextText))
         guard
             let second = await judgeResponsiveness(
                 question: Self.judgedQuestion(prompt: question, question: currentQuestion), answer: candidate,

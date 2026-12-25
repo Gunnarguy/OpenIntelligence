@@ -24,7 +24,8 @@ nonisolated enum ProjectionMethodKind: String, Sendable {
 }
 
 /// Pure functions of their input, with no state, so the maps call it off the main actor: on 6,000 vectors of 512
-/// dimensions, built -O on a Mac (2026-10-15), PCA took 227 ms, UMAP 13.4 s and t-SNE 30.8 s.
+/// dimensions, built -O on a Mac (2026-10-15), PCA took 227 ms, UMAP 13.4 s and t-SNE 30.8 s. UMAP and t-SNE were
+/// repaired on 2026-12-24 and not timed since. They stop early when their task is cancelled, and the caller drops that.
 nonisolated final class ProjectionService: Sendable {
     static let shared = ProjectionService()
     private init() {}
@@ -231,61 +232,27 @@ nonisolated final class ProjectionService: Sendable {
 
         // OPTIMIZATION: For large N, use k-nearest neighbors instead of full pairwise
         // This reduces O(n²) to O(n*k) for similarity computation
-        let useApproximate = N > 300
-        let kNeighbors = min(50, N - 1)  // Only consider nearest neighbors
+        let kNeighbors = N > 300 ? min(50, N - 1) : N - 1
 
-        var P: [[Float]]
-        if useApproximate {
-            // Build sparse P matrix using only k-nearest neighbors
-            P = Array(repeating: Array(repeating: Float(0), count: N), count: N)
-            let sigma = perplexity / 3.0
-            let sigmaSq2 = 2 * sigma * sigma
-
-            for i in 0..<N {
-                // Find k-nearest neighbors
-                var dists: [(Int, Float)] = []
-                dists.reserveCapacity(N)
-                for j in 0..<N where i != j {
-                    var dist: Float = 0
-                    for d in 0..<X[i].count {
-                        let diff = X[i][d] - X[j][d]
-                        dist += diff * diff
-                    }
-                    dists.append((j, dist))
+        var P = Array(repeating: Array(repeating: Float(0), count: N), count: N)
+        for i in 0..<N {
+            if Task.isCancelled { return Y }
+            var dists: [(Int, Float)] = []
+            dists.reserveCapacity(N)
+            for j in 0..<N where i != j {
+                var dist: Float = 0
+                for d in 0..<X[i].count {
+                    let diff = X[i][d] - X[j][d]
+                    dist += diff * diff
                 }
-                dists.sort { $0.1 < $1.1 }
-
-                // Only compute P for k-nearest neighbors
-                var rowSum: Float = 0
-                for (j, distSq) in dists.prefix(kNeighbors) {
-                    P[i][j] = exp(-distSq / sigmaSq2)
-                    rowSum += P[i][j]
-                }
-                if rowSum > 0 {
-                    for (j, _) in dists.prefix(kNeighbors) {
-                        P[i][j] /= rowSum
-                    }
-                }
+                dists.append((j, dist))
             }
-        } else {
-            // Original full pairwise for small datasets
-            P = Array(repeating: Array(repeating: Float(0), count: N), count: N)
-            let sigma = perplexity / 3.0
-            let sigmaSq2 = 2 * sigma * sigma
-            for i in 0..<N {
-                for j in 0..<N where i != j {
-                    var dist: Float = 0
-                    for d in 0..<(X[i].count) {
-                        let diff = X[i][d] - X[j][d]
-                        dist += diff * diff
-                    }
-                    P[i][j] = exp(-dist / sigmaSq2)
-                }
-                let rowSum = P[i].reduce(0, +)
-                if rowSum > 0 {
-                    for j in 0..<N { P[i][j] /= rowSum }
-                }
-            }
+            dists.sort { $0.1 < $1.1 }
+
+            // Only compute P for k-nearest neighbors
+            let nearest = dists.prefix(kNeighbors)
+            let weights = neighborWeights(squaredDistances: nearest.map { $0.1 }, perplexity: perplexity)
+            for ((j, _), weight) in zip(nearest, weights) { P[i][j] = weight }
         }
 
         // Symmetrize
@@ -299,56 +266,86 @@ nonisolated final class ProjectionService: Sendable {
         }
 
         // Gradient descent with optimizations
+        // The passages each one is pulled toward. The pull is counted in full; only the push is sampled for large N.
+        let linked = P.map { row in row.indices.filter { row[$0] > 0 } }
         var velocity = Array(repeating: SIMD3<Float>(0, 0, 0), count: N)
         let momentum: Float = 0.5
-        let eta: Float = 200.0
+        // At 200 a map of a few dozen passages overshoots and never settles, so a small one takes smaller steps.
+        let eta: Float = min(200, Float(N))
+        let pushStep = N > 800 ? 2 : 1
 
         for iter in 0..<iterations {
-            // OPTIMIZATION: Sample-based Q computation for large N
-            let computeEveryJ = useApproximate && N > 500 ? 2 : 1  // Skip every other point
-
-            var Q = Array(repeating: Array(repeating: Float(0), count: N), count: N)
-            var Z: Float = 0
+            if Task.isCancelled { return Y }
+            var pull = Array(repeating: SIMD3<Float>(0, 0, 0), count: N)
+            var push = Array(repeating: SIMD3<Float>(0, 0, 0), count: N)
+            var Z: Double = 0
             for i in 0..<N {
-                for j in stride(from: 0, to: N, by: computeEveryJ) where i != j {
-                    let diff = Y[i] - Y[j]
-                    let distSq = simd_length_squared(diff)
-                    Q[i][j] = 1.0 / (1.0 + distSq)
-                    Z += Q[i][j] * Float(computeEveryJ)  // Adjust for sampling
+                let yi = Y[i]
+                var pulled = SIMD3<Float>(0, 0, 0)
+                for j in linked[i] {
+                    let diff = yi - Y[j]
+                    pulled += diff * (P[i][j] / (1.0 + simd_length_squared(diff)))
                 }
-            }
-            if Z > 0 {
-                let invZ = 1.0 / Z
-                for i in 0..<N {
-                    for j in 0..<N {
-                        Q[i][j] *= invZ
-                    }
+                var pushed = SIMD3<Float>(0, 0, 0)
+                var rowZ: Float = 0
+                for j in stride(from: 0, to: N, by: pushStep) where i != j {
+                    let diff = yi - Y[j]
+                    let kernel = 1.0 / (1.0 + simd_length_squared(diff))
+                    rowZ += kernel
+                    pushed += diff * (kernel * kernel)
                 }
+                pull[i] = pulled
+                push[i] = pushed * Float(pushStep)
+                Z += Double(rowZ) * Double(pushStep)
             }
+            guard Z > 0 else { break }
 
-            // Compute gradients (sample for very large N)
-            var grad = Array(repeating: SIMD3<Float>(0, 0, 0), count: N)
-            let gradSampleStep = useApproximate && N > 800 ? 2 : 1
-
-            for i in 0..<N {
-                for j in stride(from: 0, to: N, by: gradSampleStep) where i != j {
-                    let pij = max(P[i][j], 1e-12)
-                    let qij = max(Q[i][j], 1e-12)
-                    let mult = (pij - qij) * Q[i][j] * Float(gradSampleStep)
-                    let diff = Y[i] - Y[j]
-                    grad[i] += 4 * mult * diff
-                }
-            }
-
-            // Update positions with momentum
+            // Update positions with momentum. The gradient is 4 Σ (p - q) kernel diff, with q = kernel / Z. Through 5.9
+            // it was multiplied by q in place of the kernel, a step about N² too small, so the map stayed the PCA one.
+            let invZ = Float(1.0 / Z)
             let effectiveEta = iter < 50 ? eta * 4 : eta
             for i in 0..<N {
-                velocity[i] = momentum * velocity[i] - effectiveEta * grad[i]
+                let grad = 4 * (pull[i] - push[i] * invZ)
+                velocity[i] = momentum * velocity[i] - effectiveEta * grad
                 Y[i] += velocity[i]
             }
         }
 
         return Y
+    }
+
+    /// A passage's t-SNE weights over its neighbors, adding up to 1: the bell curve's width is searched for so the
+    /// weights spread over about `perplexity` of them, or two thirds of them in a smaller set. Through 5.9 the width was
+    /// a fixed 10 for vectors less than 2 apart, so every neighbor weighed the same.
+    private func neighborWeights(squaredDistances: [Float], perplexity: Float) -> [Float] {
+        guard let nearest = squaredDistances.min() else { return [] }
+        let target = log(max(1, min(perplexity, Float(squaredDistances.count) / 1.5)))
+        var beta: Float = 1
+        var low: Float = 0
+        var high = Float.infinity
+        var weights: [Float] = []
+        var sum: Float = 0
+        for _ in 0..<40 {
+            sum = 0
+            var weighted: Float = 0
+            weights = squaredDistances.map { distance in
+                let excess = distance - nearest
+                let weight = exp(-excess * beta)
+                sum += weight
+                weighted += excess * weight
+                return weight
+            }
+            let entropy = log(sum) + beta * weighted / sum
+            if abs(entropy - target) < 0.001 { break }
+            if entropy > target {
+                low = beta
+                beta = high.isInfinite ? beta * 2 : (beta + high) / 2
+            } else {
+                high = beta
+                beta = (beta + low) / 2
+            }
+        }
+        return weights.map { $0 / sum }
     }
 
     // MARK: - UMAP (Proper implementation with fuzzy set membership)
@@ -373,6 +370,7 @@ nonisolated final class ProjectionService: Sendable {
         var neighborDists: [[Float]] = Array(repeating: [], count: N)
 
         for i in 0..<N {
+            if Task.isCancelled { return Array(repeating: SIMD3<Float>(0, 0, 0), count: N) }
             var dists: [(Int, Float)] = []
             dists.reserveCapacity(N)
             for j in 0..<N where i != j {
@@ -404,7 +402,9 @@ nonisolated final class ProjectionService: Sendable {
                     for d in neighborDists[i] {
                         sum += exp(-max(0, d - rho[i]) / mid)
                     }
-                    if sum > target { lo = mid } else { hi = mid }
+                    // The sum grows with the width. Through 5.9 this was the other way round, so every width ended
+                    // at 100, every link was due after the last step, and the map stayed the PCA one.
+                    if sum > target { hi = mid } else { lo = mid }
                 }
                 sigma[i] = (lo + hi) / 2
             }
@@ -453,9 +453,10 @@ nonisolated final class ProjectionService: Sendable {
         let b: Float = 0.7915
         let minDist: Float = 0.1
 
-        // Pre-compute edges as array for faster iteration
+        // Pre-compute edges as array for faster iteration, in key order: a dictionary's order changes with each launch,
+        // and the layout with it.
         var edges: [(i: Int, j: Int, w: Float)] = []
-        for (key, w) in graph where w > 0.01 {
+        for (key, w) in graph.sorted(by: { $0.key < $1.key }) where w > 0.01 {
             let i = key / N
             let j = key % N
             if i < j {  // Only store each edge once
@@ -473,6 +474,7 @@ nonisolated final class ProjectionService: Sendable {
         var rng = VizLCG(seed: seed ^ 0xDEAD)
 
         for epoch in 0..<iterations {
+            if Task.isCancelled { break }
             let alpha = 1.0 - Float(epoch) / Float(iterations)
 
             // Process edges scheduled for this epoch
@@ -488,7 +490,8 @@ nonisolated final class ProjectionService: Sendable {
 
                     if dist > minDist {
                         let gradCoef = -2.0 * a * b * pow(dist, 2 * b - 2) / (1.0 + a * pow(dist, 2 * b))
-                        let grad = gradCoef * diff / dist * alpha
+                        // `diff` as it is: divided by `dist` as well, close passages were thrown past each other.
+                        let grad = gradCoef * diff * alpha
                         Y[i] += grad
                         Y[j] -= grad
                     }

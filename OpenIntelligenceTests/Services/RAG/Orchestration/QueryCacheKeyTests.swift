@@ -26,7 +26,8 @@ final class QueryCacheKeyTests: XCTestCase {
     )
         -> String
     {
-        RAGService.queryCacheKey(question, documents: documents, embeddingProviderId: model, dimension: dimension)
+        RAGService.queryCacheKey(
+            question, documents: documents, embeddingProviderId: model, dimension: dimension, weights: nil)
     }
 
     func testTheSameLibraryGivesTheSameKeyInAnyOrder() {
@@ -44,10 +45,10 @@ final class QueryCacheKeyTests: XCTestCase {
         XCTAssertNotEqual(
             RAGService.queryCacheKey(
                 question, documents: [(lease, 12)], embeddingProviderId: "coreml_sentence_embedding", dimension: 384,
-                appVersion: "5.7 (486)"),
+                weights: nil, appVersion: "5.7 (486)"),
             RAGService.queryCacheKey(
                 question, documents: [(lease, 12)], embeddingProviderId: "coreml_sentence_embedding", dimension: 384,
-                appVersion: "5.7 (487)"),
+                weights: nil, appVersion: "5.7 (487)"),
             "an update")
     }
 

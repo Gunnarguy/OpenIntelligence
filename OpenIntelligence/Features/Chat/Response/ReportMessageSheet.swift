@@ -36,7 +36,7 @@ struct ReportMessageSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    Text("Help us understand what went wrong with this response. You can review and edit the report before sending it.")
+                    Text("Say what went wrong with this response. You can review and edit the report before you send it. Submit copies it to your clipboard, with the whole answer, and opens the share sheet.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
@@ -104,7 +104,7 @@ struct ReportMessageSheet: View {
         let timestampISO = ISO8601DateFormatter().string(from: message.timestamp)
 
         var lines: [String] = []
-        lines.append("# \(appName) — Content Report")
+        lines.append("# \(appName) Content Report")
         lines.append("App Version: \(version) (\(build))")
         lines.append("Message ID: \(message.id.uuidString)")
         lines.append("Timestamp: \(timestampISO)")
@@ -141,7 +141,7 @@ struct ReportMessageSheet: View {
 
         lines.append("")
         lines.append("---")
-        lines.append("Tip: This report was prepared locally on-device. You can send it via email to the developer (see Privacy Policy → Contact Us).")
+        lines.append("Tip: This report was written on this device. You can email it to the developer (see Privacy Policy → Contact Us).")
 
         return lines.joined(separator: "\n")
     }

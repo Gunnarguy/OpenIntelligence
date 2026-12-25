@@ -95,6 +95,10 @@ nonisolated final class CoreMLSentenceEmbeddingProvider: EmbeddingProvider, @unc
             tokenizerLock.unlock()
         }
     }
+    /// The load `init` starts, written once there. Through 5.9 nothing waited for it before `countTokens`, whose estimate
+    /// is three characters a token, so in the first moments after launch a passage was embedded from about its first 1,530
+    /// characters. `embed` waited one second and then failed the import (found 2026-12-24).
+    private var tokenizerLoad: Task<Void, Never>?
     private let clsId: Int
     private let sepId: Int
     private let padId: Int
@@ -434,7 +438,7 @@ nonisolated final class CoreMLSentenceEmbeddingProvider: EmbeddingProvider, @unc
     private func loadTokenizer() {
         // Load Tokenizer
         if let url = OpenIntelligenceResourceBundle.url(forResource: "embedding_tokenizer", withExtension: "bundle") {
-            Task {
+            tokenizerLoad = Task {
                 do {
                     tokenizer = try await AutoTokenizer.from(directory: url)
                     Log.info("[CoreMLSentenceEmbeddingProvider] Loaded Rust-backed tokenizer", category: .embedding)
@@ -496,6 +500,10 @@ nonisolated final class CoreMLSentenceEmbeddingProvider: EmbeddingProvider, @unc
         }
     }
 
+    func waitForTokenizer() async {
+        await tokenizerLoad?.value
+    }
+
     /// Maximum safe text length in tokens (accounting for CLS/SEP)
     var maxSafeTokens: Int { maxSequenceLength }
 
@@ -507,12 +515,7 @@ nonisolated final class CoreMLSentenceEmbeddingProvider: EmbeddingProvider, @unc
         }
 
         #if canImport(CoreML)
-            // Wait up to 1 second for tokenizer to finish loading if it's nil (rare initialization race)
-            var count = 0
-            while tokenizer == nil && count < 20 {
-                try? await Task.sleep(nanoseconds: 50_000_000)  // 50ms
-                count += 1
-            }
+            if tokenizer == nil { await waitForTokenizer() }
 
             let models = loadedModels()
             guard !models.isEmpty, let tokenizer = tokenizer else {

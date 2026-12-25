@@ -75,6 +75,9 @@ let package = Package(
             ],
             swiftSettings: [
                 .define("OPENINTELLIGENCE_ENGINE_SDK"),
+                // The project compiles this source with SWIFT_OBJC_INTEROP_MODE = objcxx, which changes how Apple's option sets
+                // read in Swift. Without it EngineSDKCompatibility.swift doesn't compile.
+                .interoperabilityMode(.Cxx),
                 .unsafeFlags([
                     "-default-isolation=MainActor",
                     "-enable-bare-slash-regex",
@@ -91,7 +94,16 @@ let package = Package(
         .testTarget(
             name: "OpenIntelligenceEngineTests",
             dependencies: ["OpenIntelligenceEngine"],
-            path: "OpenIntelligenceTests"
+            path: "OpenIntelligenceTests",
+            // The rest of the folder tests the app, whose module this package doesn't have.
+            sources: [
+                "Night591EngineTests.swift",
+                "OpenIntelligenceEngineTests.swift",
+                "RoundTwoAppEngineTests.swift"
+            ],
+            swiftSettings: [
+                .interoperabilityMode(.Cxx)
+            ]
         )
     ],
     swiftLanguageModes: [

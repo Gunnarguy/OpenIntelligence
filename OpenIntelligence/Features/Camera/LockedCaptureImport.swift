@@ -27,6 +27,11 @@ nonisolated enum LockedCaptureImport {
     /// One run at a time across windows, as for the share inbox: two windows that become active together would each
     /// copy a page before either had removed it.
     @MainActor private static var isTaking = false
+    /// A folder arrived while a run was on, after that run had read the list, so the run reads it once more.
+    @MainActor private static var cameWhileTaking = false
+    /// The folders the last finished run had read, nil before the first, and the photos that still waited after it.
+    @MainActor private static var lastRead: Set<String>?
+    @MainActor private static var lastWaiting = 0
 
     /// Copies the photos in the folders into the imported-documents folder, oldest name first and at most `limit` of
     /// them, and removes each one from its folder once it is copied. Returns the copies, and the folders whose photos
@@ -67,18 +72,54 @@ nonisolated enum LockedCaptureImport {
     }
 
     /// The photos the Lock Screen camera kept and the plan has room for, copied and taken from it, and how many still
-    /// wait; nothing on the Mac, which has no such camera, and nothing while another window is taking them.
+    /// wait; nothing on the Mac, which has no such camera. While another window is taking them it takes nothing and gives
+    /// the last run's count, which has been said already: a 0 made the app say the same pages wait a second time.
     @MainActor
     static func takeFromTheLockScreen(atMost limit: Int) async -> (staged: [URL], waiting: Int) {
-        guard !isTaking else { return ([], 0) }
+        guard !isTaking else {
+            cameWhileTaking = true
+            return ([], lastWaiting)
+        }
         isTaking = true
         defer { isTaking = false }
-        return await takeAndRelease(atMost: limit)
+        cameWhileTaking = false
+        var taken = await takeAndRelease(atMost: limit)
+        while cameWhileTaking {
+            cameWhileTaking = false
+            let more = await takeAndRelease(atMost: max(0, limit - taken.staged.count))
+            taken = (taken.staged + more.staged, more.waiting, more.read)
+        }
+        lastRead = Set(taken.read.map(\.standardizedFileURL.path))
+        lastWaiting = taken.waiting
+        return (taken.staged, taken.waiting)
+    }
+
+    /// Whether `folders` holds one the last run hadn't read. No before the first run, which reads them all.
+    static func holdsANewFolder(_ folders: [URL], since read: Set<String>?) -> Bool {
+        guard let read else { return false }
+        return folders.contains { !read.contains($0.standardizedFileURL.path) }
+    }
+
+    /// Calls `arrived` for each session folder the system hands over from now on, until the task is cancelled. Apple's
+    /// guide says the newest folder "may become available shortly after your app launches" (Creating a camera experience
+    /// for the Lock Screen, read 2026-12-24), so the list read as the app comes forward can miss the page just taken.
+    @MainActor
+    static func whenAFolderArrives(_ arrived: @MainActor () -> Void) async {
+        #if os(iOS) && canImport(LockedCameraCapture)
+            for await update in LockedCameraCaptureManager.shared.sessionContentUpdates {
+                if case .removed = update { continue }
+                // The first update lists what's there already. A folder that came between the app's own read and now is
+                // only in it; one that waits for room in the plan is no news.
+                if case .initial(let folders) = update, !isTaking, !holdsANewFolder(folders, since: lastRead) { continue }
+                // A run that is on reads the list again, within the room it was given.
+                if isTaking { cameWhileTaking = true } else { arrived() }
+            }
+        #endif
     }
 
     /// Off the main actor: the copies are photos of several megabytes.
     @concurrent
-    private static func takeAndRelease(atMost limit: Int) async -> (staged: [URL], waiting: Int) {
+    private static func takeAndRelease(atMost limit: Int) async -> (staged: [URL], waiting: Int, read: [URL]) {
         #if os(iOS) && canImport(LockedCameraCapture)
             let manager = LockedCameraCaptureManager.shared
             let folders = manager.sessionContentURLs
@@ -87,9 +128,9 @@ nonisolated enum LockedCaptureImport {
                 // A failure leaves the folder, which the next run hands back again.
                 try? await manager.invalidateSessionContent(at: folder)
             }
-            return (taken.staged, waitingCount(in: folders))
+            return (taken.staged, waitingCount(in: folders), folders)
         #else
-            return ([], 0)
+            return ([], 0, [])
         #endif
     }
 }

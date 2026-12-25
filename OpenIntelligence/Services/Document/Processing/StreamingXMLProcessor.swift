@@ -11,8 +11,9 @@
 //  Instead of treating millions of identical <Record> elements as separate text,
 //  aggregates them by type into statistical summary chunks:
 //    "Heart Rate: 142,891 records (Jan 2020–Feb 2026), range 48–192 bpm, avg 72 bpm"
-//  This converts 2.4GB of repetitive XML into ~50–200 dense, queryable chunks
-//  with ZERO data loss — every record's data is captured in the aggregates.
+//  This converts 2.4GB of repetitive XML into ~50–200 dense, queryable chunks.
+//  Every record is counted, but its own date and value are not kept, and neither are a
+//  workout's <WorkoutStatistics> children.
 //
 //  Memory budget: ~100MB peak for any file size.
 //
@@ -21,7 +22,7 @@ import Foundation
 
 /// Streaming XML processor that never loads the full file into memory.
 /// Produces pre-chunked text blocks suitable for direct semantic chunking.
-final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
+nonisolated final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
 
     // MARK: - Configuration
 
@@ -29,7 +30,64 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
     private let chunkCharLimit = 1200  // ~200 words → well under 310-word embedding limit
 
     /// Maximum number of output chunks (hard limit from architecture)
-    private let maxOutputChunks = 50_000
+    private let maxOutputChunks: Int
+
+    /// Whether the values of attributes are stored as text.
+    private let keepsAttributes: Bool
+
+    init(maxOutputChunks: Int = 50_000, keepsAttributes: Bool = true) {
+        self.maxOutputChunks = maxOutputChunks
+        self.keepsAttributes = keepsAttributes
+        super.init()
+    }
+
+    /// `chunks` on the concurrent pool. A health export of 2 GB is minutes of reading, and on the main actor the screen
+    /// stood still for them (2026-12-24).
+    @concurrent
+    static func chunksOffMainActor(
+        ofXMLAt url: URL, progressHandler: @escaping @Sendable (String) -> Void
+    ) async throws -> [StreamingXMLChunk] {
+        try chunks(ofXMLAt: url, progressHandler: progressHandler)
+    }
+
+    /// Reads a large file, and once more without the values of its attributes when it needs more passages than the limit
+    /// with them. That reading is kept, with a passage that says so, only when the text is a tenth or more of the file's
+    /// content: 5.9 kept no attributes, and listed a file with everything in them as Complete (2026-12-24).
+    static func chunks(
+        ofXMLAt url: URL, maxOutputChunks: Int = 50_000, progressHandler: ((String) -> Void)? = nil
+    ) throws -> [StreamingXMLChunk] {
+        let processor = StreamingXMLProcessor(maxOutputChunks: maxOutputChunks)
+        processor.progressHandler = progressHandler
+        do {
+            return try processor.processLargeXML(at: url)
+        } catch DocumentProcessingError.tooManyPassages(let limit) {
+            Log.warning(
+                "[StreamingXML] More than \(limit) passages with attributes; reading the text without them", category: .ingestion)
+            try Task.checkCancellation()
+            // One fewer, for the passage that says what is missing.
+            let textOnly = StreamingXMLProcessor(maxOutputChunks: maxOutputChunks - 1, keepsAttributes: false)
+            textOnly.progressHandler = progressHandler
+            guard let chunks = try? textOnly.processLargeXML(at: url), !chunks.isEmpty else {
+                try Task.checkCancellation()
+                throw DocumentProcessingError.tooManyPassages(limit: limit)
+            }
+            let kept = chunks.reduce(0) { $0 + $1.text.utf8.count }
+            guard kept * 10 >= kept + textOnly.leftOutBytes else {
+                throw DocumentProcessingError.tooManyPassages(limit: limit)
+            }
+            return chunks + [
+                StreamingXMLChunk(text: attributesLeftOutNote(limit: limit), section: nil, index: chunks.count)
+            ]
+        }
+    }
+
+    /// The passage that tells a reader, and the model, what a file read without its attributes lacks.
+    static func attributesLeftOutNote(limit: Int) -> String {
+        "Note from OpenIntelligence, not part of this file: the values written inside its tags (its attributes) were left "
+            + "out. With them it needs more than \(limit.formatted(.number)) passages, which is the most one document can "
+            + "have. The text between the tags was kept. To keep the values too, split the file into smaller ones and "
+            + "import those."
+    }
 
     // MARK: - State
 
@@ -49,7 +107,14 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
 
     /// Generic section accumulator for non-Health XML
     private var sectionBuffer = ""
+    /// The characters read since the last tag. The parser hands one word over in pieces ("caf", "é"), so they are
+    /// joined here; through 5.9 each piece was stored as a word of its own (2026-12-24).
+    private var pendingCharacters = ""
+    /// How much attribute text a reading without attributes passed over.
+    private var leftOutBytes = 0
     private var sectionTitle = ""
+    /// The names of the elements still open, outermost first: how deep each stands, and whether its text was cut.
+    private var openTitles: [(depth: Int, title: String, isCut: Bool)] = []
     private var sectionCount = 0
 
     /// Progress tracking
@@ -62,7 +127,7 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
 
     // MARK: - Output Types
 
-    struct StreamingXMLChunk {
+    nonisolated struct StreamingXMLChunk: Sendable {
         let text: String
         let section: String?
         let index: Int
@@ -149,11 +214,15 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
 
     /// Aggregated statistics for one health record type (e.g., "HKQuantityTypeIdentifierHeartRate")
     /// Includes yearly breakdown for time-specific queries like "average HRV in 2024".
-    private struct HealthRecordAggregate {
+    private nonisolated struct HealthRecordAggregate {
         var displayName: String
         var abbreviation: String = ""   // e.g., "HRV" — included in chunk text for BM25
         var aliases: [String] = []       // e.g., ["SDNN", "heart rate variability"]
         var count: Int = 0
+        /// How many of the records held a number. A night's sleep holds a word instead, which counted as 0 (2026-12-24).
+        var numericCount: Int = 0
+        /// How many records held each word.
+        var wordCounts: [String: Int] = [:]
         var unit: String = ""
         var minValue: Double = .infinity
         var maxValue: Double = -.infinity
@@ -166,23 +235,28 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
         /// Yearly sub-aggregation for time-specific queries
         var yearlyData: [Int: YearlyAggregate] = [:]
 
-        struct YearlyAggregate {
+        nonisolated struct YearlyAggregate {
             var count: Int = 0
+            var numericCount: Int = 0
             var sum: Double = 0
             var minValue: Double = .infinity
             var maxValue: Double = -.infinity
         }
 
-        mutating func addRecord(value: Double, unit: String, date: String, source: String) {
+        mutating func addRecord(value: Double?, word: String? = nil, unit: String, date: String, source: String) {
             count += 1
             self.unit = unit
-            sum += value
-            if value < minValue { minValue = value }
-            if value > maxValue { maxValue = value }
+            if let word { wordCounts[word, default: 0] += 1 }
+            if let value {
+                numericCount += 1
+                sum += value
+                if value < minValue { minValue = value }
+                if value > maxValue { maxValue = value }
+            }
             if earliestDate.isEmpty || date < earliestDate { earliestDate = date }
             if date > latestDate { latestDate = date }
             if sourceName.isEmpty { sourceName = source }
-            if sampleValues.count < 10 { sampleValues.append(value) }
+            if let value, sampleValues.count < 10 { sampleValues.append(value) }
 
             // Extract year for yearly breakdown
             if date.count >= 4, let year = Int(date.prefix(4)), year >= 2000 && year <= 2100 {
@@ -190,6 +264,8 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
                     yearlyData[year] = YearlyAggregate()
                 }
                 yearlyData[year]?.count += 1
+                guard let value else { return }
+                yearlyData[year]?.numericCount += 1
                 yearlyData[year]?.sum += value
                 if value < (yearlyData[year]?.minValue ?? .infinity) {
                     yearlyData[year]?.minValue = value
@@ -201,7 +277,7 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
         }
 
         func toChunkText() -> String {
-            let avg = count > 0 ? sum / Double(count) : 0
+            let avg = numericCount > 0 ? sum / Double(numericCount) : 0
             let dateRange = StreamingXMLProcessor.formatDateRange(earliest: earliestDate, latest: latestDate)
 
             // Header: display name + abbreviation for searchability
@@ -222,6 +298,10 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
                 text += "Overall range: \(formatValue(minValue)) – \(formatValue(maxValue)) \(unit)\n"
                 text += "Overall average: \(formatValue(avg)) \(unit)\n"
             }
+            if !wordCounts.isEmpty {
+                let words = wordCounts.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }.prefix(12)
+                text += "By kind: \(words.map { "\($0.key) \($0.value.formatted())" }.joined(separator: ", "))\n"
+            }
             if !sourceName.isEmpty {
                 text += "Primary source: \(sourceName)\n"
             }
@@ -232,7 +312,7 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
                 text += "\nYearly breakdown:\n"
                 for year in sortedYears {
                     if let yd = yearlyData[year], yd.count > 0 {
-                        let yearAvg = yd.sum / Double(yd.count)
+                        let yearAvg = yd.sum / Double(max(1, yd.numericCount))
                         if yd.minValue != .infinity {
                             text += "  \(year): \(yd.count.formatted()) records, avg \(formatValue(yearAvg)) \(unit)"
                             text += ", range \(formatValue(yd.minValue))–\(formatValue(yd.maxValue))\n"
@@ -253,7 +333,7 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
 
     }
 
-    private struct WorkoutAggregate {
+    private nonisolated struct WorkoutAggregate {
         var type: String
         var count: Int = 0
         var totalDurationMinutes: Double = 0
@@ -265,7 +345,7 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
         /// Yearly sub-aggregation
         var yearlyData: [Int: YearlyWorkout] = [:]
 
-        struct YearlyWorkout {
+        nonisolated struct YearlyWorkout {
             var count: Int = 0
             var durationMinutes: Double = 0
             var energyKcal: Double = 0
@@ -338,9 +418,9 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
         }
 
         if !success, let parserError = parser.parserError {
-            // For large files, partial success is OK — we may have hit a limit
-            if chunks.isEmpty {
-                Log.error("[StreamingXML] Parse failed with no chunks: \(parserError)", category: .ingestion)
+            // Half a document would be listed as a whole one (2026-12-24).
+            if chunks.isEmpty || !isAppleHealth {
+                Log.error("[StreamingXML] Parse failed after \(chunks.count) chunks: \(parserError)", category: .ingestion)
                 throw DocumentProcessingError.corruptedFile
             } else {
                 Log.warning("[StreamingXML] Parse ended with error after \(chunks.count) chunks: \(parserError)", category: .ingestion)
@@ -348,7 +428,11 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
         }
 
         // Flush any remaining buffered content
+        takePendingCharacters()
         flushCurrentSection()
+        if let error = parseError {
+            throw error
+        }
 
         // If Apple Health, convert aggregates to chunks
         if isAppleHealth {
@@ -366,6 +450,7 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
                 namespaceURI: String?, qualifiedName: String?,
                 attributes attributeDict: [String: String]) {
 
+        takePendingCharacters()
         elementStack.append(elementName)
         elementsProcessed += 1
 
@@ -376,6 +461,8 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
                 : "\(elementsProcessed.formatted()) elements"
             Log.info("[StreamingXML] Progress: \(progress) processed", category: .ingestion)
             progressHandler?("Streaming XML: \(elementsProcessed.formatted()) elements...")
+            // The file added after a cancelled one waits until this has stopped reading.
+            if Task.isCancelled { parseError = CancellationError() }
         }
 
         // Detect Apple Health export format
@@ -386,8 +473,8 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
             }
         }
 
-        // Stop if we've hit the chunk limit
-        guard chunks.count < maxOutputChunks else {
+        // Stop if the text needs more chunks than the limit
+        guard parseError == nil else {
             parser.abortParsing()
             return
         }
@@ -400,22 +487,30 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
-        guard chunks.count < maxOutputChunks else { return }
+        guard parseError == nil else { return }
+        pendingCharacters += string
+    }
 
-        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func takePendingCharacters() {
+        let trimmed = pendingCharacters.trimmingCharacters(in: .whitespacesAndNewlines)
+        pendingCharacters = ""
         guard !trimmed.isEmpty else { return }
-
-        if isAppleHealth {
-            // For Health data, text content is rare — mostly in CDA sections
-            sectionBuffer += trimmed + " "
-        } else {
-            sectionBuffer += trimmed + " "
-        }
+        sectionBuffer += trimmed + " "
     }
 
     func parser(_ parser: XMLParser, didEndElement elementName: String,
                 namespaceURI: String?, qualifiedName: String?) {
+        takePendingCharacters()
         elementStack.removeLast()
+        if let ended = openTitles.last, ended.depth > elementStack.count {
+            openTitles.removeLast()
+            // What is left of a section already cut goes under its own name, not the next section's.
+            if ended.isCut {
+                sectionTitle = ended.title
+                flushCurrentSection()
+                if !openTitles.isEmpty { openTitles[openTitles.count - 1].isCut = true }
+            }
+        }
 
         if !isAppleHealth {
             // For generic XML, flush section when we leave a major element
@@ -423,8 +518,13 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
                 "section", "div", "article", "chapter", "entry", "item",
                 "record", "row", "paragraph", "p", "body", "component"
             ]
-            if majorElements.contains(elementName.lowercased()) {
+            // A file with none of those (a map's <node>, a database's <Order>) is cut at any element's end once the
+            // buffer is half as long again; it used to become one passage as long as the file.
+            let isMajor = majorElements.contains(elementName.lowercased())
+            if isMajor || sectionBuffer.utf8.count >= chunkCharLimit * 3 / 2 {
+                let hadText = !sectionBuffer.isEmpty
                 flushIfBufferFull()
+                if hadText, sectionBuffer.isEmpty, !openTitles.isEmpty { openTitles[openTitles.count - 1].isCut = true }
             }
         }
     }
@@ -446,7 +546,8 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
         case "Record":
             // Core health record — aggregate by type
             guard let type = attributes["type"] else { return }
-            let value = Double(attributes["value"] ?? "") ?? 0
+            let storedValue = attributes["value"] ?? ""
+            let value = Double(storedValue)
             let unit = attributes["unit"] ?? ""
             let date = attributes["startDate"] ?? attributes["creationDate"] ?? ""
             let source = attributes["sourceName"] ?? ""
@@ -464,14 +565,17 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
                     aliases: Array(abbrevs.dropFirst())
                 )
             }
-            healthRecords[type]?.addRecord(value: value, unit: unit, date: date, source: source)
+            healthRecords[type]?.addRecord(
+                value: value, word: value == nil && !storedValue.isEmpty ? Self.readableCategoryValue(storedValue) : nil,
+                unit: unit, date: date, source: source)
 
         case "Workout":
             // Workout sessions
             let type = attributes["workoutActivityType"] ?? "Unknown"
             let duration = Double(attributes["duration"] ?? "") ?? 0
             let energy = Double(attributes["totalEnergyBurned"] ?? "") ?? 0
-            let distance = Double(attributes["totalDistance"] ?? "") ?? 0
+            let distanceKm = Self.kilometres(
+                Double(attributes["totalDistance"] ?? "") ?? 0, unit: attributes["totalDistanceUnit"])
             let date = attributes["startDate"] ?? ""
 
             let displayType = humanReadableWorkoutType(type)
@@ -481,7 +585,7 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
                 workoutRecords[idx].count += 1
                 workoutRecords[idx].totalDurationMinutes += duration
                 workoutRecords[idx].totalEnergyKcal += energy
-                workoutRecords[idx].totalDistanceKm += distance / 1000
+                workoutRecords[idx].totalDistanceKm += distanceKm
                 if date < workoutRecords[idx].earliestDate || workoutRecords[idx].earliestDate.isEmpty {
                     workoutRecords[idx].earliestDate = date
                 }
@@ -496,20 +600,20 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
                     workoutRecords[idx].yearlyData[year]?.count += 1
                     workoutRecords[idx].yearlyData[year]?.durationMinutes += duration
                     workoutRecords[idx].yearlyData[year]?.energyKcal += energy
-                    workoutRecords[idx].yearlyData[year]?.distanceKm += distance / 1000
+                    workoutRecords[idx].yearlyData[year]?.distanceKm += distanceKm
                 }
             } else {
                 var agg = WorkoutAggregate(type: displayType)
                 agg.count = 1
                 agg.totalDurationMinutes = duration
                 agg.totalEnergyKcal = energy
-                agg.totalDistanceKm = distance / 1000
+                agg.totalDistanceKm = distanceKm
                 agg.earliestDate = date
                 agg.latestDate = date
                 if year >= 2000 {
                     agg.yearlyData[year] = WorkoutAggregate.YearlyWorkout(
                         count: 1, durationMinutes: duration,
-                        energyKcal: energy, distanceKm: distance / 1000
+                        energyKcal: energy, distanceKm: distanceKm
                     )
                 }
                 workoutRecords.append(agg)
@@ -518,9 +622,12 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
         case "ActivitySummary":
             // Daily activity (Move, Exercise, Stand rings)
             let energy = attributes["activeEnergyBurned"] ?? "0"
-            _ = attributes["appleExerciseTime"] ?? "0"
-            _ = attributes["appleStandHours"] ?? "0"
             let date = attributes["dateComponents"] ?? ""
+            for (type, name, attribute, unit) in Self.ringRecords {
+                guard let value = Double(attributes[attribute] ?? "") else { continue }
+                healthRecords[type, default: HealthRecordAggregate(displayName: name)]
+                    .addRecord(value: value, unit: unit, date: date, source: "Apple Watch")
+            }
 
             // Accumulate into a daily activity aggregate
             let type = "__ActivitySummary__"
@@ -548,22 +655,67 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
                     aliases: Array(abbrevs.dropFirst())
                 )
             }
-            healthRecords[type]?.addRecord(value: 0, unit: "", date: date, source: attributes["sourceName"] ?? "")
+            healthRecords[type]?.addRecord(value: nil, unit: "", date: date, source: attributes["sourceName"] ?? "")
 
         default:
             break
         }
     }
 
+    /// The rings of a daily summary that have a record of their own: type, name, attribute, unit.
+    private static let ringRecords = [
+        ("__ActivityExercise__", "Daily Exercise Minutes (Exercise ring)", "appleExerciseTime", "min"),
+        ("__ActivityStand__", "Daily Stand Hours (Stand ring)", "appleStandHours", "hours"),
+    ]
+
+    /// A distance in the unit the file gives, in kilometres. With no unit it is read as metres, as before.
+    static func kilometres(_ distance: Double, unit: String?) -> Double {
+        switch unit?.lowercased() {
+        case "km": return distance
+        case "mi": return distance * 1.609344
+        case "yd": return distance * 0.0009144
+        case "ft": return distance * 0.0003048
+        default: return distance / 1000
+        }
+    }
+
+    /// "HKCategoryValueSleepAnalysisAsleepCore" as "Sleep Analysis Asleep Core".
+    private static func readableCategoryValue(_ value: String) -> String {
+        let prefix = "HKCategoryValue"
+        return value.hasPrefix(prefix) ? splitCamelCase(String(value.dropFirst(prefix.count))) : value
+    }
+
     // MARK: - Generic XML Element Processing
 
+    /// Attributes that hold markup and no content.
+    private static let markupAttributes: Set<String> = [
+        "class", "style", "rend", "rendition", "lang", "xml:lang", "xml:space", "xml:id",
+    ]
+    /// Elements whose bare id is a place in the file, not the number of an order or a part.
+    private static let textElements: Set<String> = ["p", "para", "paragraph", "div", "span"]
+
     private func handleGenericXMLElement(_ name: String, attributes: [String: String]) {
-        // Track section titles from common attributes
+        let isTextElement = Self.textElements.contains(name.lowercased())
+        // Track section titles from common attributes. A paragraph's id does not take the open section's place.
         let titleAttrs = ["title", "name", "label", "heading", "id", "caption"]
-        for attr in titleAttrs {
+        for attr in titleAttrs where !(attr == "id" && isTextElement && !openTitles.isEmpty) {
             if let val = attributes[attr], !val.isEmpty {
                 sectionTitle = val
+                openTitles.append((depth: elementStack.count, title: val, isCut: false))
                 break
+            }
+        }
+        // The values are text too: many files keep everything in them (`<item sku="A-12" price="4.50"/>`).
+        for (attribute, value) in attributes.sorted(by: { $0.key < $1.key })
+        where !value.isEmpty && !attribute.hasPrefix("xmlns") && !attribute.hasPrefix("xsi:")
+            && !attribute.hasPrefix("xlink:") && !Self.markupAttributes.contains(attribute.lowercased())
+            && !(attribute == "id" && isTextElement)
+        {
+            let text = "\(attribute): \(value) "
+            if keepsAttributes {
+                sectionBuffer += text
+            } else {
+                leftOutBytes += text.utf8.count
             }
         }
     }
@@ -577,8 +729,15 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
 
     private func flushCurrentSection() {
         let text = sectionBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.count >= 20 else {
+        defer {
             sectionBuffer = ""
+            // The rest of a section that is still open keeps its name.
+            sectionTitle = openTitles.last?.title ?? ""
+        }
+        guard !text.isEmpty else { return }
+        // A few characters left over can be the file's last value ("400 euros"), so they join the passage before them.
+        if text.count < 20, let last = chunks.popLast() {
+            chunks.append(StreamingXMLChunk(text: last.text + " " + text, section: last.section, index: last.index))
             return
         }
 
@@ -602,13 +761,13 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
         } else {
             addChunk(text: text, section: sectionTitle)
         }
-
-        sectionBuffer = ""
-        sectionTitle = ""
     }
 
     private func addChunk(text: String, section: String?) {
-        guard chunks.count < maxOutputChunks else { return }
+        guard chunks.count < maxOutputChunks else {
+            parseError = DocumentProcessingError.tooManyPassages(limit: maxOutputChunks)
+            return
+        }
         chunks.append(StreamingXMLChunk(
             text: text,
             section: section?.isEmpty == true ? nil : section,
@@ -624,7 +783,9 @@ final class StreamingXMLProcessor: NSObject, XMLParserDelegate {
         let sortedRecords = healthRecords.sorted { $0.value.count > $1.value.count }
 
         // Create a summary overview chunk
-        let totalRecords = sortedRecords.reduce(0) { $0 + $1.value.count }
+        // A daily summary counts once, not once for each ring.
+        let ringTypes = Set(Self.ringRecords.map { $0.0 })
+        let totalRecords = sortedRecords.reduce(0) { $0 + (ringTypes.contains($1.key) ? 0 : $1.value.count) }
         let totalTypes = sortedRecords.count
         let dateRange: String
         if let earliest = sortedRecords.compactMap({ $0.value.earliestDate }).filter({ !$0.isEmpty }).min(),

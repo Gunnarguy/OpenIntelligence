@@ -15,6 +15,8 @@ struct EnhancedCodeBlock: View {
     let language: String?
 
     @State private var copied = false
+    /// One row's height, 18 points at the default text size: fixed, larger text drew over the next row (2026-12-24).
+    @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = 18
 
     private var displayLanguage: String {
         language?.lowercased() ?? "code"
@@ -99,7 +101,7 @@ struct EnhancedCodeBlock: View {
                                 .scaledFont(size: 12, weight: .regular, design: .monospaced)
                                 .monospacedDigit()
                                 .foregroundStyle(.tertiary)
-                                .frame(height: 18)
+                                .frame(height: rowHeight)
                         }
                     }
                     .padding(.horizontal, DSSpacing.sm)
@@ -118,7 +120,7 @@ struct EnhancedCodeBlock: View {
                                 text: lines[index],
                                 language: displayLanguage
                             )
-                            .frame(height: 18, alignment: .leading)
+                            .frame(height: rowHeight, alignment: .leading)
                         }
                     }
                     .padding(.horizontal, DSSpacing.md)

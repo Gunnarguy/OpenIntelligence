@@ -12,8 +12,8 @@ import SwiftUI
 ///
 /// Through 5.6 a citation opened the document's details, and their Quick Look preview opens a PDF at its first page, so
 /// checking an answer against its page meant finding the page by hand. PDFKit can go to a page and highlight a range of
-/// its text. A page with no text layer (a scan that was read with OCR at import) still opens at the page, without a
-/// highlight. The document's details stay one tap away.
+/// its text. On a page with no text layer (a scan that was read with OCR at import) Vision finds the passage and it is
+/// boxed (5.8); a turned page opens without a highlight. The document's details stay one tap away.
 struct SourcePageView: View {
     let document: Document
     /// The page, counted from 1 as the import records it.
@@ -31,6 +31,8 @@ struct SourcePageView: View {
     /// Whether the passage is in the document's text, and whether this page can show it (5.8).
     @State private var match: SourceMatch?
     @State private var pageIsScan = false
+    /// The page is a scan, and reading it found nowhere to draw the passage's box.
+    @State private var scanIsUnmarked = false
     @Environment(\.dismiss) private var dismiss
 
     init(
@@ -47,13 +49,18 @@ struct SourcePageView: View {
 
     var body: some View {
         NavigationStack {
-            PassagePDFView(url: document.fileURL, pageIndex: pageNumber - 1, passage: passage)
+            PassagePDFView(
+                url: document.fileURL, pageIndex: pageNumber - 1, passage: passage,
+                onScanRead: { marked in scanIsUnmarked = !marked }
+            )
                 .ignoresSafeArea(edges: .bottom)
                 .safeAreaInset(edge: .top, spacing: 0) {
                     if let match {
                         let note = EntityBinding.citationNote(claims: citingSentences, passage: passage)
                         let details = [
-                            pageIsScan ? "This page is a scan, so the passage can't be highlighted on it." : nil, note?.text,
+                            // Only once the page was read and nothing was marked: through 5.9 it stood over the box too.
+                            scanIsUnmarked ? "This page is a scan, and the passage couldn't be highlighted on it." : nil,
+                            note?.text,
                         ].compactMap { $0 }
                         SourceMatchBanner(
                             match: match, detail: details.isEmpty ? nil : details.joined(separator: " "),
@@ -365,6 +372,8 @@ final class RevealingPDFView: PDFView, @preconcurrency PDFPageOverlayViewProvide
     private var markLines: [PDFPage: [CGRect]] = [:]
     /// The passage it highlights, so the same text is not found twice and a longer copy of it is found again.
     private(set) var shownPassage: String?
+    /// Told whether a scanned page has the passage marked, each time one has been read for it.
+    var onScanRead: ((Bool) -> Void)?
 
     /// A view of the PDF at `url`, its pages one after another down the screen, scaled to fit.
     static func showing(_ url: URL) -> RevealingPDFView {
@@ -432,12 +441,22 @@ final class RevealingPDFView: PDFView, @preconcurrency PDFPageOverlayViewProvide
     }
 
     private func markScannedPage(_ page: PDFPage, passage: String) {
-        guard page.rotation == 0, let image = ScannedPageMarks.image(of: page, box: displayBox) else { return }
+        guard page.rotation == 0, let image = ScannedPageMarks.image(of: page, box: displayBox) else {
+            // Later, because this can run while SwiftUI is updating the view.
+            Task { @MainActor [weak self] in self?.onScanRead?(false) }
+            return
+        }
         let pageBox = page.bounds(for: displayBox)
         Task { @MainActor [weak self] in
             let marks = await ScannedPageMarks.marks(for: passage, in: image, pageBox: pageBox)
             VerificationJournal.record("citation.highlight", ["found": "\(!marks.boxes.isEmpty)", "scan": "true"])
-            guard let self, !marks.boxes.isEmpty, self.shownPassage == passage else { return }
+            guard let self, self.shownPassage == passage else { return }
+            guard !marks.boxes.isEmpty else {
+                // A longer copy of the passage that isn't found leaves the marks a shorter one drew.
+                self.onScanRead?(!self.markBoxes.isEmpty)
+                return
+            }
+            self.onScanRead?(true)
             self.markBoxes = [page: marks.boxes]
             self.markLines = [page: marks.lines]
             self.pageOverlayViewProvider = nil
@@ -457,14 +476,17 @@ final class RevealingPDFView: PDFView, @preconcurrency PDFPageOverlayViewProvide
         let url: URL
         let pageIndex: Int
         let passage: String
+        let onScanRead: (Bool) -> Void
 
         func makeUIView(context: Context) -> RevealingPDFView {
             let view = RevealingPDFView.showing(url)
+            view.onScanRead = onScanRead
             view.show(passage, pageIndex: pageIndex)
             return view
         }
 
         func updateUIView(_ view: RevealingPDFView, context: Context) {
+            view.onScanRead = onScanRead
             view.show(passage, pageIndex: pageIndex)
         }
     }
@@ -473,14 +495,17 @@ final class RevealingPDFView: PDFView, @preconcurrency PDFPageOverlayViewProvide
         let url: URL
         let pageIndex: Int
         let passage: String
+        let onScanRead: (Bool) -> Void
 
         func makeNSView(context: Context) -> RevealingPDFView {
             let view = RevealingPDFView.showing(url)
+            view.onScanRead = onScanRead
             view.show(passage, pageIndex: pageIndex)
             return view
         }
 
         func updateNSView(_ view: RevealingPDFView, context: Context) {
+            view.onScanRead = onScanRead
             view.show(passage, pageIndex: pageIndex)
         }
     }

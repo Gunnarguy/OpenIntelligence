@@ -54,6 +54,10 @@ struct DatabaseDashboardView: View {
     @State var isLoading = true
     @State var searchQuery = ""
     @State var searchResults: [FTS5SearchResult] = []
+    /// The words last searched for; nil before a search and after the clear button.
+    @State var searchedQuery: String?
+    /// Counts searches started, so one that finishes after a newer one, or after the library changed, is dropped.
+    @State var searchRun = 0
     @State var isSearching = false
 
     // Advanced diagnostics
@@ -269,6 +273,21 @@ struct DatabaseDashboardView: View {
         }
         .onChange(of: databaseScope) { _, _ in
             Task { await loadStatistics() }
+            // Any results belong to the library chosen before, so the new one is searched for the same words.
+            if let searchedQuery {
+                searchResults = []
+                searchMetrics = nil
+                Task { await performSearch(searchedQuery) }
+            }
+        }
+        // Erasing the words ends the search, or a change of library ran it again under an empty box (2026-12-24).
+        .onChange(of: searchQuery) { _, text in
+            guard text.isEmpty else { return }
+            searchRun += 1
+            isSearching = false
+            searchedQuery = nil
+            searchResults = []
+            searchMetrics = nil
         }
         .onAppear {
             guard !didSeedScope else { return }

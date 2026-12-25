@@ -143,8 +143,8 @@ actor DocumentSummaryService {
         // 4. Extract entities from summary
         let entities = extractEntitiesFromSummary(summaryText)
 
-        // 5. Extract keywords before MainActor.run (since extractKeywords is actor-isolated)
-        let keywords = extractKeywords(from: summaryText)
+        // 5. Extract keywords
+        let keywords = Self.extractKeywords(from: summaryText)
 
         // 6. Build metadata and chunk on MainActor (Swift 6 isolation requirement)
         let summaryChunk = await MainActor.run {
@@ -381,22 +381,53 @@ actor DocumentSummaryService {
 
     private func enforceWordLimit(_ text: String, maxWords: Int) -> String {
         let trimmed = text.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
-        let words = trimmed.split(separator: " ")
-        guard words.count > maxWords else { return trimmed }
+        guard let cut = Self.firstWords(maxWords, of: trimmed) else { return trimmed }
 
-        Log.warning("[DocumentSummary] Truncating \(words.count)-word summary to \(maxWords) words", category: .pipeline)
-        return words.prefix(maxWords).joined(separator: " ") + "..."
+        Log.warning("[DocumentSummary] Truncating summary to \(maxWords) words", category: .pipeline)
+        return cut + "..."
+    }
+
+    /// The text up to its word number `count`, or nil when it holds no more than that. Words are what stands between
+    /// spaces; in Japanese, Chinese and Thai, which have none, the tokenizer finds them. A whole page of those was one
+    /// word, and was never cut (2026-12-24).
+    nonisolated static func firstWords(_ count: Int, of text: String) -> String? {
+        var found = 0
+        var kept: [String] = []
+        for piece in text.split(separator: " ").map(String.init) {
+            guard found < count else { return kept.joined(separator: " ") }
+            guard piece.unicodeScalars.contains(where: isWrittenWithoutSpaces) else {
+                found += 1
+                kept.append(piece)
+                continue
+            }
+            let tokenizer = NLTokenizer(unit: .word)
+            tokenizer.string = piece
+            let words = tokenizer.tokens(for: piece.startIndex..<piece.endIndex)
+            if found + words.count > count {
+                kept.append(String(piece[..<words[count - found - 1].upperBound]))
+                return kept.joined(separator: " ")
+            }
+            found += max(1, words.count)
+            kept.append(piece)
+        }
+        return nil
+    }
+
+    private nonisolated static func isWrittenWithoutSpaces(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x0E00...0x0EFF, 0x1000...0x109F, 0x1780...0x17FF: return true  // Thai and Lao, Burmese, Khmer
+        case 0x3040...0x30FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0x20000...0x3FFFF: return true
+        default: return false
+        }
     }
 
     /// Extractive fallback when LLM is unavailable
     private func extractiveFallback(from text: String) -> String {
-        let words = text.split(separator: " ")
-        let targetWords = min(config.targetWords, words.count)
-        return words.prefix(targetWords).joined(separator: " ") + "..."
+        (Self.firstWords(config.targetWords, of: text) ?? text.split(separator: " ").joined(separator: " ")) + "..."
     }
 
     /// Extract keywords from summary text
-    private func extractKeywords(from text: String) -> [String] {
+    nonisolated static func extractKeywords(from text: String) -> [String] {
         let words = text.lowercased()
             .components(separatedBy: .alphanumerics.inverted)
             .filter { $0.count > 4 }
@@ -407,8 +438,9 @@ actor DocumentSummaryService {
             frequency[word, default: 0] += 1
         }
 
+        // Equal counts in the order of the words: a dictionary's own order changes with every launch.
         return frequency
-            .sorted { $0.value > $1.value }
+            .sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
             .prefix(10)
             .map { $0.key }
     }

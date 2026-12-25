@@ -33,13 +33,26 @@ final class TranscriptPersistenceService {
     // MARK: - Singleton
 
     static let shared = TranscriptPersistenceService()
-    private init() {}
+    private let folder: URL?
+
+    /// - Parameter folder: a test's own folder; nil is the app's.
+    init(folder: URL? = nil) {
+        self.folder = folder
+    }
 
     // MARK: - File Paths
 
     /// URL for storing transcript data for a specific container
     private func transcriptURL(containerId: UUID) -> URL {
-        AppSupportPaths.baseDir().appendingPathComponent("transcript_\(containerId.uuidString).json")
+        (folder ?? AppSupportPaths.baseDir()).appendingPathComponent("transcript_\(containerId.uuidString).json")
+    }
+
+    /// One write at a time and in order, so a save made just before a chat was cleared cannot land after it.
+    private nonisolated static let writeQueue = DispatchQueue(label: "TranscriptPersistenceService.write", qos: .utility)
+
+    /// Returns once every write asked for so far is on disk.
+    nonisolated static func waitForWrites() {
+        writeQueue.sync {}
     }
 
     // MARK: - Persistence Operations
@@ -60,7 +73,7 @@ final class TranscriptPersistenceService {
             let data = try encoder.encode(transcript)
             
             let entryCount = transcript.count
-            Task.detached {
+            Self.writeQueue.async {
                 do {
                     try WorkspaceSyncService.coordinatedWriteData(data, to: url)
                     Log.debug("[TranscriptPersistence] Saved transcript with \(entryCount) entries for container \(containerId)", category: .initialization)
@@ -90,6 +103,8 @@ final class TranscriptPersistenceService {
         do {
             let data = try WorkspaceSyncService.coordinatedReadData(from: url)
             let transcript = try JSONDecoder().decode(Transcript.self, from: data)
+            // What clearing a chat leaves (`deleteTranscript`).
+            guard !transcript.isEmpty else { return nil }
             Log.info("[TranscriptPersistence] Loaded transcript with \(transcript.count) entries for container \(containerId)", category: .initialization)
             return transcript
         } catch {
@@ -107,15 +122,23 @@ final class TranscriptPersistenceService {
     /// - Container is deleted
     /// - Transcript becomes invalid (e.g., after significant app update)
     ///
+    /// A library that stays gets an empty transcript in its place, as `ConversationMemoryService.clearMemory` does: the
+    /// newest copy wins in iCloud, so through 5.9 a removed file came back from there with the cleared chat (2026-12-24).
+    ///
     /// - Parameter containerId: The container ID to clear transcript for
     func deleteTranscript(for containerId: UUID) {
         let url = transcriptURL(containerId: containerId)
+        let libraryIsDeleted = ContainerService.deletedContainerIds().contains(containerId)
+        let empty = libraryIsDeleted ? nil : try? JSONEncoder().encode(Transcript(entries: []))
 
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
-
-        Task.detached {
+        Self.writeQueue.async {
+            guard FileManager.default.fileExists(atPath: url.path) else { return }
             do {
-                try WorkspaceSyncService.coordinatedRemoveItem(at: url)
+                if let empty {
+                    try WorkspaceSyncService.coordinatedWriteData(empty, to: url)
+                } else {
+                    try WorkspaceSyncService.coordinatedRemoveItem(at: url)
+                }
                 Log.debug("[TranscriptPersistence] Deleted transcript for container \(containerId)", category: .initialization)
             } catch {
                 Log.error("[TranscriptPersistence] Failed to delete transcript for container \(containerId): \(error.localizedDescription)", category: .initialization)

@@ -12,6 +12,10 @@ import Foundation
 
 enum PipelineTraceExporter {
 
+    /// What a trace holds, said where one is made and at the top of the file.
+    static let contentsNote =
+        "The file holds your question, the answer, the text of the passages it used and the state of the library. When logging is on, it also holds the app's recent log, which can name other questions and documents. Share it only with someone who may read them."
+
     /// Build a complete pipeline trace string from a ChatMessage and optional thinking events.
     /// The output is a human-readable text file with all debugging information.
     static func buildTrace(
@@ -35,6 +39,7 @@ enum PipelineTraceExporter {
         if let containerId = message.containerId {
             lines.append("  Container: \(containerId.uuidString)")
         }
+        lines.append("  \(contentsNote)")
         lines.append(divider)
 
         // Query
@@ -206,8 +211,11 @@ enum PipelineTraceExporter {
             lines.append(thinDivider)
             lines.append("  Buffered in memory and bounded, so this is the tail of the session and")
             lines.append("  not necessarily its beginning. Ingestion of a large document can fill it.")
-            lines.append("  For a full session use Files -> On My iPhone -> OpenIntelligence ->")
-            lines.append("  pipeline_trace.log, or scripts/pull_trace.sh with the device attached.")
+            // Only debug builds write that file.
+            #if DEBUG
+                lines.append("  For a full session use Files -> On My iPhone -> OpenIntelligence ->")
+                lines.append("  pipeline_trace.log, or scripts/pull_trace.sh with the device attached.")
+            #endif
             lines.append(thinDivider)
             lines.append(contentsOf: engineLog)
         }

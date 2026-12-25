@@ -19,7 +19,7 @@ final class SettingsRowsUITests: XCTestCase {
     @MainActor
     private func launch(hud: Bool) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments += ["--screenshot", "-showSiliconHUD", hud ? "YES" : "NO"]
+        app.launchArguments += ["-uiTesting", "YES", "--screenshot", "-showSiliconHUD", hud ? "YES" : "NO"]
         app.launch()
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         for name in ["Allow", "OK"] where springboard.buttons[name].waitForExistence(timeout: 3) {

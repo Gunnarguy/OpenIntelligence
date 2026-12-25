@@ -52,8 +52,10 @@ enum AnswerCardRenderer {
             retrievedChunks: message.retrievedChunks ?? []
         )
         let code = qrCode(for: OpenIntelligenceLinks.sharedAppStoreURL)
+        // One `Text` draws the answer, which reads emphasis but prints a heading's, a list's or a table's marks as typed.
+        let answer = ConversationExporter.withoutBlockMarks(message.content)
         let card = AnswerCardView(
-            answer: cardText(message.content),
+            answer: cardText(answer),
             sources: Array(sources.prefix(maxSources)),
             moreSources: max(0, sources.count - maxSources),
             code: code
@@ -72,7 +74,7 @@ enum AnswerCardRenderer {
             VerificationJournal.record(
                 "share.answerCard", .ok,
                 ["sources": "\(min(sources.count, maxSources))", "moreSources": "\(max(0, sources.count - maxSources))",
-                    "truncated": "\(message.content.count > maxAnswerCharacters)", "qr": "\(code != nil)",
+                    "truncated": "\(answer.count > maxAnswerCharacters)", "qr": "\(code != nil)",
                     "bytes": "\(data.count)", "pixelWidth": "\(Int(width * scale))"])
             return url
         } catch {
@@ -178,7 +180,7 @@ struct AnswerCardView: View {
 
     private func rendered(_ markdown: String) -> AttributedString {
         (try? AttributedString(
-            markdown: markdown,
+            markdown: InlineMarkdownSigns.escapingBetweenDigits(markdown),
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
             ?? AttributedString(markdown)
     }

@@ -4,7 +4,7 @@
 //
 //  What Apple publishes about each device, and nothing else (5.8).
 //
-//  Until 5.8 the device screens showed a Neural Engine figure on every device, and Apple publishes one for ten chips (first counted as seven; three older A-series figures were found on 2026-11-10):
+//  Until 5.8 the device screens showed a Neural Engine figure on every device, and Apple publishes one for twelve chips (first counted as seven; five older A-series figures were found on 2026-11-10):
 //  the rest (35 for A17 Pro, 38 for A18 Pro, 45 for A19 Pro, 50 for A20 Pro, 18 for M3, 45 for M5, and a formula for
 //  chips not yet made) were typed in as estimates or "projections". The same tables named the iPhone 18 Pro Max and
 //  the iPhone Air's chips wrongly, called an iPad (A16) an M3 iPad Air, an iPad (10th generation) an M1 iPad Pro and

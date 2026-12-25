@@ -39,7 +39,17 @@ extension RAGService {
         embeddingProviderId: String
     ) -> RAGResponse {
         let started = Date()
+        // An overview the import wrote is not the document's own words (2026-12-24). Taken out once, here, so each
+        // [S#] still counts the passages the answer keeps.
+        let passages = passages.filter { !$0.chunk.metadata.abstractionLevel.isSummary }
         let bullets = excerptBullets(question: question, passages: passages)
+        // Without a model the app picks this mode by itself, so the answer says why nothing was written.
+        let capabilities = Self.checkDeviceCapabilities()
+        let closing =
+            capabilities.supportsFoundationModels
+            ? Self.quotesOnlyClosing
+            : AppleIntelligenceCopy.excerptClosing(
+                for: capabilities.foundationModelUnavailability, isAvailable: false) + "\n\n" + Self.quotesOnlyClosing
         let text =
             bullets.isEmpty
             ? "I couldn't find words in your documents that answer this. Try asking with the document's own words."
@@ -48,7 +58,7 @@ extension RAGService {
 
             \(bullets.joined(separator: "\n\n"))
 
-            \(Self.quotesOnlyClosing)
+            \(closing)
             """
         VerificationJournal.record(
             "answer.quotesOnly", ["bullets": "\(bullets.count)", "passages": "\(passages.count)"])

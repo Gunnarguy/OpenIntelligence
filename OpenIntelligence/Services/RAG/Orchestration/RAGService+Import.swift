@@ -30,13 +30,16 @@ extension RAGService {
     /// This performs the full ingestion pipeline: parse → chunk → embed → store
     /// - Parameter containerId: the library to import into. `nil` means the active one. A library that no longer
     ///   exists throws `RAGServiceError.importLibraryGone` (5.8); through the first 5.8 builds it meant the active one.
+    /// - Parameter replacesReadableText: a rebuild's: the passages just cleared had words, so a large PDF nothing can be
+    ///   read in now fails instead of being stored blank.
     func addDocument(
         at url: URL,
         context: IngestionContext = .userInitiated,
         trackingId: UUID? = nil,
         manageProcessingState: Bool = true,
         containerId: UUID? = nil,
-        documentId reusedDocumentId: UUID? = nil
+        documentId reusedDocumentId: UUID? = nil,
+        replacesReadableText: Bool = false
     ) async throws {
         // The library first (5.8): an import for a library that is gone stops before its file is copied in.
         let activeContainerId = try await resolveImportLibrary(containerId: containerId, context: context)
@@ -68,6 +71,10 @@ extension RAGService {
             // the next sync, with nothing left to recreate it.
             await MainActor.run {
                 self.clearDeletionTombstones(for: [existingDocument.id])
+            }
+            // Listed by an earlier try that couldn't write its record: that is what this one is for.
+            if Self.documentsNotRecorded.contains(existingDocument.id) {
+                guard await saveDocumentsToDisk() else { throw DocumentRecordNotSaved(filename: filename) }
             }
 
             await MainActor.run {
@@ -242,13 +249,15 @@ extension RAGService {
                     providerId: providerId,
                     embeddingDim: initialDimension,
                     containerEmbeddingService: containerEmbeddingService,
-                    documentId: reusedDocumentId
+                    documentId: reusedDocumentId,
+                    replacesReadableText: replacesReadableText
                 )
                 // The refresh every other import ends with (the rest of what a whole-file
                 // import does at its end is not done here). Without it the analysis and the
                 // vocabulary held for the library, in memory and on disk, stayed those of the
                 // library before this document until the app was opened again.
                 refreshIntelligence(for: activeContainerId, force: true)
+                endImportReadInPieces(managesProcessingState: manageProcessingState, trackingId: trackingId)
                 return  // Streaming method handles the full end-to-end pipeline
             }
 
@@ -271,6 +280,7 @@ extension RAGService {
                     documentId: reusedDocumentId
                 )
                 refreshIntelligence(for: activeContainerId, force: true)
+                endImportReadInPieces(managesProcessingState: manageProcessingState, trackingId: trackingId)
                 return  // It handles the whole import, like the streamed PDF above.
             }
 
@@ -278,11 +288,7 @@ extension RAGService {
             try Task.checkCancellation()
             let (avgChunkWords, extractionTime, maxChunkWords, minChunkWords, totalChars, totalWords) = measureExtraction(extractionStartTime: extractionStartTime, document: document, processedChunks: processedChunks, filename: filename)
 
-            // Build domain vocabulary from extracted text for improved entity recognition
             let combinedText = processedChunks.map { $0.text }.joined(separator: " ")
-            await GazetteerService.shared.extractAndAddTerms(from: combinedText, source: filename)
-            try Task.checkCancellation()
-
             await indexDocumentInSpotlight(activeContainerId: activeContainerId, document: document, combinedText: combinedText, processedChunks: processedChunks, listedInSpotlight: &listedInSpotlight)
             try Task.checkCancellation()
 
@@ -347,9 +353,9 @@ extension RAGService {
 
             await indexChunksInSpotlight(trackingId: trackingId, filename: filename, activeContainerId: activeContainerId, document: document, documentChunks: documentChunks)
 
-            await storeChunksInFullTextIndex(trackingId: trackingId, filename: filename, documentChunks: documentChunks, processedChunks: processedChunks, document: document, activeContainerId: activeContainerId)
+            await storeChunksInFullTextIndex(trackingId: trackingId, filename: filename, documentChunks: documentChunks, processedChunks: processedChunks, document: document, activeContainerId: activeContainerId, isNewDocument: reusedDocumentId == nil)
 
-            await learnImportVocabulary(trackingId: trackingId, filename: filename, documentChunks: documentChunks, activeContainerId: activeContainerId)
+            await learnImportVocabulary(trackingId: trackingId, filename: filename, documentId: document.id, documentChunks: documentChunks, activeContainerId: activeContainerId)
 
             // Step 4.9: Persist vector store to disk (single write after all batch stores). Before the
             // model work in `enrichImportedDocument`, which comes after the document is saved (5.7).
@@ -373,18 +379,36 @@ extension RAGService {
 
             await recordIndexedDocument(updatedDocument: updatedDocument, documentChunks: documentChunks, activeContainerId: activeContainerId, summary: summary, manageProcessingState: manageProcessingState, trackingId: trackingId, filename: filename, fileSizeStr: fileSizeStr, totalTime: totalTime)
 
-            // Save documents metadata to disk
-            await saveDocumentsToDisk()
+            // Save documents metadata to disk. This import finishes itself (`finishImports`).
+            Self.documentsNotRecorded.remove(updatedDocument.id)
+            guard await saveDocumentsToDisk() else {
+                Self.documentsNotRecorded.insert(updatedDocument.id)
+                throw DocumentRecordNotSaved(filename: filename)
+            }
+
+            // Only now that it is saved: through 5.9 an import that failed or was cancelled left its names behind
+            // (2026-12-24).
+            await keepNames(in: combinedText, of: updatedDocument.id)
 
             await enrichOrDeferImportedDocument(trackingId: trackingId, context: context, activeContainerId: activeContainerId, updatedDocument: updatedDocument, filename: filename, container: container, documentChunks: documentChunks, containerEmbeddingService: containerEmbeddingService, db: db)
 
             await finishImport(trackingId: trackingId, filename: filename, manageProcessingState: manageProcessingState, activeContainerId: activeContainerId, context: context, managedURL: managedURL, pendingSelfTuneReasons: pendingSelfTuneReasons)
 
         } catch {
-            if let listedInSpotlight {
+            // A document that is listed and only not recorded keeps its entries: the next save records it, and a launch
+            // without it removes them (`SpotlightIndexService.documentsLoaded`).
+            if let listedInSpotlight, !(error is DocumentRecordNotSaved) {
                 await MainActor.run {
                     SpotlightIndexService.shared.deindexDocument(id: listedInSpotlight, containerId: activeContainerId)
                 }
+            }
+            // The person stopped a large PDF part-way (`importLargeTextStreamed` cleans up after itself): nothing of it
+            // is kept, so the same file imported later starts from its first page.
+            if error is CancellationError || Task.isCancelled, let trackingId, isIngestionCancellationRequested(trackingId) {
+                let removal = purgeStreamedImport(for: managedURL, containerId: activeContainerId)
+                documentProcessor.cleanCheckpoints(for: managedURL)
+                // Before the row says it ended: deleting its library waits for that.
+                await removal?.value
             }
             if error is CancellationError {
                 await MainActor.run {
@@ -508,7 +532,7 @@ extension RAGService {
     private func hashAndRecordDocument(managedURL: URL, filename: String, trackingId: UUID?, managedRelativePath: String?) async -> String? {
         let documentHash: String?
         do {
-            documentHash = try computeDocumentHash(for: managedURL)
+            documentHash = try await Self.computeDocumentHash(for: managedURL)
         } catch {
             Log.warning(
                 "[RAGService] Failed to compute document hash for \(filename): \(error.localizedDescription)",
@@ -590,7 +614,11 @@ extension RAGService {
             Task { @MainActor in
                 // Use transcribing stage for audio/video files
                 let stage: IngestionStage = progress.contains("transcribing") ? .transcribing : .extracting
-                let detail = progress.contains("transcribing") ? "Transcribing audio" : "Extracting (\(progress))"
+                // The words come from the transcriber: a film's soundtrack is "transcribing" too, and a file cut into
+                // parts says which part it is on.
+                let detail: String =
+                    stage == .transcribing
+                    ? progress.prefix(1).uppercased() + progress.dropFirst() : "Extracting (\(progress))"
                 self?.updateIngestionItem(
                     id: trackingId,
                     filename: filename,
@@ -670,9 +698,17 @@ extension RAGService {
                 updated.chunkingDirective = directive
 
                 if updated != currentContainer {
-                    await MainActor.run {
-                        self.containerService.updateContainer(updated)
+                    // Only the plan is written, on the library as it is now: written whole, the copy from before the
+                    // pre-scan took back a setting saved meanwhile (found 2026-12-24).
+                    let saved = await MainActor.run { () -> Bool in
+                        guard var now = self.containerService.containers.first(where: { $0.id == updated.id }),
+                            now.autoAdaptDimension
+                        else { return false }
+                        now.chunkingDirective = directive
+                        self.containerService.updateContainer(now)
+                        return true
                     }
+                    guard saved else { return activeChunkOverride }
                     container = updated
                     activeChunkOverride = chunkingOverride(for: updated)
                     Log.info(
@@ -694,7 +730,9 @@ extension RAGService {
             at: managedURL,
             chunkOverride: activeChunkOverride,
             containerId: activeContainerId,  // FTS5 storage with container isolation
-            documentId: reusedDocumentId
+            documentId: reusedDocumentId,
+            // A rebuild's record stays listed, so it still says whether the document had words.
+            replacesReadableText: DocumentProcessor.hadReadableText(documents.first { $0.id == reusedDocumentId })
         )
         // How long the main thread went unanswered while the document was read and cut into passages (5.8), from
         // the development build's watchdog: row "Import still runs whole-document passes on the main thread".
@@ -1037,7 +1075,17 @@ extension RAGService {
 
                 container = updatedContainer
                 await MainActor.run {
-                    self.containerService.updateContainer(updatedContainer)
+                    // Only what the analysis changed, on the library as it is now. The model is written whatever else
+                    // changed: this import's passages are embedded with it.
+                    guard var now = self.containerService.containers.first(where: { $0.id == updatedContainer.id })
+                    else { return }
+                    if embeddingChanged {
+                        now.embeddingProviderId = updatedContainer.embeddingProviderId
+                        now.embeddingDim = updatedContainer.embeddingDim
+                    }
+                    if now.autoAdaptDimension { now.chunkingDirective = updatedContainer.chunkingDirective }
+                    now.lastSelfTuneAt = updatedContainer.lastSelfTuneAt
+                    self.containerService.updateContainer(now)
                 }
             }
 
@@ -1101,7 +1149,7 @@ extension RAGService {
                         id: trackingIdForProgress,
                         filename: filenameForProgress,
                         stage: .embedding,
-                        detail: "Embedding \(completed)/\(total) chunks...",
+                        detail: "Embedding \(completed)/\(total) passages...",
                         progress: progress
                     ) { metrics in
                         metrics.embeddingsGenerated = completed
@@ -1192,7 +1240,7 @@ extension RAGService {
 
     /// Step X: builds the FTS5 rows (with structured table metadata) for every passage and stores them in the chunk-level full-text index.
     /// Moved unchanged from `addDocument` on 2026-11-06 (`BenchmarkRuns/2026-11-06-decomposition`).
-    private func storeChunksInFullTextIndex(trackingId: UUID?, filename: String, documentChunks: [DocumentChunk], processedChunks: [DocumentProcessor.ProcessedChunk], document: Document, activeContainerId: UUID) async {
+    private func storeChunksInFullTextIndex(trackingId: UUID?, filename: String, documentChunks: [DocumentChunk], processedChunks: [DocumentProcessor.ProcessedChunk], document: Document, activeContainerId: UUID, isNewDocument: Bool) async {
         // Step 4.0.1: Store chunks in chunk-level FTS5 for section-aware BM25 search
         // This enables chunk-level BM25 scoring with section heading boosts:
         // "oil" matching in sectionTitle="Engine Oil" gets 10x the score of body text
@@ -1238,17 +1286,24 @@ extension RAGService {
                         structuredMetadata: structuredMetadata
                     )
                 }
-        await SQLiteFullTextService.shared.storeChunks(
+        // A new document has no older rows, and looking for them reads every passage of every library.
+        let stored = await SQLiteFullTextService.shared.storeChunks(
             documentId: document.id,
             containerId: activeContainerId,
-            chunks: fts5ChunkData
+            chunks: fts5ChunkData,
+            append: isNewDocument
         )
+        guard stored else {
+            Log.warning("[RAGService] \(filename): its keyword rows couldn't be written; they are written later", category: .ingestion)
+            Self.oweKeywordRows(of: document.id)
+            return
+        }
         Log.info("[RAGService] Stored \(documentChunks.count) chunks in FTS5 chunk index", category: .ingestion)
     }
 
     /// Step Y: teaches the library's vocabulary every passage and the Vision-detected entities, records the document, and emits Vocabulary learned.
     /// Moved unchanged from `addDocument` on 2026-11-06 (`BenchmarkRuns/2026-11-06-decomposition`).
-    private func learnImportVocabulary(trackingId: UUID?, filename: String, documentChunks: [DocumentChunk], activeContainerId: UUID) async {
+    private func learnImportVocabulary(trackingId: UUID?, filename: String, documentId: UUID, documentChunks: [DocumentChunk], activeContainerId: UUID) async {
         // Step 4.1: Learn vocabulary from chunks for per-container domain adaptation
         // Extracts domain terms, spec codes, and technical phrases to improve future retrieval
         await MainActor.run {
@@ -1263,6 +1318,7 @@ extension RAGService {
         for chunk in documentChunks {
             await ContainerVocabularyService.shared.learnFromChunk(
                 chunk.content,
+                documentId: documentId,
                 containerId: activeContainerId
             )
         }
@@ -1273,14 +1329,16 @@ extension RAGService {
         if !visionEntities.isEmpty {
             await ContainerVocabularyService.shared.learnFromDetectedEntities(
                 visionEntities,
+                documentId: documentId,
                 containerId: activeContainerId
             )
             Log.debug("[RAGService] Learned \(visionEntities.count) Vision-detected entities", category: .ingestion)
         }
 
         await ContainerVocabularyService.shared.documentIngested(
-            filename,
-            containerId: activeContainerId
+            documentId,
+            containerId: activeContainerId,
+            listed: Set(documentsForContainer(activeContainerId).map(\.id)).union([documentId])
         )
         TelemetryCenter.emit(
             .ingestion,
@@ -1291,6 +1349,19 @@ extension RAGService {
                 "visionEntities": "\(visionEntities.count)",
             ]
         )
+    }
+
+    /// Keeps the names in a saved document's text, for recognising them in a question, under its id, so they go when it is
+    /// deleted, also when that was while they were read.
+    @MainActor
+    func keepNames(in text: String, of documentId: UUID) async {
+        await GazetteerService.shared.extractAndAddTerms(from: text, source: documentId.uuidString)
+        // A deletion is recorded before it takes the names out, and takes the document off the list after.
+        if Self.isRecordedAsDeleted(documentId)
+            || !documents.contains(where: { $0.id == documentId }) && !isRemovalPending(documentId)
+        {
+            await GazetteerService.shared.removeTerms(source: documentId.uuidString)
+        }
     }
 
     /// Step AC: lists the document in its library, updates the chunk count, library stats and processing summary on the main actor, and emits Document indexed.
@@ -1338,12 +1409,14 @@ extension RAGService {
         let (inBackground, filesWaiting) = await MainActor.run {
             (
                 Self.appIsInBackground,
-                self.ingestionItems.contains { $0.stage == .queued && $0.id != trackingId }
+                self.ingestionItems.contains {
+                    $0.stage == .queued && $0.id != trackingId && !Self.isAnotherDevicesItem($0)
+                }
             )
         }
         if Self.shouldDeferEnrichment(
             appIsInBackground: inBackground, otherFilesQueued: filesWaiting, isOnboarding: context == .onboarding,
-            managedByQueue: trackingId != nil)
+            managedByQueue: trackingId != nil) || (context != .onboarding && Self.appleModelIsOnItsWay)
         {
             Self.deferEnrichment(of: updatedDocument.id, in: activeContainerId)
             VerificationJournal.record(
@@ -1361,6 +1434,17 @@ extension RAGService {
                 embeddingService: containerEmbeddingService, db: db, context: context,
                 trackingId: trackingId, containerId: activeContainerId)
         }
+    }
+
+    /// Ends an import read in pieces that no queue runs, one attached in Chat say, and starts its waiting work. Through
+    /// 5.9 the app went on reading as busy after one, and the waiting work of every document stood still (2026-12-24).
+    @MainActor
+    private func endImportReadInPieces(managesProcessingState: Bool, trackingId: UUID?) {
+        guard managesProcessingState else { return }
+        isProcessing = false
+        if trackingId == nil { processingStatus = "" }
+        kickPendingReembedIfNeeded()
+        runDeferredEnrichmentsIfNeeded()
     }
 
     /// Step AF: marks the item complete, records the completion time, kicks pending re-embeds and retrieval auto-tune, refreshes the library's intelligence, cleans checkpoints and schedules a self-tune rebuild if one was asked for.
@@ -1424,6 +1508,7 @@ extension RAGService {
 
         // Get token limits from the embedding service
         let maxTokens = containerEmbeddingService.maxSafeTokens  // 510 for CoreML
+        await containerEmbeddingService.waitForTokenizer()
 
         for (chunk, translatedChunkText) in zip(processedChunks, translatedChunkTexts) {
             // Build chunk-specific contextual prefix with FULL section hierarchy

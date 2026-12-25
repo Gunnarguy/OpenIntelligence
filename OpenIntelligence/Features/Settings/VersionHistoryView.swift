@@ -34,7 +34,7 @@ struct VersionHistoryView: View {
                 ContentUnavailableView(
                     "No release history",
                     systemImage: "clock.arrow.circlepath",
-                    description: Text("The changelog could not be read from this build.")
+                    description: Text("The changelog couldn't be read from this build.")
                 )
             } else {
                 ForEach(releases) { release in

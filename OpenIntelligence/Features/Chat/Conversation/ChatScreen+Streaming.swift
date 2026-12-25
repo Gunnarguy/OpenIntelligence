@@ -96,12 +96,24 @@ extension ChatScreen {
     }
 
     func cancelInFlightQueryWork(resetLLMSession: Bool = true) {
-        continuedQueryCoordinator.cancelCurrentQuery()
+        continuedQueryCoordinator.cancelCurrentQuery(stoppedByPerson: true)
         questionAfterCheck = nil
         currentQuerySessionId = nil
         currentQueryTask?.cancel()
         currentQueryTask = nil
         queryStart = nil
+        endEngineRun(resetLLMSession: resetLLMSession)
+    }
+
+    /// Ends the Deep Think or Maximum run in the engine, unless another window's answer is being written by it
+    /// (`LongAnswer`): Stop, New Chat or Clear Chat in one window ended the answer of the other (2026-12-24). This
+    /// window's own question is ended by its task.
+    func endEngineRun(resetLLMSession: Bool = true) {
+        guard Self.longAnswer?.isBeingWritten(outside: windowId) != true else {
+            // Each step of the other answer has a model session of its own, so this one is free to go.
+            if resetLLMSession { ragService.resetLLMSession() }
+            return
+        }
         ragService.cancelActiveGeneration(resetSession: resetLLMSession)
     }
 
@@ -301,7 +313,18 @@ extension ChatScreen {
         return hasStructuredLayout && sentenceCount >= 2 && trimmed.count >= 220
     }
 
-    func userFacingErrorMessage(_ error: Error) -> String {
+    /// `reasoning` is true for Deep Think, Maximum and Go Deeper, where Standard is a way out. Through 5.9 every mode read
+    /// "Deep Think ran too long. Try Standard mode", in Standard too (2026-12-24).
+    func userFacingErrorMessage(_ error: Error, reasoning: Bool) -> String {
+        let tooLong =
+            reasoning
+            ? "The answer ran too long for the model. Try Standard mode or a shorter question."
+            : "That question was too long for the model. Shorten it and try again."
+        let unreadable =
+            reasoning
+            ? "The model's reply couldn't be read. Try again, or use Standard mode."
+            : "The model's reply couldn't be read. Please try again."
+
         if error is CancellationError {
             return "Generation canceled."
         }
@@ -311,7 +334,7 @@ extension ChatScreen {
             case .emptyQuery:
                 return "Type a question to get started."
             case .noDocumentsAvailable:
-                return "No documents yet. Add files to enable grounded answers."
+                return "No documents yet. Add files, then ask about them."
             case .noRelevantContext:
                 return "I couldn't find relevant info in your library. Try rephrasing."
             case .retrievalFailed:
@@ -351,10 +374,10 @@ extension ChatScreen {
         if let llmError = error as? LLMError {
             switch llmError {
             case .contextWindowExceeded:
-                return "Deep Think ran too long. Try Standard mode or a shorter question."
+                return tooLong
             case .generationFailed(let message):
                 if message.contains("decode") || message.contains("internal") {
-                    return "AI processing limit reached. Try Standard mode instead."
+                    return unreadable
                 }
                 return message
             case .modelUnavailable:
@@ -373,10 +396,10 @@ extension ChatScreen {
 
         let message = error.localizedDescription.lowercased()
         if message.contains("exceededcontextwindowsize") {
-            return "Deep Think ran too long. Try Standard mode or a shorter question."
+            return tooLong
         }
         if message.contains("decode") || message.contains("json") {
-            return "AI processing limit reached. Try Standard mode instead."
+            return unreadable
         }
 
         return "Something went wrong. Please try again."

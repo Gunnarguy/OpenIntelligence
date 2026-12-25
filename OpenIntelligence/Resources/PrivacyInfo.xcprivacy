@@ -15,6 +15,8 @@
 			<array>
 				<!-- Stores app settings, model choices, and feature flags in app-only defaults. -->
 				<string>CA92.1</string>
+				<!-- Shares the accent color with the app's own widgets and Live Activities through the app group. -->
+				<string>1C8F.1</string>
 			</array>
 		</dict>
 		<dict>

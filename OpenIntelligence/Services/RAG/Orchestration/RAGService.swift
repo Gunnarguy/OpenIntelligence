@@ -75,7 +75,6 @@ class RAGService: ObservableObject {
     /// question, so this lasts for that question.
     @MainActor var consentUnavailableForThisEngine = false
     @MainActor var transientConsentGrants: Set<CloudProvider> = []
-    @MainActor var pccSuppressedUntil: Date?
 
     /// The routing preferences the user actually chose for the in-flight query.
     ///
@@ -176,7 +175,12 @@ class RAGService: ObservableObject {
     /// of starting again at every library switch (5.7).
     @MainActor var indexRepairsTriedThisLaunch: Set<String> = []
     @MainActor var requestedIngestionCancellationIds: Set<UUID> = []
+    /// The file the queue's loop has taken. Its row still reads Queued until the file is found, downloaded and read for a
+    /// match with what the library holds.
+    @MainActor var importInHand: UUID?
     @MainActor var liveActivityTrackedIngestionIds: Set<UUID> = []
+    @MainActor var isRebuildingLocalIndexes = false
+    /// Of the documents the keyword index last knew of. What it still owes is in RAGService+IndexHealth.
     @MainActor var lastLocalIndexSyncFingerprint: String? {
         get {
             UserDefaults.standard.string(forKey: "lastLocalIndexSyncFingerprint")
@@ -706,7 +710,10 @@ class RAGService: ObservableObject {
 
     /// Whether a document is one of the app's guides. The app sets it (`SampleDocumentManager`), which the engine
     /// can't see.
-    @MainActor var isAppGuide: (Document) -> Bool = { _ in false }
+    @MainActor var isAppGuide: (Document) -> Bool = { RAGService.appGuideCheck($0) }
+    /// What `isAppGuide` asks in every engine. Set once when the app opens: through round two only the app's own engine
+    /// was given it, so one an action built counted the guides toward the plan (2026-12-24).
+    @MainActor static var appGuideCheck: (Document) -> Bool = { _ in false }
 
     @MainActor @Published var documents: [Document] = [] {
         // What each library's count shows (5.8, `ContainerService.documentCount`).
@@ -764,6 +771,9 @@ class RAGService: ObservableObject {
     @MainActor @Published var chatHistories: [UUID: [ChatMessage]] = [:]
     @MainActor @Published var activeThreadId: UUID? = nil
     @MainActor @Published var activeThreadIds: [UUID: UUID] = [:]
+    /// When the copy of each open conversation held in `chatHistories` was last changed. A newer file means another
+    /// device added to it (`takeConversationsChangedElsewhere`).
+    @MainActor var conversationDates: [UUID: Date] = [:]
     @MainActor @Published var thinkingEvents: [ThinkingEvent] = []
 
     /// Libraries that hold documents but cannot answer semantically, because
@@ -1078,20 +1088,30 @@ class RAGService: ObservableObject {
 
         // Load persisted documents metadata
         Task { @MainActor in
-            var states = self.loadPersistedConsentStates()
-            if let validationConsent = self.getLaunchArgumentValue(for: "rag-validation-pcc-consent") {
-                let normalized = validationConsent.lowercased().starts(with: "allow") ? "allowed" : "denied"
-                if let state = CloudConsentState(rawValue: normalized) {
-                    states[.applePCC] = state
-                    Log.info("[Consent] Applying launch-argument override: \(normalized)", category: .initialization)
+            #if DEBUG
+                // For the benchmark harness only, which is in development builds only.
+                var states = self.loadPersistedConsentStates()
+                if let validationConsent = self.getLaunchArgumentValue(for: "rag-validation-pcc-consent") {
+                    let normalized = validationConsent.lowercased().starts(with: "allow") ? "allowed" : "denied"
+                    if let state = CloudConsentState(rawValue: normalized) {
+                        states[.applePCC] = state
+                        Log.info("[Consent] Applying launch-argument override: \(normalized)", category: .initialization)
+                    }
                 }
-            }
+            #else
+                let states = self.loadPersistedConsentStates()
+            #endif
             self.cloudConsent = states
         }
         loadDocumentsFromDisk()
 
         Task { @MainActor [weak self] in
             guard let self else { return }
+            // Only the engine that holds the app's place runs its imports. Through 5.9 each question from Siri or
+            // Shortcuts, on an engine of its own (`AskActionRunner`), took over the background import runner, and later
+            // imports stopped going on once the app was left (found 2026-12-24).
+            let holder = RAGService.activePresentedInstance
+            guard self.isTheAppsEngine || holder == nil || holder === self else { return }
             IngestionRuntimeBridge.shared.configureContinuedIngestion(
                 run: { [weak self] in
                     guard let self else { return false }
@@ -1101,6 +1121,9 @@ class RAGService: ObservableObject {
                     self?.handleContinuedIngestionExpiration(backgroundTimeRanOut: true)
                 }
             )
+            // What an earlier run left waits for the app's own engine (`AppServices`). Through 5.9 a question from Siri or
+            // Shortcuts with the app closed read the saved imports too, and started the rebuilds among them (2026-12-24).
+            guard !self.asksThroughRelay else { return }
             IngestionRuntimeBridge.shared.restoreLiveActivityIfNeeded()
             await self.restorePersistedIngestionQueueIfNeeded()
         }
@@ -1167,10 +1190,11 @@ class RAGService: ObservableObject {
 
         // Register active presented instance now that all properties are initialized
         // Only when no engine holds the place: an engine an action builds for one question must
-        // not take over from the app's own. `ContentView` sets the app's engine itself.
+        // not take over from the app's own. `AppServices` sets the app's engine itself. A question's engine never takes
+        // it (5.9.1): it hasn't read the saved imports, so an action that adds a file makes an engine that does.
         let currentInstance = self
         Task { @MainActor in
-            if RAGService.activePresentedInstance == nil {
+            if RAGService.activePresentedInstance == nil, !currentInstance.asksThroughRelay {
                 RAGService.activePresentedInstance = currentInstance
             }
         }
@@ -1198,7 +1222,8 @@ class RAGService: ObservableObject {
         // foreground app (an extension or a background launch leaves it to the next open).
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(3))
-            guard let self, !SystemResourceAdvice.prefersReducedUsage else { return }
+            // Not for one question's engine, whose answer the rebuild would run beside (5.9.1).
+            guard let self, !self.asksThroughRelay, !SystemResourceAdvice.prefersReducedUsage else { return }
             await self.evaluateSemanticIndexHealth(for: self.containerService.activeContainerId)
         }
 

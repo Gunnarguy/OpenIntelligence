@@ -24,10 +24,8 @@ struct HowItWorksView: View {
     @EnvironmentObject private var onboardingStore: OnboardingStateStore
     @State private var didRequestReplay = false
     @State private var didRequestTour = false
-    /// Read so this screen describes the build the user is actually running. Private Cloud
-    /// Compute is compiled out of App Store builds, so the escalation copy below described a
-    /// step that cannot happen. Gating on the capability means the wording corrects itself
-    /// when PCC does ship rather than needing another edit.
+    /// Read so this screen describes the device it runs on: the Private Cloud Compute copy below shows only where
+    /// Private Cloud Compute can be used.
     @State private var deviceCapabilities = DeviceCapabilities()
 
     var body: some View {
@@ -55,6 +53,10 @@ struct HowItWorksView: View {
         )
         .navigationTitle("How This Works")
         .navigationBarTitleDisplayMode(.inline)
+        // Closed again, so it can be replayed again.
+        .onChange(of: onboardingStore.isChecklistVisible) { _, isVisible in
+            if !isVisible { didRequestReplay = false }
+        }
     }
 
     // MARK: - There is no server
@@ -106,7 +108,7 @@ struct HowItWorksView: View {
                     // app expresses a preference through `preferredComputeUnits`; it cannot
                     // guarantee the Neural Engine ran. "Where available" is the honest form.
                     title: "Embed",
-                    detail: "Each passage is turned into a list of numbers representing what it is about. This runs on this device, on the Neural Engine or the GPU depending on the library's embedding option.",
+                    detail: "Each passage is turned into a list of numbers representing what it is about. This runs on this device, on the processor, the Neural Engine and sometimes the graphics chip. Your Compute Profile sets which of them the app asks for.",
                     term: .vector
                 )
                 stage(
@@ -155,7 +157,7 @@ struct HowItWorksView: View {
                 )
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Opens definitions for every word the app uses")
+            .accessibilityHint("Opens definitions of the words the app uses")
         }
     }
 
@@ -190,7 +192,7 @@ struct HowItWorksView: View {
     private var guideCard: some View {
         SurfaceCard {
             SectionHeader(icon: "map", title: "Where things are")
-            Text("Small tips point these out as you go; here they are in one place.")
+            Text("Small tips point these out as you go. Here they are in one place.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -237,7 +239,7 @@ struct HowItWorksView: View {
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Text("The answer is assembled from those passages and cites them. When the passages do not support an answer, you are told that instead of given a guess.")
+            Text("The answer is assembled from those passages and cites them. When the passages don't support an answer, the app can withhold it or label it.")
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -255,18 +257,18 @@ struct HowItWorksView: View {
     /// for the device is retried on it with fewer, shorter passages (`usedOverflowRetry`).
     private var leavingExplanation: String {
         if deviceCapabilities.supportsPrivateCloudCompute {
-            return "Everything above is local, and the writing step usually is too. With Hybrid in the model picker, an answer goes to Apple's Private Cloud Compute when its passages don't fit in this device's model, and a Deep Think or Maximum answer when it draws on more than one document; with Private Cloud Compute chosen there, every answer does. Settings, Model & Privacy decides whether the app asks you first, sends without asking, or never sends. Apple states it keeps nothing after answering. With On-Device chosen, or Never use in Settings, nothing leaves, and an answer too large for this device's model is written from fewer, shorter passages."
+            return "Everything above is local, and the writing step usually is too. With Hybrid in the model picker, an answer goes to Apple's Private Cloud Compute when its passages don't fit in this device's model, and a Deep Think or Maximum answer when it draws on more than one document. With Private Cloud Compute chosen there, every answer does, and Deep Think's and Maximum's working steps can too. Settings, Model & Privacy decides whether the app asks you first, sends without asking, or never sends. Apple states it keeps nothing after answering. With On-Device chosen, or Never use in Settings, nothing is sent to write an answer, and one too large for this device's model is written from fewer, shorter passages."
         }
         if DeviceCapabilities.pccRoutingCompiledIn {
-            return "Everything above is local, and so is the writing step. Private Cloud Compute needs iOS or macOS 27, so on this version nothing is sent anywhere and you won't be asked. An answer too large for this device's model is written from fewer, shorter passages."
+            return "Everything above is local, and so is the writing step. Private Cloud Compute needs iOS or macOS 27, so on this version nothing is sent to write an answer and you won't be asked. An answer too large for this device's model is written from fewer, shorter passages."
         }
-        return "Everything above is local, and so is the writing step. Private Cloud Compute isn't in this build, so nothing is sent anywhere and you won't be asked. An answer too large for this device's model is written from fewer, shorter passages."
+        return "Everything above is local, and so is the writing step. Private Cloud Compute isn't in this build, so nothing is sent to write an answer and you won't be asked. An answer too large for this device's model is written from fewer, shorter passages."
     }
 
     private var leavingCard: some View {
         SurfaceCard {
             SectionHeader(icon: "cloud", title: "When anything leaves this device")
-            Text("One step can, and only if you allow it.")
+            Text("Writing an answer can send something, and only if you allow it. On iOS and macOS 27, so can Illustrate, under the same permission. Apart from that, a library you set to iCloud Sync is copied to your own iCloud. Libraries stay on this device unless you change them. A web page you add is downloaded from its site, and that request carries nothing from your library. What you have open, including a document's name, can be picked up on your other devices through Apple's Handoff. The Privacy Policy in Settings, About lists the few other requests.")
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
 
@@ -292,7 +294,7 @@ struct HowItWorksView: View {
     private var replayCard: some View {
         SurfaceCard {
             SectionHeader(icon: "arrow.counterclockwise", title: "Show the introduction again")
-            Text("Replays the first-run walkthrough, including the import you can watch happen. Your libraries and documents are not touched.")
+            Text("Replays the first-run walkthrough. It imports the sample guides again only if they're missing. Your own libraries and documents aren't touched.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -319,13 +321,23 @@ struct HowItWorksView: View {
                 )
             }
             .buttonStyle(.plain)
-            .disabled(didRequestReplay)
+            #if !os(macOS)
+                // On a Mac it opens the main window again, which may have been closed meanwhile (2026-12-24).
+                .disabled(didRequestReplay)
+            #endif
             .accessibilityHint("Shows the first-run walkthrough again without changing your documents")
 
             if didRequestReplay {
-                Text("The introduction is open behind this screen.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                #if os(macOS)
+                    // Settings is a window of its own on a Mac, so nothing is behind this screen.
+                    Text("The introduction is open in the main window.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                #else
+                    Text("The introduction is open behind this screen.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                #endif
             }
 
             // Every screen's tips, again (5.8). They come back one at a time as each screen is used.

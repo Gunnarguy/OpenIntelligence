@@ -31,6 +31,12 @@ import PDFKit
 @MainActor private var isLifecycleObserverRegistered = false
 
 extension RAGService {
+    /// Forgets what the last check found, so the next one asks the system again.
+    @MainActor
+    static func forgetDeviceCapabilities() {
+        cachedDeviceCapabilities = nil
+    }
+
     /// Comprehensive device capability detection for Apple Intelligence ecosystem
     @MainActor
     static func checkDeviceCapabilities() -> DeviceCapabilities {
@@ -39,6 +45,18 @@ extension RAGService {
             #if canImport(UIKit)
                 NotificationCenter.default.addObserver(
                     forName: UIApplication.willEnterForegroundNotification,
+                    object: nil,
+                    queue: .main
+                ) { _ in
+                    Task { @MainActor in
+                        cachedDeviceCapabilities = nil
+                    }
+                }
+            #elseif canImport(AppKit)
+                // Without this half a Mac went on saying Apple Intelligence was off after it was turned on, until the
+                // app was quit (2026-12-24).
+                NotificationCenter.default.addObserver(
+                    forName: NSApplication.didBecomeActiveNotification,
                     object: nil,
                     queue: .main
                 ) { _ in
@@ -526,20 +544,20 @@ enum RAGServiceError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .emptyQuery:
-            return "Query cannot be empty"
+            return "The question is empty"
         case .noDocumentsAvailable:
-            return "No documents have been added to the knowledge base"
+            return "There are no documents in this library yet"
         case .noRelevantContext:
             return "No relevant information found in documents. Try rephrasing your query."
         case .retrievalFailed:
             return "Failed to retrieve relevant chunks"
         case .modelNotAvailable:
-            return "The selected LLM model is not available"
+            return "The selected model isn't available"
         case .routingAbstained:
-            return "Could not route this query to a model with the evidence retrieved"
+            return "Couldn't route this query to a model with the evidence retrieved"
         case .rebuildBlockedByQueue(let blocked):
             return
-                "Could not rebuild the search index: \(blocked) document(s) are still being processed. Try again once the import queue is clear."
+                "Couldn't rebuild the search index: \(blocked) document(s) are still being processed. Try again once the import queue is clear."
         case .cloudConsentDenied(let provider):
             return "Cloud transmission denied for \(provider.shortName)"
         case .cloudConsentUnavailable(let provider):

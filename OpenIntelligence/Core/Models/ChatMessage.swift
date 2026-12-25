@@ -143,7 +143,13 @@ struct ChatMessage: Identifiable, Codable, Sendable {
     nonisolated private func sanitizedRetrievedChunks() -> [RetrievedChunk]? {
         guard let retrievedChunks, !retrievedChunks.isEmpty else { return nil }
 
-        let keep = Self.persistedChunkCount(content: content, available: retrievedChunks.count)
+        // As far as the last passage Fact Check quotes, too: its row opened nothing after a relaunch (2026-12-24).
+        // Always the first ones in their order, because a label is a passage's place among them.
+        let quoted = Set((structuredAnswer?.evidence ?? []).map { $0.evidenceId })
+        let lastQuoted = retrievedChunks.prefix(Self.maxPersistedCitedChunks)
+            .lastIndex { quoted.contains($0.chunk.id.uuidString) }
+        let labelled = Self.persistedChunkCount(content: content, available: retrievedChunks.count)
+        let keep = max(labelled, lastQuoted.map { $0 + 1 } ?? 0)
         return Array(retrievedChunks.prefix(keep)).map { chunk in
             let sanitizedChunk = DocumentChunk(
                 id: chunk.chunk.id,

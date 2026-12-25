@@ -5,7 +5,7 @@
 //  The Active Device card in Device & Performance (5.8): what this device is and what it reports, every value with
 //  where it came from, and under a fold what the app sets for it.
 //
-//  Through 5.7 this card showed a Neural Engine figure for every chip (Apple publishes one for ten: A14, A15, A16, M1, M1 Ultra, M2, M2 Pro, M2 Max, M2 Ultra, M4), "Active
+//  Through 5.7 this card showed a Neural Engine figure for every chip (Apple publishes one for twelve: A12, A12X, A14, A15, A16, M1, M1 Ultra, M2, M2 Pro, M2 Max, M2 Ultra, M4), "Active
 //  cooling" on an iPad Pro, a "Thermal: High" pill that was a fixed guess by device type, a capability tier named
 //  like the answer modes, memory rounded to a whole number the device never reported, and a Hardware Envelope with
 //  two batch sizes nothing reads, a per-page memory figure for a page much larger than a letter page and a "GPU
@@ -180,7 +180,6 @@ struct ActiveDeviceCard: View {
             ? DeviceCapabilityService.thermallyLimitedVisionConcurrency(
                 ceiling: envelope.visionOperationConcurrency, thermalState: thermalState)
             : envelope.visionOperationConcurrency
-        let coreAI = EmbeddingProviderDefaults.preferredSentenceProviderId == EmbeddingProviderDefaults.coreAI
         let deepThink = Int(device.optimizedAgenticConfig().confidenceThreshold * 100)
         return VStack(alignment: .leading, spacing: DSSpacing.sm) {
             section("THE HARDWARE REPORTS") {
@@ -190,20 +189,21 @@ struct ActiveDeviceCard: View {
                 row("Threadgroup", "\(metal.maxThreadsPerThreadgroup) threads • \(metal.maxThreadgroupMemoryKB) KB")
             }
             section("THE APP SETS") {
-                // The embedding model's request; the reranker always asks for the CPU and Neural Engine (5.8 review).
-                row("Search embedding asks for", coreAI ? "Core AI, GPU" : envelope.coreMLRoute)
-                row("Import embedding asks for", coreAI ? "Core AI, GPU" : envelope.embeddingRoute)
-                row("Reranker asks for", "CPU + Neural Engine")
+                // The embedding model's request; the reranker's is the same in every profile: a CPU form first, then the
+                // Neural Engine form in its place (`RAGEngine`, 5.9).
+                row("Search embedding asks for", envelope.coreMLRoute)
+                row("Import embedding asks for", envelope.embeddingRoute)
+                row("Reranker asks for", "CPU, then CPU + Neural Engine")
                 row("Text recognition", "up to \(textRecognition) at once • \(envelope.visionCooldownMilliseconds) ms pause")
                 row("Page images held", "up to \(envelope.pdfRenderSlots)")
-                row("Page detail", maximum ? "432 DPI for recognised pages" : "360 DPI, 432 for hard pages")
+                row("Page detail", maximum ? "432 DPI for recognized pages" : "360 DPI, 432 for hard pages")
                 row("Search", envelope.batchMatrixMultiplyThreshold == Int.max
                     ? "one passage at a time" : "one matrix pass from \(envelope.batchMatrixMultiplyThreshold) passages")
                 row("Reranked", "up to \(device.activeDepth.rerankCeiling) per pass")
                 row("Deep Think's chain aims for", "\(deepThink)% confidence")
             }
             Text(
-                "Core ML decides where each layer runs; the app states a preference. Apple offers no way to read Neural Engine use."
+                "Core ML decides where each layer runs. The app states a preference. Apple offers no way to read Neural Engine use."
             )
             .scaledFont(size: SettingsStatusPanel.minimumTextSize, weight: .regular)
             .foregroundStyle(.tertiary)

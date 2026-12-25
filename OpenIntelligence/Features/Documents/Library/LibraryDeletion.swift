@@ -20,11 +20,11 @@
 //  carried over: its fallback compared `id.uuidString.lowercased()` to itself, so it could only
 //  ever match the id its own early return had already handled.
 //
+//  `DocumentLibraryView.deleteConflictedLocalLibraries` comes here too (2026-12-24), with
+//  `iCloudCopyIsGone`: iCloud has already dropped its libraries, so there is no shared copy to delete.
+//
 //  Not folded in here:
 //
-//  - `DocumentLibraryView.deleteConflictedLocalLibraries` looks similar and is a different
-//    operation. It removes several libraries that iCloud has already dropped, so there is no
-//    shared copy to delete and it ends with a `reconfigureIfNeeded` pass instead.
 //  - `OpenIntelligenceEngine.deleteLibrary` calls `containerService.deleteContainer` alone,
 //    leaving every document, chunk, vector and Spotlight entry behind. That is a real leak, but
 //    it is `public` and synchronous, and routing it through this async path would break the SDK's
@@ -64,12 +64,13 @@ enum LibraryDeletion {
     /// rows, and its iCloud copy when it has one.
     ///
     /// Aborts before touching anything local if the iCloud delete fails, so the two never
-    /// disagree about whether the library exists.
+    /// disagree about whether the library exists. `iCloudCopyIsGone` skips that delete.
     static func delete(
         _ container: KnowledgeContainer,
         ragService: RAGService,
         containerService: ContainerService,
-        workspaceSyncService: WorkspaceSyncService
+        workspaceSyncService: WorkspaceSyncService,
+        iCloudCopyIsGone: Bool = false
     ) async -> Outcome {
         // Enforced here rather than only at each call site, because it is an invariant of the
         // app and not of any one screen. `DocumentLibraryView` guarded it in the handler that
@@ -83,7 +84,7 @@ enum LibraryDeletion {
         let listed = containerService.containers.contains(where: { $0.id == container.id })
         guard containerService.mayDelete(id: container.id) else { return .refusedLastLibrary }
 
-        if container.syncMode == .iCloudShared {
+        if container.syncMode == .iCloudShared, !iCloudCopyIsGone {
             do {
                 try await workspaceSyncService.deleteSharedLibrary(container)
             } catch {
@@ -113,6 +114,15 @@ enum LibraryDeletion {
         // Every document the library shows (5.8, `documentsForContainer`): those of the first library recorded with no
         // library are its own too, and a filter on the id alone left them behind.
         let docsToRemove = ragService.documentsForContainer(containerId)
+        // The store is emptied in one write first, or each document below rewrites all that is left of it (2026-12-24).
+        // Recorded as deleted before that, as `clearAllDocuments` does, and not repaired as a library that lost its
+        // passages. `dbForContainer` refuses a library no longer listed, where `dbFor` would hand over the open one's.
+        if listed, docsToRemove.count > 1, let store = try? await ragService.dbForContainer(containerId) {
+            ragService.suppressSelfHealing(for: [containerId])
+            ragService.keepDeletionsOnThisDevice(docsToRemove)
+            ragService.registerDeletedDocuments(docsToRemove)
+            try? await store.clear()
+        }
         for doc in docsToRemove {
             try? await ragService.removeDocument(doc)
         }
@@ -123,6 +133,8 @@ enum LibraryDeletion {
         ragService.reloadWorkspaceData()
 
         await EntityIndexService.shared.removeContainer(containerId)
+        // The words learned from its documents, names and phone numbers among them, stayed on the device through 5.9.
+        await ContainerVocabularyService.shared.clearVocabulary(for: containerId)
 
         return .deleted
     }

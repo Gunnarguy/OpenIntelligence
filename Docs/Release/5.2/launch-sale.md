@@ -160,25 +160,18 @@ Change the date to your real end date, and say "a third off" rather than a perce
 the US figure and an Australian customer is getting 40%, so a percentage is only true in some
 storefronts.
 
-**The two platforms do not share this file, and the lane does not switch on `platform:`.**
-`push_metadata` always reads `fastlane/metadata/`, whichever platform you pass, so
-"repeat with `platform:ios`" would push the macOS text to iOS. Edit both copies, push macOS,
-then swap the iOS copy in:
+**The two platforms do not share this file.** Edit both copies: `fastlane/metadata/en-US/promotional_text.txt` for the
+Mac and `fastlane/metadata-ios/en-US/promotional_text.txt` for iPhone and iPad. Then run the lane once for each. Since
+2026-12-24 it reads the folder of the platform you pass. Until then it always read the Mac's folder, and this page had
+steps for swapping the iPhone copy in. Those steps are gone, because they aren't needed now and could leave the iPhone
+text in the Mac's folder.
 
 ```bash
 LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 fastlane push_metadata version:5.2 platform:osx
-```
-
-```bash
-M=fastlane/metadata/en-US
-cp "$M/promotional_text.txt" /tmp/mac_pt.bak
-trap 'cp /tmp/mac_pt.bak "$M/promotional_text.txt"' EXIT
-cp fastlane/metadata-ios/en-US/promotional_text.txt "$M/promotional_text.txt"
 LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 fastlane push_metadata version:5.2 platform:ios
 ```
 
-The `trap` matters: a failure mid-run must not leave the canonical macOS copy holding iOS text.
-The full version of this, including release notes, is in `Docs/ai/RUNBOOK.md`.
+`Docs/ai/RUNBOOK.md`, "iOS and macOS need different App Store release notes", has the rest.
 
 The UTF-8 locale is required; without it `deliver` dies on the bullet characters in the release
 notes before it contacts Apple. Do not touch the release notes themselves, which are about

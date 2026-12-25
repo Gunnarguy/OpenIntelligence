@@ -59,7 +59,7 @@ final class ResponseTransformService: Sendable {
     func keyFacts(response: String, chunks: [RetrievedChunk]) async throws -> String {
         guard isAvailable else { throw ResponseTransformError.notAvailable }
 
-        let sourceContext = formatChunksForPrompt(chunks)
+        let (sourceContext, passagesCut) = formatChunksForPrompt(chunks)
 
         let prompt = """
         AI RESPONSE:
@@ -74,7 +74,9 @@ final class ResponseTransformService: Sendable {
         Return ONLY the bullet-point facts.
         """
 
-        return try await generate(prompt: prompt)
+        return Self.noting(
+            answerCut: response.count > Self.maxResponseChars, passagesCut: passagesCut,
+            in: try await generate(prompt: prompt))
     }
 
     /// Convert response into numbered action steps, grounded in source document details.
@@ -82,7 +84,7 @@ final class ResponseTransformService: Sendable {
     func stepByStep(response: String, chunks: [RetrievedChunk]) async throws -> String {
         guard isAvailable else { throw ResponseTransformError.notAvailable }
 
-        let sourceContext = formatChunksForPrompt(chunks)
+        let (sourceContext, passagesCut) = formatChunksForPrompt(chunks)
 
         let prompt = """
         AI RESPONSE:
@@ -99,7 +101,9 @@ final class ResponseTransformService: Sendable {
         Return ONLY the numbered steps.
         """
 
-        return try await generate(prompt: prompt)
+        return Self.noting(
+            answerCut: response.count > Self.maxResponseChars, passagesCut: passagesCut,
+            in: try await generate(prompt: prompt))
     }
 
     // MARK: - Response Refinement Transforms
@@ -109,7 +113,7 @@ final class ResponseTransformService: Sendable {
     func simplify(response: String, chunks: [RetrievedChunk]) async throws -> String {
         guard isAvailable else { throw ResponseTransformError.notAvailable }
 
-        let sourceContext = formatChunksForPrompt(chunks)
+        let (sourceContext, passagesCut) = formatChunksForPrompt(chunks)
 
         let prompt = """
         AI RESPONSE:
@@ -127,7 +131,9 @@ final class ResponseTransformService: Sendable {
         Return ONLY the simplified text.
         """
 
-        return try await generate(prompt: prompt)
+        return Self.noting(
+            answerCut: response.count > Self.maxResponseChars, passagesCut: passagesCut,
+            in: try await generate(prompt: prompt))
     }
 
     /// Identify what the user's question asked for that these documents don't cover.
@@ -136,7 +142,7 @@ final class ResponseTransformService: Sendable {
     func whatsMissing(response: String, question: String, chunks: [RetrievedChunk]) async throws -> String {
         guard isAvailable else { throw ResponseTransformError.notAvailable }
 
-        let sourceContext = formatChunksForPrompt(chunks)
+        let (sourceContext, passagesCut) = formatChunksForPrompt(chunks)
         let questionHint = question.isEmpty ? "(question not provided)" : String(question.prefix(300))
 
         let prompt = """
@@ -167,15 +173,18 @@ final class ResponseTransformService: Sendable {
         Return ONLY the gap analysis.
         """
 
-        return try await generate(prompt: prompt)
+        return Self.noting(
+            answerCut: response.count > Self.maxResponseChars, passagesCut: passagesCut,
+            in: try await generate(prompt: prompt))
     }
 
     // MARK: - Private Helpers
 
     /// Format retrieved chunks into a prompt-friendly string with source attribution.
-    /// Token-budget aware: caps total chars to stay within Apple FM's 4096 token window.
-    private func formatChunksForPrompt(_ chunks: [RetrievedChunk]) -> String {
+    /// Token-budget aware: caps total chars to stay within Apple FM's 4096 token window, and says whether it cut.
+    func formatChunksForPrompt(_ chunks: [RetrievedChunk]) -> (text: String, isCut: Bool) {
         var result = ""
+        var isCut = false
         var charCount = 0
         let maxChars = Self.maxSourceChars
 
@@ -189,10 +198,11 @@ final class ResponseTransformService: Sendable {
             let entry = "\(header)\n\(content)\n\n"
 
             if charCount + entry.count > maxChars {
+                isCut = true
                 // Try to fit a truncated version of this chunk
                 let remaining = maxChars - charCount
                 if remaining > 200 { // Only include if we can fit meaningful content
-                    let truncatedContent = String(content.prefix(remaining - header.count - 20))
+                    let truncatedContent = String(content.prefix(max(0, remaining - header.count - 20)))
                     result += "\(header)\n\(truncatedContent)…\n\n"
                 }
                 break
@@ -202,10 +212,18 @@ final class ResponseTransformService: Sendable {
         }
 
         if result.isEmpty {
-            return "(No source documents available)"
+            return ("(No source documents available)", isCut)
         }
 
-        return result
+        return (result, isCut)
+    }
+
+    /// `result` with a line saying what the size limits above left unread (2026-12-24: "What's Missing?" could name
+    /// something as missing that was in a passage it never read, and nothing said so).
+    static func noting(answerCut: Bool, passagesCut: Bool, in result: String) -> String {
+        guard answerCut || passagesCut else { return result }
+        let cut = !passagesCut ? "the answer" : answerCut ? "the answer and its passages" : "the answer's passages"
+        return result + "\n\nOnly the first part of \(cut) was read for this."
     }
 
     /// Single-shot LLM generation with system instructions, timeout, and cancellation support.
@@ -316,9 +334,9 @@ enum ResponseTransformError: LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .notAvailable:
-            return "Apple Intelligence is not available on this device"
+            return "Apple Intelligence isn't available on this device"
         case .emptyResponse:
-            return "Transform produced no output — try a different action"
+            return "The model returned nothing. Try a different action."
         case .generationFailed(let detail):
             return "Transform failed: \(detail)"
         }

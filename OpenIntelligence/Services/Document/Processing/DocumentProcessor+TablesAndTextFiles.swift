@@ -346,6 +346,7 @@ extension DocumentProcessor {
         packsRecords: Bool = false
     ) async -> [ProcessedChunk] {
         let partLimit = Self.safeTokenLimit - 10
+        await waitForTokenizer()
 
         var tokenCounts: [Int] = []
         tokenCounts.reserveCapacity(passages.count)

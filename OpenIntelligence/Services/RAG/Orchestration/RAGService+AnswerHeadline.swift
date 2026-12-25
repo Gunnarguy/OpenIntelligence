@@ -16,16 +16,46 @@ import Foundation
 
 extension RAGService {
     /// Takes a list number off the front of an answer that is not a numbered list: "3. **49**" becomes "**49**". A
-    /// real list (a second numbered line anywhere below) is left alone.
-    nonisolated static func strippingStrayLeadingListNumber(_ text: String) -> String {
+    /// real list (a second numbered line anywhere below) is left alone, and so is a day ("12. März 2024") or a number a
+    /// passage writes in front of the same word ("3. Quartal"): through 5.9 those lost it (found 2026-12-24).
+    nonisolated static func strippingStrayLeadingListNumber(_ text: String, sources: [String] = []) -> String {
         var lines = text.components(separatedBy: "\n")
         guard let first = lines.firstIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else { return text }
         let marker = #"^\s*\d{1,2}[.)]\s+(?=\S)"#
         guard let range = lines[first].range(of: marker, options: .regularExpression) else { return text }
         let others = lines[(first + 1)...].contains { $0.range(of: #"^\s*\d{1,2}[.)]\s+\S"#, options: .regularExpression) != nil }
-        guard !others else { return text }
+        guard !others, !opensWithItsOwnNumber(lines[first], sources: sources) else { return text }
         lines[first].removeSubrange(range)
         return lines.joined(separator: "\n")
+    }
+
+    /// The months as a date writes them in the languages that put a full stop after the day, less the names English has
+    /// too: "1. April 2024" can be a list number in front of an English answer.
+    private nonisolated static let monthsAfterADay: Set<String> = {
+        func months(_ language: String) -> [String] {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.locale = Locale(identifier: language)
+            return calendar.monthSymbols.map { $0.lowercased() }
+        }
+        let languages = ["cs", "da", "de", "de_AT", "et", "fi", "hr", "is", "lv", "nb", "sk", "sl"]
+        return Set(languages.flatMap(months)).subtracting(months("en"))
+    }()
+
+    /// Whether the number in front of a line belongs to its words: a date written day first with a full stop, or a
+    /// number and word that stand together in a passage. English writes no date that way ("1. In 2019 the company ...").
+    private nonisolated static func opensWithItsOwnNumber(_ line: String, sources: [String]) -> Bool {
+        let opening = line.trimmingCharacters(in: .whitespaces)
+        let number = String(opening.prefix(while: \.isNumber))
+        let rest = opening.dropFirst(number.count + 1).drop(while: \.isWhitespace)
+        let word = String(rest.prefix(while: \.isLetter))
+        if opening.range(of: #"^\d{1,2}\.\s+(?:\p{L}+\.?|\d{1,2}\.)\s+\d{4}\b"#, options: .regularExpression) != nil,
+            let day = Int(number), (1...31).contains(day), word.isEmpty || monthsAfterADay.contains(word.lowercased())
+        {
+            return true
+        }
+        guard word.count >= 3 else { return false }
+        let together = #"(?<!\d)"# + number + #"\.\s*"# + NSRegularExpression.escapedPattern(for: word) + #"\b"#
+        return sources.contains { $0.range(of: together, options: .regularExpression) != nil }
     }
 
     private nonisolated static let headlineNumberWords: [String: Int] = [
@@ -95,20 +125,36 @@ extension RAGService {
     /// passage holds the same bracket or it is larger than the number of sources; the sentence's words stay, and the
     /// answer then gets its own labels from its passages (`CitationAttribution`). A marker no passage holds and that
     /// could be a source is left alone.
+    ///
+    /// A bracket that is not a citation stays as written: a range or an interval ("95 mg/dL [70-99]", "95% CI [12, 45]",
+    /// "a [1-5] scale"), the year of a case ("[1932] AC 562") and an index in code (2026-12-24).
     nonisolated static func removingCopiedReferenceNumbers(_ text: String, sources: [String]) -> (text: String, removed: Int) {
         guard text.contains("["),
             let marker = try? NSRegularExpression(pattern: #"\s?\[(\d{1,4}(?:\s*[,;\u2013-]\s*\d{1,4})*)\]"#)
         else { return (text, 0) }
         func squeezed(_ value: String) -> String { value.filter { !$0.isWhitespace } }
         let held = sources.map(squeezed)
-        var result = text as NSString
+        let original = text as NSString
+        let code = codeRanges(in: text)
+        var result = original
         var removed = 0
         for match in marker.matches(in: text, range: NSRange(location: 0, length: result.length)).reversed() {
             let inner = result.substring(with: match.range(at: 1))
             let numbers = inner.components(separatedBy: CharacterSet.decimalDigits.inverted).compactMap(Int.init)
+            if code.contains(where: { NSIntersectionRange($0, match.range).length > 0 }) { continue }
+            if numbers.contains(0) || numbers.allSatisfy({ (1500...2100).contains($0) }) { continue }
             let bracket = "[" + squeezed(inner) + "]"
             let copied = held.contains { $0.contains(bracket) }
             let beyondSources = numbers.contains { $0 > sources.count }
+            if numbers.count == 2,
+                isRangeOrInterval(
+                    inner, before: original.substring(to: match.range.location),
+                    after: original.substring(from: match.range.upperBound), isOwnCitation: !copied && !beyondSources)
+            {
+                continue
+            }
+            // A dash joins the ends of a range, and "[1-5]" is not the model's shorthand for two sources.
+            if !copied, !beyondSources, inner.contains("-") || inner.contains("\u{2013}") { continue }
             guard copied || beyondSources else {
                 // The model's own shorthand for a source ("[2]" for "[S2]", "[2, 4]"): written out as the app's label,
                 // so Fact Check and the chat read it as the citation it is.
@@ -121,6 +167,49 @@ extension RAGService {
             removed += 1
         }
         return (result as String, removed)
+    }
+
+    /// The fenced blocks and inline code of an answer.
+    nonisolated static func codeRanges(in text: String) -> [NSRange] {
+        guard text.contains("`") || text.contains("~~~"),
+            let code = try? NSRegularExpression(pattern: #"(?s:```.*?(?:```|\z)|~~~.*?(?:~~~|\z))|`[^`\n]+`"#)
+        else { return [] }
+        return code.matches(in: text, range: NSRange(text.startIndex..., in: text)).map(\.range)
+    }
+
+    /// Whether the words around a bracket of two numbers make it a range or an interval. `isOwnCitation` is a pair no
+    /// passage holds that could name two sources: "within the normal range [2, 4]" cites them. A value before the pair
+    /// counts only when a dash joins it ("95 mg/dL [70-99]"): "by 12% [3, 4]" is a paper's own citation (2026-12-24).
+    nonisolated static func isRangeOrInterval(
+        _ pair: String, before: String, after: String, isOwnCitation: @autoclosure () -> Bool
+    ) -> Bool {
+        let lead = String(before.suffix(64))
+        let end = #"(?:\s+(?:of|is|was))?\s*[:,=(]?\s*$"#
+        let interval =
+            #"(?:\b(?:CI|IQR)|(?i:\b(?:confidence|credible|prediction)\s+intervals?|\binterquartile\s+range|%\s+intervals?))"#
+        if lead.range(of: interval + end, options: .regularExpression) != nil { return true }
+        let scale = #"^\s*-?(?:point\s+)?(?:scale|range)\b(?!\s+(?:from|between)\b)"#
+        if after.range(of: scale, options: [.regularExpression, .caseInsensitive]) != nil { return true }
+        let unit =
+            #"^\s?(?:[%°]|(?:mg|mcg|µg|g|kg|mL|ml|dL|L|mm|cm|m|km|mmHg|mmol|bpm|psi|kPa|points?|minutes?|hours?|days?|weeks?|months?|years?)(?:/\p{L}+)?(?![\p{L}\d'’]))"#
+        if after.range(of: unit, options: .regularExpression) != nil { return true }
+        guard !isOwnCitation() else { return false }
+
+        let isDashed = pair.contains("-") || pair.contains("\u{2013}")
+        let words = "intervals?|ranges?|scale|aged|ages|between" + (isDashed ? "|reference|normal|median" : "")
+        if lead.range(of: #"(?i)\b(?:"# + words + ")" + end, options: .regularExpression) != nil { return true }
+        let value =
+            #"(?<![\p{L}\d.,-])\d+(?:[.,]\d+)*\s*(?:%|°\s?[CF]?|[\p{L}µ]{1,5}/[\p{L}\d]{1,5}|[\p{L}µ]{1,3}|mmHg|mmol|days?|weeks?|months?|years?|hours?|minutes?|points?)?\s*[:,=(]?\s*$"#
+        guard isDashed, let found = lead.range(of: value, options: .regularExpression) else { return false }
+        // A value and its range are of one size, where "in 2019 [3-5]" and "by 12% [3-5]" cite papers. A measured unit
+        // is enough by itself, for the value can be far outside its range ("400 mg/dL [70-99]").
+        if lead[found].contains("/") { return true }
+        let ends = pair.components(separatedBy: CharacterSet.decimalDigits.inverted).compactMap(Double.init)
+        let written = String(lead[found].prefix { $0.isNumber || $0 == "." || $0 == "," })
+        guard let low = ends.first, let high = ends.last,
+            let stated = Double(written.replacingOccurrences(of: ",", with: ""))
+        else { return false }
+        return stated >= low / 2 && stated <= high * 2
     }
 
     private nonisolated static let promptSectionTitles: Set<String> = [

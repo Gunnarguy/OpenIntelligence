@@ -376,40 +376,16 @@ extension AgenticOrchestrator {
     func extractInsight(from text: String, maxLength: Int) -> String {
         var result = text.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        // Clean up common LLM artifacts and markers (including truncated versions)
-        let markersToRemove = [
-            "REASONING:", "ONING:", "ASONING:", "SONING:",  // Truncated REASONING
-            "INSIGHT:", "NSIGHT:", "SIGHT:",  // Truncated INSIGHT
-            "ANALYSIS:", "OBSERVATION:", "CONCLUSION:",
-            "Re Reasoning:", "Re REASONING:",
-            "[new details found]", "[additional specifics]",
-        ]
-
-        for marker in markersToRemove {
-            result = result.replacingOccurrences(of: marker, with: "", options: .caseInsensitive)
+        // If there's REASONING: → INSIGHT:, skip the reasoning part. Before the clean-up, which removes both headings.
+        if let afterArrow = Self.afterReasoningArrow(result), afterArrow.count > 100 {
+            result = afterArrow
         }
 
-        // If there's an INSIGHT: marker, prefer that section but keep it full
-        if let insightRange = result.range(of: "INSIGHT:", options: .caseInsensitive) {
-            result = String(result[insightRange.upperBound...])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        // If there's REASONING: → INSIGHT:, skip the reasoning part
-        else if let arrowRange = result.range(of: "→") {
-            let afterArrow = String(result[arrowRange.upperBound...])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            // Remove "INSIGHT:" prefix if present
-            if afterArrow.lowercased().hasPrefix("insight:") {
-                result = String(afterArrow.dropFirst(8)).trimmingCharacters(in: .whitespacesAndNewlines)
-            } else if afterArrow.count > 100 {
-                result = afterArrow
-            }
-        }
+        // Clean up common LLM artifacts and markers, by the answer's own rule, which leaves "Air conditioning:" whole
+        result = Self.removingLeakedMarkers(result)
 
-        // Clean up again after extraction
-        for marker in markersToRemove {
-            result = result.replacingOccurrences(of: marker, with: "", options: .caseInsensitive)
-        }
+        // Clean up again, for a heading that followed another
+        result = Self.removingLeakedMarkers(result)
 
         // Remove empty lines and normalize whitespace
         result = result.components(separatedBy: .newlines)
@@ -431,47 +407,92 @@ extension AgenticOrchestrator {
         return result
     }
 
-    /// Extract full final answer from synthesis session (no truncation!)
-    func extractFinalAnswer(from text: String) -> String {
-        let cleanedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// What follows the arrow of a "REASONING: ... → INSIGHT: ..." reply, or nil when the reply has neither heading. Any
+    /// other arrow is the text's own: until 2026-12-24 "open Settings → Filter" lost every word before the arrow.
+    nonisolated static func afterReasoningArrow(_ text: String) -> String? {
+        let arrow: Range<String.Index>
+        if let toInsight = text.range(of: #"→[\s#*_]*INSIGHT"#, options: .regularExpression) {
+            arrow = toInsight.lowerBound..<text.index(after: toInsight.lowerBound)
+        } else if text.range(of: #"^[\s#*_]*REASONING"#, options: .regularExpression) != nil,
+            let first = text.range(of: "→")
+        {
+            arrow = first
+        } else {
+            return nil
+        }
+        return String(text[arrow.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
-        // Look for explicit answer markers (in priority order)
-        let answerMarkers = [
-            "YOUR COMPREHENSIVE ANSWER:",
-            "YOUR ANSWER:",
-            "FINAL ANSWER:",
-            "Answer:",
-            "ANSWER:",
-        ]
-
-        for marker in answerMarkers {
-            if let answerRange = cleanedText.range(of: marker, options: .caseInsensitive) {
-                return String(cleanedText[answerRange.upperBound...])
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-            }
+    /// The answer in a last session's reply, in full. Words go only when the reply is laid out under headings of the
+    /// app's own. Until 2026-12-24 "answer:" anywhere, in any case, dropped every word before it, and "reasoning:" every
+    /// word after it, so an answer that quoted a question and answer page lost its beginning. When it isn't clear whose
+    /// heading it is, or the words to go name a passage the rest doesn't, they stay. Only the model's own working goes
+    /// whatever it names.
+    nonisolated static func extractFinalAnswer(from text: String) -> String {
+        let reply = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let anyCase: String.CompareOptions = [.regularExpression, .caseInsensitive]
+        /// Nil when nothing follows the heading, as in a reply cut off there.
+        func after(_ heading: Range<String.Index>, keepingCited: Bool) -> String? {
+            let answer = String(reply[heading.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !answer.isEmpty, !keepingCited || namesNoOther(reply[..<heading.lowerBound], than: answer) else { return nil }
+            return withoutReasoningAfter(answer)
         }
 
-        // Look for content after "→" (arrow used in our formatting)
-        if let arrowRange = cleanedText.range(of: "→") {
-            let afterArrow = String(cleanedText[arrowRange.upperBound...])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if afterArrow.count > 50 {  // Make sure there's substantial content
-                return afterArrow
-            }
+        // A reply that opens with its working: the answer follows the first answer heading, on its own line or after a
+        // sentence of the working. "Analysis" can be a document's own heading.
+        let answer = #"[ \t#*_]*(?:(?:your|final|direct|comprehensive|your comprehensive) )?answer:[*_]*"#
+        if let heading = reply.range(of: "^" + answer, options: anyCase),
+            let found = after(heading, keepingCited: false)
+        {
+            return found
+        }
+        let later = #"(?:\n|[.!?\])*_]\s+|</think>\s*)"# + answer
+        for (working, isAnalysis) in [("<think>|(?:reasoning|thinking|thought process)[*_]*:", false), ("analysis[*_]*:", true)] {
+            guard reply.range(of: #"^[\s#*_]*(?:"# + working + ")", options: anyCase) != nil,
+                let heading = reply.range(of: later, options: anyCase),
+                let found = after(heading, keepingCited: isAnalysis)
+            else { continue }
+            return found
         }
 
-        // Remove any "REASONING:" prefix and return the rest
-        if let reasoningRange = cleanedText.range(of: "REASONING:", options: .caseInsensitive) {
-            // Check if there's content before REASONING (that's the answer)
-            let beforeReasoning = String(cleanedText[..<reasoningRange.lowerBound])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if beforeReasoning.count > 50 {
-                return beforeReasoning
-            }
+        // The app's own wording, or a final answer, further in. A worksheet can print it too, once for each question,
+        // and then it heads nothing.
+        for own in [#"(?m)^[ \t#*_]*YOUR (?:COMPREHENSIVE )?ANSWER:[*_]*"#, #"(?m)^[ \t#*_]*(?i:final answer):[*_]*"#] {
+            guard let heading = reply.range(of: own, options: .regularExpression),
+                reply.range(of: own, options: .regularExpression, range: heading.upperBound..<reply.endIndex) == nil,
+                let found = after(heading, keepingCited: true)
+            else { continue }
+            return found
         }
 
-        // Just return the full text - it IS the answer
-        return cleanedText
+        // "REASONING: ... → INSIGHT: ...", when what follows is long enough to be the answer
+        if let afterArrow = afterReasoningArrow(reply), afterArrow.count > 50 { return afterArrow }
+        return withoutReasoningAfter(reply)
+    }
+
+    /// The text without a part headed REASONING, in capitals on a line of its own, after enough words to be the answer.
+    /// Whole when another line has such a heading (the facts, reasoning and conclusion of a case brief are its own), and
+    /// when that part names a passage the answer doesn't.
+    nonisolated static func withoutReasoningAfter(_ text: String) -> String {
+        guard let heading = text.range(of: #"(?m)^[ \t#*_]*REASONING:"#, options: .regularExpression) else { return text }
+        let before = String(text[..<heading.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let otherHeading = #"(?m)^[ \t#*_]*[A-Z][A-Z ]{2,}:"#
+        guard before.count > 50, before.range(of: otherHeading, options: .regularExpression) == nil,
+            text.range(of: otherHeading, options: .regularExpression, range: heading.upperBound..<text.endIndex) == nil,
+            namesNoOther(text[heading.upperBound...], than: before)
+        else { return text }
+        return before
+    }
+
+    /// Whether every passage the words name, as in "[S2]", is named in the kept text too.
+    nonisolated private static func namesNoOther(_ words: Substring, than kept: String) -> Bool {
+        var rest = words
+        while let mark = rest.range(of: #"\[S\d+"#, options: .regularExpression) {
+            let name = rest[mark]
+            guard kept.contains(name + "]") || kept.contains(name + ",") else { return false }
+            rest = rest[mark.upperBound...]
+        }
+        return true
     }
 
     /// Deduplicate a synthesized answer by removing repeated paragraphs/sections
@@ -484,9 +505,27 @@ extension AgenticOrchestrator {
         guard paragraphs.count > 1 else { return text }
 
         var kept: [String] = []
-        var seenFingerprints: Set<String> = []
+        // By what a paragraph stands under: the same words under "Lease A:" and "Lease B:" are two facts (2026-12-24).
+        var seenFingerprints: [String: Set<String>] = [:]
+        // The whole paragraphs, by the same places.
+        var seenWhole: [String: Set<String>] = [:]
+        var place = AnswerTextCleanup.Place()
+        var followsLabel = false
 
         for paragraph in paragraphs {
+            let lines = paragraph.components(separatedBy: "\n")
+                .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            let above = lines.first.map { place.read($0) } ?? ""
+            let outside = place.outside
+            // A heading, a label or a list item would stand above the next line. Text doesn't.
+            var next = place
+            let isText = !followsLabel && next.read("text") == above
+            for line in lines.dropFirst() { _ = place.read(line) }
+            if let last = lines.last?.trimmingCharacters(in: .whitespacesAndNewlines) {
+                followsLabel = (AnswerTextCleanup.headingLevel(last) ?? 0) >= 8
+            }
+            let seenHere = seenFingerprints[above, default: []]
+
             // Create a fingerprint: lowercased, stripped of formatting, first 120 chars
             let stripped =
                 paragraph
@@ -498,14 +537,20 @@ extension AgenticOrchestrator {
                 .joined(separator: " ")
 
             let fingerprint = String(stripped.prefix(120))
+            let whole = stripped.replacingOccurrences(
+                of: #"\s*"# + VerificationGateService.citationMarkerPattern, with: "",
+                options: [.regularExpression, .caseInsensitive])
+            // One from before a list or a label, written again after it, as `droppingRepeatedLines` has it. The place is
+            // a guess here, so only the source labels may differ: another figure at the end is another fact.
+            let isBack = isText && whole.count >= 20 && seenWhole[outside, default: []].contains(whole)
 
             // Check for near-duplicate: if >70% of fingerprint matches any seen
             var isDuplicate = false
-            if seenFingerprints.contains(fingerprint) {
+            if isBack || seenHere.contains(fingerprint) {
                 isDuplicate = true
             } else {
                 // Check fuzzy match — paragraphs that start the same way
-                for seen in seenFingerprints {
+                for seen in seenHere {
                     let shorter = min(fingerprint.count, seen.count)
                     guard shorter > 40 else { continue }
                     let prefix1 = String(fingerprint.prefix(shorter))
@@ -519,7 +564,8 @@ extension AgenticOrchestrator {
 
             if !isDuplicate {
                 kept.append(paragraph)
-                seenFingerprints.insert(fingerprint)
+                seenFingerprints[above, default: []].insert(fingerprint)
+                seenWhole[above, default: []].insert(whole)
             } else {
                 Log.debug("[Synthesis] Removed duplicate paragraph: \(String(paragraph.prefix(80)))...", category: .llm)
             }
@@ -798,6 +844,35 @@ extension AgenticOrchestrator {
         return result.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// The text without the headings of the app's own prompts. Only whole headings, in the prompts' capitals, at the
+    /// start of a line. Until 2026-12-24 pieces of them were removed anywhere in any case, so "Warning:" was shown as
+    /// "War", "Weight:" as "We" and "Diagnosis:" as "Diagno".
+    nonisolated static func removingLeakedMarkers(_ text: String) -> String {
+        let headings = [
+            "REASONING", "INSIGHT", "ANALYSIS", "OBSERVATION", "CONCLUSION", "CONCLUSIONS", "REFERENCES", "ANSWER",
+            "ADDITIONAL SPECIFIC DETAILS", "ADDITIONAL INSIGHTS", "NEW DETAILS", "SUPPORTING DOCUMENTS", "PROCEDURE",
+            "SPECIAL CASES", "RESPONSIBILITIES AND TASKS", "SPECIAL NOTES", "YOUR COMPREHENSIVE ANSWER",
+            "COMPREHENSIVE ANSWER", "DIRECT ANSWER", "Re Reasoning",
+            // Cut-off forms that are no word of their own.
+            "ASONING", "SONING", "ONING", "NSIGHT", "YSIS",
+        ].joined(separator: "|")
+        var result = text.replacingOccurrences(
+            of: #"(?m)^[ \t]*(?:#{1,6}[ \t]*)?[*_]{0,3}(?:"# + headings + #"):[*_]{0,3}[ \t]*"#, with: "",
+            options: .regularExpression)
+        // "Answer:" before the whole answer labels nothing. Further in, it can be the document's own word.
+        result = result.replacingOccurrences(
+            of: #"^\s*[*_]{0,3}(?:(?:your )?comprehensive )?answer:[*_]{0,3}\s*"#, with: "",
+            options: [.regularExpression, .caseInsensitive])
+        for marker in [
+            "[new details found]", "[additional specifics]",
+            "*(Generation stopped. Something went wrong. Please try again.)*",
+            "*(Generation stopped", "Please try again.)*",
+        ] {
+            result = result.replacingOccurrences(of: marker, with: "", options: .caseInsensitive)
+        }
+        return result
+    }
+
     func cleanupFinalAnswer(_ text: String, isFinalAnswer: Bool = true) -> String {
         // Strip fabricated structured output before anything else looks at the text.
         // This was previously applied only to intermediate reasoning-chain insights,
@@ -826,8 +901,7 @@ extension AgenticOrchestrator {
         // A real synthesis built from 20 insights and 11 claims was discarded for text
         // that asserted the information "may be in an image, diagram, or table" —
         // a cause nobody established, and wrong for a text-indexed corpus — and which
-        // read "about about" because `extractQueryContext` returns a phrase already
-        // beginning with "about".
+        // read "about about" because the topic it was given already began with "about".
         //
         // So: never replace. Append a short suggestion only when the model's own
         // answer is too thin to stand on its own, and say nothing about why the
@@ -859,33 +933,8 @@ extension AgenticOrchestrator {
             }
         }
 
-        // Remove all reasoning/insight markers (including truncated versions and variations)
-        let markersToRemove = [
-            // Full markers
-            "REASONING:", "INSIGHT:", "ANALYSIS:", "OBSERVATION:", "CONCLUSION:",
-            "ADDITIONAL SPECIFIC DETAILS:", "ADDITIONAL INSIGHTS:", "NEW DETAILS:",
-            "SUPPORTING DOCUMENTS:", "PROCEDURE:", "SPECIAL CASES:",
-            "RESPONSIBILITIES AND TASKS:", "SPECIAL NOTES:",
-            "YOUR COMPREHENSIVE ANSWER:", "COMPREHENSIVE ANSWER:",
-            // Truncated markers (from generation cutoffs)
-            "ONING:", "ASONING:", "SONING:", "NING:",
-            "NSIGHT:", "SIGHT:", "IGHT:",
-            "LYSIS:", "YSIS:", "SIS:",
-            "Re Reasoning:", "*ONING:",
-            // Prompt structure leakage
-            "CONCLUSIONS:", "REFERENCES:", "ANSWER:",
-            "conclusions:", "references:", "answer:",
-            // Lowercased versions
-            "reasons:", "reason:", "insight:", "new details:",
-            // Meta markers
-            "[new details found]", "[additional specifics]",
-            "*(Generation stopped", "Please try again.)*",
-            "*(Generation stopped. Something went wrong. Please try again.)*",
-        ]
-
-        for marker in markersToRemove {
-            result = result.replacingOccurrences(of: marker, with: "", options: .caseInsensitive)
-        }
+        // Remove all reasoning/insight markers
+        result = Self.removingLeakedMarkers(result)
 
         // NOTE: Markdown formatting (headers, lists, code fences) is now preserved
         // MarkdownText renders full block-level markdown as of v1.2
@@ -924,13 +973,14 @@ extension AgenticOrchestrator {
 
     /// Repair malformed URLs in LLM output so links are tappable and correct.
     /// Fixes: spaces within URLs, missing percent-encoding, whitespace before TLDs.
-    /// Preserves valid markdown links and bare URLs.
+    /// Preserves valid markdown links and bare URLs. The rule for one address is `RAGService`'s: through 5.9 a copy here
+    /// took the bracket off ".../wiki/Torque_(physics)" and the full stop off the sentence (2026-12-24).
     private func repairMalformedURLs(_ text: String) -> String {
         var result = text
 
         // 1. Fix markdown links [text](broken url) — repair the URL portion
         if let markdownLinkRegex = try? NSRegularExpression(
-            pattern: #"\[([^\]]+)\]\((https?://[^\)]*)\)"#,
+            pattern: #"\[([^\]]+)\]\((https?://(?:[^()]|\([^()]*\))*)\)"#,
             options: []
         ) {
             let nsRange = NSRange(result.startIndex..., in: result)
@@ -942,7 +992,7 @@ extension AgenticOrchestrator {
                 else { continue }
                 let label = String(result[labelRange])
                 let rawURL = String(result[urlRange])
-                let fixed = Self.repairURL(rawURL)
+                let fixed = RAGService.repairURL(rawURL)
                 result.replaceSubrange(fullRange, with: "[\(label)](\(fixed))")
             }
         }
@@ -956,50 +1006,12 @@ extension AgenticOrchestrator {
             let matches = bareURLRegex.matches(in: result, options: [], range: nsRange)
             for match in matches.reversed() {
                 guard let range = Range(match.range, in: result) else { continue }
-                let rawURL = String(result[range])
-                let fixed = Self.repairURL(rawURL)
-                result.replaceSubrange(range, with: fixed)
+                let (address, marks) = RAGService.splittingSentenceMarks(from: String(result[range]))
+                result.replaceSubrange(range, with: RAGService.repairURL(address) + marks)
             }
         }
 
         return result
-    }
-
-    /// Repair a single URL string: remove internal spaces, fix encoding.
-    private static func repairURL(_ url: String) -> String {
-        var fixed = url
-        // Remove spaces (LLM inserts spaces like "github .com" or "blob/ main")
-        fixed = fixed.replacingOccurrences(of: " ", with: "")
-        // Remove trailing punctuation the LLM may have appended
-        while fixed.hasSuffix(".") || fixed.hasSuffix(",") || fixed.hasSuffix(";") || fixed.hasSuffix(")") {
-            fixed = String(fixed.dropLast())
-        }
-        return fixed
-    }
-
-    /// Extract what the user was asking about from a "not found" response
-    /// Used to provide helpful feedback about what couldn't be found
-    private func extractQueryContext(from text: String) -> String {
-        // Common patterns where the topic might be mentioned
-        let patterns = [
-            #"(?:about|regarding|for|on)\s+(?:the\s+)?([^.!?\n]+)"#,
-            #"(?:find|locate|search for)\s+(?:the\s+)?([^.!?\n]+)"#,
-            #"(?:information|data|details)\s+(?:about|on|regarding)\s+([^.!?\n]+)"#,
-        ]
-
-        for pattern in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern, options: .caseInsensitive),
-                let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-                let topicRange = Range(match.range(at: 1), in: text)
-            {
-                let topic = String(text[topicRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-                if topic.count > 3 && topic.count < 100 {
-                    return topic
-                }
-            }
-        }
-
-        return ""
     }
 
     /// Parse confidence score from text

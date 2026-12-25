@@ -138,6 +138,8 @@ struct RAGAuditSnapshot: Identifiable, Sendable {
     let chunkingSource: String
     let qualityModeName: String  // Changed from RAGQualityMode enum to String
     let retrievalConfig: RetrievalConfig
+    /// The MMR weight this search used, which a question about steps raises above the library's own setting.
+    let mmrLambdaUsed: Float
 
     let lenientRetrieval: Bool
     let dynamicMin: Float
@@ -198,6 +200,7 @@ struct RAGAuditSnapshot: Identifiable, Sendable {
         chunkingSource: String,
         qualityModeName: String,
         retrievalConfig: RetrievalConfig,
+        mmrLambdaUsed: Float? = nil,
         lenientRetrieval: Bool,
         dynamicMin: Float,
         topSim: Float,
@@ -246,6 +249,7 @@ struct RAGAuditSnapshot: Identifiable, Sendable {
         self.chunkingSource = chunkingSource
         self.qualityModeName = qualityModeName
         self.retrievalConfig = retrievalConfig
+        self.mmrLambdaUsed = mmrLambdaUsed ?? retrievalConfig.mmrLambda
         self.lenientRetrieval = lenientRetrieval
         self.dynamicMin = dynamicMin
         self.topSim = topSim

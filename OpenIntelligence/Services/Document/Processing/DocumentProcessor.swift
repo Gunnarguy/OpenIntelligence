@@ -419,6 +419,12 @@ class DocumentProcessor {
         /// text of the element: the cross-page running-line rule counts them as printed on the page, so a header the
         /// margin rule removed on some pages is still seen to repeat and is removed on the pages it missed.
         var marginalLines: [String] = []
+        /// Whether page numbers at the page's edge were already taken out of this text. Looked for a second time, the
+        /// next lines in were the edge, and a form's last values went with them (2026-12-24).
+        var edgesCleaned = false
+        /// Whether this is all of its page's text (the layout text), so its first and last lines are the page's own
+        /// whatever lists are stored beside it (2026-12-24).
+        var isWholePage = false
 
         nonisolated init(
             text: String,
@@ -537,6 +543,16 @@ class DocumentProcessor {
     /// Example: "VHA21\VHAPALGarciG1" = 1 NL word but 10+ embedding tokens
     var embeddingTokenizer: Tokenizer?
 
+    /// The load `init` starts. Nothing waited for it through 5.9, so a file imported in the first moments after launch was
+    /// measured by `countTokens`' estimate, three characters a token, and every passage over about 1,290 characters was
+    /// cut in two (found 2026-12-24).
+    private var tokenizerLoad: Task<Void, Never>?
+
+    /// Waits until passages can be measured with the embedding model's tokenizer, or its load has failed.
+    func waitForTokenizer() async {
+        await tokenizerLoad?.value
+    }
+
     /// Dynamic custom words for the current document being processed.
     /// Extracted from PDFKit's text layer BEFORE Vision OCR runs, so Vision
     /// knows the document's domain vocabulary ("document teaches Vision").
@@ -603,7 +619,7 @@ class DocumentProcessor {
     /// Load Tokenizer from embedding vocab for accurate token counting
     private func loadTokenizer() {
         if let url = OpenIntelligenceResourceBundle.url(forResource: "embedding_tokenizer", withExtension: "bundle") {
-            Task {
+            tokenizerLoad = Task {
                 do {
                     embeddingTokenizer = try await AutoTokenizer.from(directory: url)
                     Log.info("[DocumentProcessor] Loaded Rust-backed Tokenizer for accurate chunk validation", category: .ingestion)
@@ -914,7 +930,7 @@ class DocumentProcessor {
 
 // MARK: - Errors
 
-enum DocumentProcessingError: LocalizedError {
+nonisolated enum DocumentProcessingError: LocalizedError {
     case unsupportedFormat
     case pdfLoadFailed
     case pdfEncrypted
@@ -946,7 +962,7 @@ enum DocumentProcessingError: LocalizedError {
         case .emptyDocument:
             return "Document contains no text"
         case .imageOnlyPDF:
-            return "PDF contains only images (no extractable text). OCR attempted but no text found. Try a higher quality scan or text-based PDF."
+            return "This PDF holds only images, and no text could be read from them. Try a clearer scan or a PDF with text in it."
         case .rtfParseFailed:
             return "Failed to parse RTF document"
         case .fileNotFound:
@@ -954,15 +970,15 @@ enum DocumentProcessingError: LocalizedError {
         case .unsupportedEncoding:
             return "Document encoding not supported"
         case .corruptedFile:
-            return "File appears to be corrupted"
+            return "This file is damaged or incomplete. Get a new copy of it and import that."
         case .imageLoadFailed:
             return "Failed to load image file"
         case .ocrFailed:
-            return "OCR text recognition failed"
+            return "Text recognition failed"
         case .legacyOfficeFormat:
-            return "Legacy Office format detected. Please convert to .docx, .xlsx, or .pptx for better support, or export as PDF."
+            return "Old Office files (.doc, .xls, .ppt) can't be read. Save it as .docx, .xlsx or .pptx, or export it as PDF, and import that."
         case .officeFormatNeedsConversion:
-            return "Office document detected. For best results, export as PDF before importing."
+            return "This Office file couldn't be read. If it's an old one (.doc, .xls or .ppt) or has a password, save it as .docx, .xlsx or .pptx without one, or export it as PDF, and import that."
         case .iWorkExtractionFailed:
             return "Pages, Numbers and Keynote files can't be read. Export this document as PDF, "
                 + "Word, Excel or PowerPoint and import that instead."
@@ -1025,6 +1041,21 @@ extension DocumentProcessor {
         return zip(pagesWithText, pieces).compactMap { number, content in
             content.isEmpty ? nil : (firstPageIndex + number, content)
         }
+    }
+
+    /// Where each page's text is in `text`, which holds the pages in order.
+    nonisolated static func pageRanges(
+        of pages: [(pageNumber: Int, content: String)], in text: String
+    ) -> [Int: Range<String.Index>] {
+        var ranges: [Int: Range<String.Index>] = [:]
+        var searchStart = text.startIndex
+        for page in pages {
+            guard let found = text.range(of: page.content, options: .literal, range: searchStart..<text.endIndex)
+            else { continue }
+            ranges[page.pageNumber] = found
+            searchStart = found.upperBound
+        }
+        return ranges
     }
 
     /// The earlier rows without the pages the batch brings, then the batch's, in page order.

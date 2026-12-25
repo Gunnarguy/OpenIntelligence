@@ -88,10 +88,13 @@ extension RAGService {
 
     func extractPreviewText(from url: URL, documentType: DocumentType) async -> String {
         guard documentType == .pdf else {
-            if let content = try? String(contentsOf: url, encoding: .utf8) {
-                return String(content.prefix(10000))
+            switch documentType {
+            case .image, .png, .jpeg, .heic, .tiff, .gif, .audio, .video, .m4a, .mp3, .wav, .mp4, .mov,
+                .word, .excel, .powerpoint, .pages, .numbers, .keynote:
+                return ""
+            default:
+                return await Task.detached(priority: .userInitiated) { RAGService.openingText(of: url) }.value
             }
-            return ""
         }
 
         return await Task.detached(priority: .userInitiated) {
@@ -105,6 +108,22 @@ extension RAGService {
             }
             return sampleText
         }.value
+    }
+
+    /// A text file's first 10,000 characters, or nothing when it is not UTF-8. Only its first 64 KB are read: through
+    /// 5.9 the whole file was held on the main thread to look at its start, recordings and videos too (found 2026-12-24).
+    nonisolated static func openingText(of url: URL) -> String {
+        let limit = 64 * 1024
+        guard let file = try? FileHandle(forReadingFrom: url) else { return "" }
+        defer { try? file.close() }
+        guard var data = try? file.read(upToCount: limit) else { return "" }
+        // The cut can fall inside a character, which has at most three bytes before it.
+        let mayCut = data.count == limit ? 3 : 0
+        for dropped in 0...mayCut {
+            if dropped > 0 { data.removeLast() }
+            if let text = String(data: data, encoding: .utf8) { return String(text.prefix(10_000)) }
+        }
+        return ""
     }
 
     /// What a self-tuning library changes about itself after an analysis: the library as it

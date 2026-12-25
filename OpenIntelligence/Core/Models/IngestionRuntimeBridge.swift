@@ -10,7 +10,7 @@ final class IngestionRuntimeBridge {
     ) -> Void
     typealias BeginUserInitiatedIngestionHandler = (_ title: String, _ subtitle: String) -> Void
     typealias UpdateProgressHandler = (_ title: String, _ subtitle: String, _ fraction: Double) -> Void
-    typealias CompleteUserInitiatedIngestionHandler = (_ success: Bool) -> Void
+    typealias CompleteUserInitiatedIngestionHandler = (_ success: Bool, _ stoppedByPerson: Bool) -> Void
     typealias LiveActivityItemsHandler = (_ items: [IngestionItem], _ containerName: String?) -> Void
     typealias IngestionFallbackHandler = (_ reason: String) -> Void
     typealias VoidHandler = () -> Void
@@ -46,8 +46,9 @@ final class IngestionRuntimeBridge {
         updateContinuedIngestionProgressHandler?(title, subtitle, fraction)
     }
 
-    func completeUserInitiatedIngestion(success: Bool) {
-        completeUserInitiatedIngestionHandler?(success)
+    /// - Parameter stoppedByPerson: they cancelled the files, so iOS is not told that the import failed.
+    func completeUserInitiatedIngestion(success: Bool, stoppedByPerson: Bool = false) {
+        completeUserInitiatedIngestionHandler?(success, stoppedByPerson)
     }
 
     func beginForegroundFallbackIngestion(reason: String) {

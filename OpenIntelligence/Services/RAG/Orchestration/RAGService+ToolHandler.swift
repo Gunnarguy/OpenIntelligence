@@ -131,9 +131,13 @@ extension RAGService: RAGToolHandler {
         // only when documents exist and the store genuinely reads zero, so this cannot raise a
         // banner on a library that is merely slow.
         if chunks.isEmpty {
-            let containerId = await MainActor.run { self.containerService.activeContainerId }
+            // The library that was searched, which a question from Siri or an answer still being written can hold open
+            // while another library is on screen (2026-12-24).
+            let containerId = await resolveEmbeddingContext().containerId
             Task { @MainActor [weak self] in
-                await self?.evaluateSemanticIndexHealth(for: containerId)
+                // An action's engine ends with its question and starts no rebuild: the app's own checks when it opens (5.9.1).
+                guard let self, !self.asksThroughRelay else { return }
+                await self.evaluateSemanticIndexHealth(for: containerId)
             }
         }
 
@@ -200,7 +204,7 @@ extension RAGService: RAGToolHandler {
                     "[RAPTOR-lite] Agentic retrieval using \(effectiveChunks.count) summary chunks for overview query",
                     category: .retrieval)
                 await onDetailedEvent?(
-                    .retrieval, "RAPTOR-lite routing", "Using \(effectiveChunks.count) summary chunks")
+                    .retrieval, "Overview question", "Document summaries are searched along with the passages")
             }
         }
 
@@ -274,11 +278,12 @@ extension RAGService: RAGToolHandler {
         Log.debug("[FullRetrieval] Expanded query: \(expandedQueryString.prefix(100))...", category: .retrieval)
 
         if expandedQueries.count > 1 {
-            await onDetailedEvent?(.queryRewrite, "Synonym expansion", "+\(expandedQueries.count - 1) terms added")
+            // The search uses them only when the question's own words match no passage.
+            await onDetailedEvent?(.queryRewrite, "Synonym expansion", "Ready if your own words find nothing")
         }
 
         // Step 4: Hybrid search (vector + BM25) with EXPANDED query for keywords
-        await onDetailedEvent?(.retrieval, "Hybrid search", "Vector + BM25 on \(effectiveChunks.count) chunks")
+        await onDetailedEvent?(.retrieval, "Hybrid search", "Vector + BM25 on \(allChunks.count) chunks")
 
         let hybridSearch = HybridSearchService(
             vectorDatabase: db,
@@ -313,7 +318,9 @@ extension RAGService: RAGToolHandler {
         }
         if demotedCount > 0 {
             retrievedChunks.sort { $0.similarityScore > $1.similarityScore }
-            Log.info("[FullRetrieval] Demoted \(demotedCount) purely interrogative/FAQ chunks.", category: .retrieval)
+            Log.info(
+                "[FullRetrieval] Moved \(demotedCount) purely interrogative/FAQ chunks down (the reranker scores them again).",
+                category: .retrieval)
         }
 
         await onDetailedEvent?(.vectorSearch, "Vector & keyword search", "\(retrievedChunks.count) passages found")
@@ -323,7 +330,7 @@ extension RAGService: RAGToolHandler {
         await onDetailedEvent?(.rerank, "AI re-ranking", "Scoring \(retrievedChunks.count) chunks with neural model")
 
         let engine = RAGEngine.shared
-        // The reranker's first load after an install compiles it for the Neural Engine (5.8); this search waits.
+        // Only while the reranker's CPU form is still loading (5.9); the Neural Engine form comes in behind it.
         if RerankerSetupStatus.shared.isPreparing {
             await onDetailedEvent?(
                 .rerank, "Preparing search", "Setting up the reranker on this device, first launch only")
@@ -345,7 +352,7 @@ extension RAGService: RAGToolHandler {
         // Step 6: MMR Diversification (uses quality mode lambda)
         let mmrLambda: Float = resolvedRetrievalConfig.mmrLambda
         await onDetailedEvent?(
-            .mmr, "MMR diversification", "Optimizing for coverage (λ=\(String(format: "%.2f", mmrLambda)))")
+            .mmr, "MMR diversification", "Weighing best matches against variety (λ=\(String(format: "%.2f", mmrLambda)))")
         retrievedChunks = await engine.applyMMR(
             candidates: retrievedChunks,
             queryEmbedding: queryEmbedding,
@@ -354,7 +361,7 @@ extension RAGService: RAGToolHandler {
             vectors: await storedVectors(for: retrievedChunks, in: embeddingContext.containerId)
         )
 
-        await onDetailedEvent?(.mmr, "Diversity optimized", "\(retrievedChunks.count) chunks after MMR")
+        await onDetailedEvent?(.mmr, "Passages picked", "\(retrievedChunks.count) chunks after MMR")
 
         // Step 7: Filter by similarity
         let preFilterCount = retrievedChunks.count

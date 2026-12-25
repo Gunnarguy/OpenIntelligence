@@ -180,15 +180,20 @@ nonisolated extension SemanticChunker {
         // walked the rest of the document and built an array of every remaining word for every
         // chunk: 2.2 s a chunk on an 88 MB file on an iPhone 16 Pro Max (2026-10-09), and the
         // reason a large text import did not finish.
+        // Text written without spaces has a page in one such word, so its target is found with the word tokenizer.
+        let unspacedEnd = unspacedTargetEnd(in: text, from: start, upTo: maxIndex, words: config.targetSize)
         let remainingText = text[start..<text.endIndex]
-        let words = remainingText.split(
-            separator: " ", maxSplits: max(0, config.targetSize), omittingEmptySubsequences: true)
+        let words =
+            unspacedEnd != nil
+            ? []
+            : remainingText.split(
+                separator: " ", maxSplits: max(0, config.targetSize), omittingEmptySubsequences: true)
 
         // Ideal end position
         let targetEnd = min(config.targetSize, words.count)
 
         // Safety check: if no words remaining, return minimal range
-        guard targetEnd > 0 else {
+        guard targetEnd > 0 || unspacedEnd != nil else {
             // No words left - return a minimal range of 1 character if possible
             if start < text.endIndex {
                 let oneCharAfter = text.index(after: start)
@@ -202,7 +207,9 @@ nonisolated extension SemanticChunker {
         // Simplified approach: use pre-split words array for better performance
         var targetIndex = text.endIndex
 
-        if targetEnd <= words.count {
+        if let unspacedEnd {
+            targetIndex = unspacedEnd
+        } else if targetEnd <= words.count {
             // Take the first targetEnd words and find their total length
             let targetWords = words.prefix(targetEnd)
             let approximateLength = targetWords.reduce(0) { $0 + $1.count + 1 } - 1 // -1 for the last space
@@ -217,10 +224,12 @@ nonisolated extension SemanticChunker {
         }
 
         // Adjust to nearest sentence boundary, or else to the nearest place no word is cut (5.7)
-        if let sentenceEnd = findNearestSentenceEnd(in: text, near: targetIndex, within: 100) {
+        // 100 characters are about 16 English words and 60 Chinese or Japanese ones, which could pass `maxSize`.
+        let reach = unspacedEnd == nil ? 100 : 60
+        if let sentenceEnd = findNearestSentenceEnd(in: text, near: targetIndex, within: reach) {
             targetIndex = sentenceEnd
         } else if targetIndex > start {
-            let snapped = Self.snappedToWordBoundary(targetIndex, in: text, within: 100)
+            let snapped = Self.snappedToWordBoundary(targetIndex, in: text, within: reach)
             if snapped > start { targetIndex = snapped }
             if logsEachChunk {
                 Log.debug("[SemanticChunker] No sentence ends within 100 characters of the target; the passage ends at a word boundary", category: .ingestion)
@@ -257,6 +266,31 @@ nonisolated extension SemanticChunker {
         }
 
         return start..<targetIndex
+    }
+
+    /// Where the first `words` words after `start` end, for text mostly written without spaces (Chinese, Japanese,
+    /// Thai); nil for any other text. Split at spaces, such text ran to the end of the document, so every passage was
+    /// cut at `maxSize` in the middle of a sentence (2026-12-24).
+    private func unspacedTargetEnd(
+        in text: String, from start: String.Index, upTo limit: String.Index, words: Int
+    ) -> String.Index? {
+        let sampleEnd = text.index(start, offsetBy: 400, limitedBy: limit) ?? limit
+        let sample = String(text[start..<sampleEnd])
+        // Korean is in that script list and does have spaces, so the spaces are counted too.
+        guard words > 0, DocumentProcessor.isMostlyUnspacedScript(sample),
+            sample.filter({ $0 == " " }).count * 10 < sample.count
+        else { return nil }
+        let window = String(text[start..<limit])
+        cachedWordTokenizer.string = window
+        var found = 0
+        var end = window.endIndex
+        cachedWordTokenizer.enumerateTokens(in: window.startIndex..<window.endIndex) { range, _ in
+            found += 1
+            end = range.upperBound
+            return found < words
+        }
+        guard found == words else { return limit }
+        return text.index(start, offsetBy: window.distance(from: window.startIndex, to: end), limitedBy: limit) ?? limit
     }
 
     /// Find nearest sentence boundary using NLTokenizer for robust detection.
@@ -460,12 +494,13 @@ nonisolated extension SemanticChunker {
         return expanded
     }
 
-    /// Extract rich metadata for chunk
+    /// Extract rich metadata for chunk. `previousEnd` is where the passage before it ended.
     func extractMetadata(
         chunkText: String,
         chunkIndex: Int,
         documentId: UUID,
         range: Range<String.Index>,
+        previousEnd: String.Index,
         startOffset: Int,
         in fullText: String,
         sections: [DetectedSection],
@@ -478,15 +513,24 @@ nonisolated extension SemanticChunker {
         // it walks forward. Only the chunk itself is measured here.
         let endOffset = startOffset + fullText.distance(from: range.lowerBound, to: range.upperBound)
 
+        // The section is the one its own text starts in, after the overlap with the passage before it. A passage cut
+        // just before a heading opened with the old section's last words and took that section's name (2026-12-24).
+        var labelPosition = previousEnd > range.lowerBound && previousEnd < range.upperBound ? previousEnd : range.lowerBound
+        while labelPosition < range.upperBound, fullText[labelPosition].isWhitespace {
+            labelPosition = fullText.index(after: labelPosition)
+        }
+
         // Find section title (immediate parent section)
         // CRITICAL: Must use .last to get the NEAREST preceding section, not the first one in the document
-        let sectionTitle = sections.last { $0.range.lowerBound <= range.lowerBound }?.title
+        let sectionTitle = sections.last { $0.range.lowerBound <= labelPosition }?.title
 
         // Build hierarchical section path
-        let sectionPath = buildSectionPath(at: range.lowerBound, sections: sections)
+        let sectionPath = buildSectionPath(at: labelPosition, sections: sections)
 
-        // Find page number
-        let pageNumber = pageNumbers?.first { $0.value.contains(range.lowerBound) }?.key
+        // Find page number, by the same place as the section
+        let pageNumber =
+            pageNumbers?.first { $0.value.contains(labelPosition) }?.key
+            ?? pageNumbers?.first { $0.value.contains(range.lowerBound) }?.key
 
         // Detect structure
         let hasNumeric = chunkText.rangeOfCharacter(from: .decimalDigits) != nil

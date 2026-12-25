@@ -23,7 +23,7 @@ nonisolated enum CompletionNotificationPolicy {
     static let minimumAnswerDuration: TimeInterval = 20
 
     enum Event: Equatable, Sendable {
-        case importFinished(success: Bool)
+        case importFinished(success: Bool, isRebuild: Bool = false)
         case answerFinished(success: Bool, duration: TimeInterval)
     }
 
@@ -39,7 +39,18 @@ nonisolated enum CompletionNotificationPolicy {
     static func content(for event: Event, isEnabled: Bool, appIsActive: Bool) -> Content? {
         guard isEnabled, !appIsActive else { return nil }
         switch event {
-        case .importFinished(let success):
+        case .importFinished(let success, let isRebuild):
+            // The app can start a rebuild by itself, and through 5.9 its end read "Import finished".
+            if isRebuild {
+                return success
+                    ? Content(
+                        title: "Rebuild finished", body: "Your documents are ready to ask about.",
+                        destination: .documents)
+                    : Content(
+                        title: "Rebuild stopped",
+                        body: "Some documents were not rebuilt. Open OpenIntelligence to see which.",
+                        destination: .importQueue)
+            }
             return success
                 ? Content(
                     title: "Import finished", body: "Your documents are ready to ask about.",
@@ -55,9 +66,15 @@ nonisolated enum CompletionNotificationPolicy {
                     title: "Your answer is ready", body: "OpenIntelligence finished the question you asked.",
                     destination: .chat)
                 : Content(
-                    title: "Your question did not finish", body: "Open OpenIntelligence to ask it again.",
+                    title: "Your question didn't finish", body: "Open OpenIntelligence to ask it again.",
                     destination: .chat)
         }
+    }
+
+    /// The screen a Mac window opened for a clicked notification starts on. The window reads it after the click's own
+    /// destination, so it has to be the same screen: Chat for every one left a finished import's window on Chat.
+    static func openingScreen(for destination: AppDestination) -> AppDestination {
+        destination == .chat ? .chat : .documents
     }
 }
 
@@ -104,8 +121,8 @@ final class CompletionNotificationService: NSObject, UNUserNotificationCenterDel
         post(.answerFinished(success: success, duration: date.timeIntervalSince(started)))
     }
 
-    func importFinished(success: Bool) {
-        post(.importFinished(success: success))
+    func importFinished(success: Bool, isRebuild: Bool = false) {
+        post(.importFinished(success: success, isRebuild: isRebuild))
     }
 
     private func post(_ event: CompletionNotificationPolicy.Event) {
@@ -168,7 +185,14 @@ final class CompletionNotificationService: NSObject, UNUserNotificationCenterDel
         if let link = response.notification.request.content.userInfo[Self.linkKey] as? String,
             let url = URL(string: link), let destination = AppLink.destination(for: url)
         {
-            Task { @MainActor in AppNavigationRequest.post(destination) }
+            Task { @MainActor in
+                #if os(macOS)
+                    await MacServicesProvider.waitForLaunchWindow()
+                    MacServicesProvider.showWindowIfNoneIsOpen(
+                        link: AppLink.url(for: CompletionNotificationPolicy.openingScreen(for: destination)))
+                #endif
+                AppNavigationRequest.post(destination)
+            }
         }
         completionHandler()
     }

@@ -22,11 +22,24 @@ import UIKit
 /// Each handler now completes its task before it returns, and the later bookkeeping finds it done.
 nonisolated enum BGTaskCompletion {
     private static let lock = NSLock()
-    private nonisolated(unsafe) static var completed = Set<ObjectIdentifier>()
+    /// Weak, so a task that is gone leaves the table. A set of addresses kept it, and a later task given the same
+    /// address would have counted as finished already.
+    private nonisolated(unsafe) static let completed = NSHashTable<AnyObject>.weakObjects()
 
     static func complete(_ task: BGTask, success: Bool) {
-        let first = lock.withLock { completed.insert(ObjectIdentifier(task)).inserted }
-        if first { BGTaskCompletion.complete(task, success: success) }
+        // 5.8 and 5.9 called this same function here instead of Apple's, so no background task was ever reported
+        // finished (found 2026-12-24).
+        once(task) { task.setTaskCompleted(success: success) }
+    }
+
+    /// Runs `finish` the first time it is asked to for this object, and never again.
+    static func once(_ object: AnyObject, _ finish: () -> Void) {
+        let first = lock.withLock {
+            guard !completed.contains(object) else { return false }
+            completed.add(object)
+            return true
+        }
+        if first { finish() }
     }
 }
 
@@ -151,8 +164,6 @@ final class BackgroundTaskService: Sendable {
     static let appRefreshIdentifier = "com.openintelligence.app-refresh"
     static let continuedIngestionIdentifier = "com.openintelligence.document-ingestion"
     static let continuedQueryIdentifier = "com.openintelligence.rag-query"
-    private static let continuedIngestionIdentifierPrefix = "com.openintelligence.document-ingestion"
-    private static let continuedQueryIdentifierPrefix = "com.openintelligence.rag-query"
 
     @MainActor private var continuedIngestionRunner: (@MainActor () async -> Bool)?
     @MainActor private var continuedIngestionExpirationHandler: (@MainActor () -> Void)?
@@ -274,6 +285,19 @@ final class BackgroundTaskService: Sendable {
     }
 
     // MARK: - Task Scheduling
+
+    /// The Settings switch "Background Maintenance", on until the person turns it off.
+    nonisolated static func maintenanceIsOn(in defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: "enableBackgroundMaintenance") as? Bool ?? true
+    }
+
+    /// Withdraws the maintenance work iOS already holds, when the switch is turned off. Through 5.9 it still ran, and
+    /// each run asked for the next (2026-12-24).
+    func cancelMaintenance() {
+        for identifier in [Self.indexMaintenanceIdentifier, Self.spotlightReindexIdentifier, Self.appRefreshIdentifier] {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
+        }
+    }
 
     /// Schedule index maintenance (runs when device is idle + charging)
     func scheduleIndexMaintenance() {
@@ -553,35 +577,35 @@ final class BackgroundTaskService: Sendable {
         guard foregroundFallbackTaskID == .invalid else { return }
         guard activeContinuedIngestionTask == nil else { return }
 
+        // iOS calls this on the main thread and may end the app if the time isn't given back before it returns, so all of
+        // it runs here. Through 5.9 a later task did it, here and in the answer's (2026-12-24).
         let taskID = UIApplication.shared.beginBackgroundTask(withName: "DocumentIngestionHandoff") { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let context = self.activeContinuedIngestionRequestContext
-                self.continuedIngestionExpirationHandler?()
-                self.recordContinuedIngestionStatus(
-                    phase: .expired,
+            guard let self else { return }
+            let context = self.activeContinuedIngestionRequestContext
+            self.continuedIngestionExpirationHandler?()
+            self.recordContinuedIngestionStatus(
+                phase: .expired,
+                title: context?.title,
+                subtitle: context?.subtitle,
+                fraction: self.continuedIngestionStatus.progressFraction,
+                policy: context?.policy,
+                errorMessage: "Foreground background-time handoff expired before a continued task could take over.",
+                startedAt: self.continuedIngestionStatus.startedAt,
+                completedAt: Date()
+            )
+            TelemetryCenter.emit(
+                .system,
+                severity: .warning,
+                title: "Foreground ingestion handoff expired",
+                metadata: self.continuedIngestionTelemetryMetadata(
                     title: context?.title,
                     subtitle: context?.subtitle,
-                    fraction: self.continuedIngestionStatus.progressFraction,
                     policy: context?.policy,
-                    errorMessage: "Foreground background-time handoff expired before a continued task could take over.",
-                    startedAt: self.continuedIngestionStatus.startedAt,
-                    completedAt: Date()
+                    errorMessage: "fallback-expired"
                 )
-                TelemetryCenter.emit(
-                    .system,
-                    severity: .warning,
-                    title: "Foreground ingestion handoff expired",
-                    metadata: self.continuedIngestionTelemetryMetadata(
-                        title: context?.title,
-                        subtitle: context?.subtitle,
-                        policy: context?.policy,
-                        errorMessage: "fallback-expired"
-                    )
-                )
-                self.endForegroundFallbackIngestionExtension()
-                Log.warning("[BackgroundTasks] Foreground ingestion handoff expired", category: .initialization)
-            }
+            )
+            self.endForegroundFallbackIngestionExtension()
+            Log.warning("[BackgroundTasks] Foreground ingestion handoff expired", category: .initialization)
         }
 
         guard taskID != .invalid else { return }
@@ -610,37 +634,35 @@ final class BackgroundTaskService: Sendable {
         guard activeContinuedQueryTask == nil else { return }
 
         let taskID = UIApplication.shared.beginBackgroundTask(withName: "RAGQueryHandoff") { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let context = self.activeContinuedQueryRequestContext
-                // The answer is not stopped here either (5.8): the app is suspended with it, and it goes on when
-                // the app is opened. See the continued task's expiration handler. Its Live Activity says so.
-                NotificationCenter.default.post(
-                    name: RAGService.answerPausedNotification, object: nil, userInfo: ["paused": true])
-                self.recordContinuedQueryStatus(
-                    phase: .expired,
+            guard let self else { return }
+            let context = self.activeContinuedQueryRequestContext
+            // The answer is not stopped here either (5.8): the app is suspended with it, and it goes on when
+            // the app is opened. See the continued task's expiration handler. Its Live Activity says so.
+            NotificationCenter.default.post(
+                name: RAGService.answerPausedNotification, object: nil, userInfo: ["paused": true])
+            self.recordContinuedQueryStatus(
+                phase: .expired,
+                title: context?.title,
+                subtitle: context?.subtitle,
+                fraction: self.continuedQueryStatus.progressFraction,
+                policy: context?.policy,
+                errorMessage: "Foreground background-time handoff expired before a continued query task could take over.",
+                startedAt: self.continuedQueryStatus.startedAt,
+                completedAt: Date()
+            )
+            TelemetryCenter.emit(
+                .system,
+                severity: .warning,
+                title: "Foreground query handoff expired",
+                metadata: self.continuedQueryTelemetryMetadata(
                     title: context?.title,
                     subtitle: context?.subtitle,
-                    fraction: self.continuedQueryStatus.progressFraction,
                     policy: context?.policy,
-                    errorMessage: "Foreground background-time handoff expired before a continued query task could take over.",
-                    startedAt: self.continuedQueryStatus.startedAt,
-                    completedAt: Date()
+                    errorMessage: "fallback-expired"
                 )
-                TelemetryCenter.emit(
-                    .system,
-                    severity: .warning,
-                    title: "Foreground query handoff expired",
-                    metadata: self.continuedQueryTelemetryMetadata(
-                        title: context?.title,
-                        subtitle: context?.subtitle,
-                        policy: context?.policy,
-                        errorMessage: "fallback-expired"
-                    )
-                )
-                self.endForegroundFallbackQueryExtension()
-                Log.warning("[BackgroundTasks] Foreground query handoff expired", category: .initialization)
-            }
+            )
+            self.endForegroundFallbackQueryExtension()
+            Log.warning("[BackgroundTasks] Foreground query handoff expired", category: .initialization)
         }
 
         guard taskID != .invalid else { return }
@@ -753,6 +775,8 @@ final class BackgroundTaskService: Sendable {
         activeContinuedIngestionWorker = Task { @MainActor [weak self] in
             guard let self else { return }
             let success = await self.continuedIngestionRunner?() ?? false
+            // A stopped import's worker can end after the next import has its own task (2026-12-24).
+            guard self.activeContinuedIngestionTask === task else { return }
             self.finishContinuedIngestion(
                 success: success,
                 phase: success ? .completed : .failed,
@@ -761,11 +785,6 @@ final class BackgroundTaskService: Sendable {
         }
     }
     #endif
-
-    @MainActor
-    func shouldPauseForegroundIngestionForBackgroundHandoff() -> Bool {
-        false
-    }
 
     @MainActor
     func applyIngestionExecutionProfileForCurrentState() {
@@ -912,6 +931,7 @@ final class BackgroundTaskService: Sendable {
         activeContinuedQueryWorker = Task { @MainActor [weak self] in
             guard let self else { return }
             let success = await self.continuedQueryRunner?() ?? false
+            guard self.activeContinuedQueryTask === task else { return }
             self.finishContinuedQuery(
                 success: success,
                 phase: success ? .completed : .failed,
@@ -966,8 +986,17 @@ final class BackgroundTaskService: Sendable {
         #endif
     }
 
+    /// The import's files left the queue because the person stopped it, so its task ends now and not as failed.
     @MainActor
-    func completeUserInitiatedIngestion(success: Bool) {
+    func importWasStopped() {
+        guard activeContinuedIngestionTask != nil || continuedIngestionRequestSubmitted else { return }
+        completeUserInitiatedIngestion(success: false, stoppedByPerson: true)
+    }
+
+    /// - Parameter stoppedByPerson: they cancelled it. iOS's card says "Failed" for a task ended without success, and
+    ///   nothing failed (2026-12-24). Everything the app records and says itself still follows `success`.
+    @MainActor
+    func completeUserInitiatedIngestion(success: Bool, stoppedByPerson: Bool = false) {
         #if targetEnvironment(macCatalyst)
             _ = success
             activeContinuedIngestionWorker?.cancel()
@@ -982,7 +1011,8 @@ final class BackgroundTaskService: Sendable {
                 finishContinuedIngestion(
                     success: success,
                     phase: success ? .completed : .failed,
-                    errorMessage: success ? nil : "The ingestion pipeline completed with one or more failures."
+                    errorMessage: success ? nil : "The ingestion pipeline completed with one or more failures.",
+                    stoppedByPerson: stoppedByPerson
                 )
                 return
             }
@@ -1010,8 +1040,9 @@ final class BackgroundTaskService: Sendable {
         #endif
     }
 
+    /// - Parameter stoppedByPerson: as in `completeUserInitiatedIngestion`.
     @MainActor
-    func completeUserInitiatedQuery(success: Bool) {
+    func completeUserInitiatedQuery(success: Bool, stoppedByPerson: Bool = false) {
         #if targetEnvironment(macCatalyst)
             _ = success
             activeContinuedQueryWorker?.cancel()
@@ -1025,7 +1056,8 @@ final class BackgroundTaskService: Sendable {
                 finishContinuedQuery(
                     success: success,
                     phase: success ? .completed : .failed,
-                    errorMessage: success ? nil : "The RAG pipeline completed with one or more failures."
+                    errorMessage: success ? nil : "The RAG pipeline completed with one or more failures.",
+                    stoppedByPerson: stoppedByPerson
                 )
                 return
             }
@@ -1057,7 +1089,8 @@ final class BackgroundTaskService: Sendable {
     private func finishContinuedIngestion(
         success: Bool,
         phase: ContinuedIngestionPhase,
-        errorMessage: String?
+        errorMessage: String?,
+        stoppedByPerson: Bool = false
     ) {
         guard #available(iOS 26.0, *) else { return }
         guard let task = activeContinuedIngestionTask else { return }
@@ -1068,7 +1101,8 @@ final class BackgroundTaskService: Sendable {
         continuedIngestionRequestSubmitted = false
         endForegroundFallbackIngestionExtension()
         task.expirationHandler = nil
-        BGTaskCompletion.complete(task, success: success)
+        if stoppedByPerson { task.updateTitle(task.title, subtitle: "Stopped.") }
+        BGTaskCompletion.complete(task, success: success || stoppedByPerson)
         recordContinuedIngestionStatus(
             phase: phase,
             title: context?.title,
@@ -1098,7 +1132,8 @@ final class BackgroundTaskService: Sendable {
     private func finishContinuedQuery(
         success: Bool,
         phase: ContinuedQueryPhase,
-        errorMessage: String?
+        errorMessage: String?,
+        stoppedByPerson: Bool = false
     ) {
         guard #available(iOS 26.0, *) else { return }
         guard let task = activeContinuedQueryTask else { return }
@@ -1109,7 +1144,8 @@ final class BackgroundTaskService: Sendable {
         continuedQueryRequestSubmitted = false
         endForegroundFallbackQueryExtension()
         task.expirationHandler = nil
-        BGTaskCompletion.complete(task, success: success)
+        if stoppedByPerson { task.updateTitle(task.title, subtitle: "Stopped.") }
+        BGTaskCompletion.complete(task, success: success || stoppedByPerson)
         recordContinuedQueryStatus(
             phase: phase,
             title: context?.title,
@@ -1469,6 +1505,7 @@ final class BackgroundTaskService: Sendable {
     /// Handle index maintenance: compact vector databases, prune stale entity entries
     @MainActor
     func handleIndexMaintenance(task: BGProcessingTask) {
+        guard Self.maintenanceIsOn() else { return BGTaskCompletion.complete(task, success: true) }
         Log.info("[BackgroundTasks] Starting index maintenance", category: .initialization)
         VerificationJournal.record("bgtask.maintenance", .started)
         HardwareTelemetryReporter.pulse(.ragOrchestration, intensity: 0.6, duration: 0.5)
@@ -1509,6 +1546,9 @@ final class BackgroundTaskService: Sendable {
     /// Handle Spotlight re-indexing
     @MainActor
     func handleSpotlightReindex(task: BGProcessingTask) {
+        guard Self.maintenanceIsOn(), SpotlightIndexService.isEnabled else {
+            return BGTaskCompletion.complete(task, success: true)
+        }
         Log.info("[BackgroundTasks] Starting Spotlight reindex", category: .initialization)
         VerificationJournal.record("bgtask.spotlight", .started)
         HardwareTelemetryReporter.pulse(.dataDecoding, intensity: 0.5, duration: 0.3)
@@ -1532,6 +1572,7 @@ final class BackgroundTaskService: Sendable {
     /// Handle lightweight app refresh (cache warmup, prediction updates)
     @MainActor
     func handleAppRefresh(task: BGAppRefreshTask) {
+        guard Self.maintenanceIsOn() else { return BGTaskCompletion.complete(task, success: true) }
         Log.debug("[BackgroundTasks] App refresh triggered", category: .initialization)
         VerificationJournal.record("bgtask.refresh", .started)
 
@@ -1570,6 +1611,7 @@ final class BackgroundTaskService: Sendable {
 
     @MainActor func setContinuedQueryPaused(_ paused: Bool) {}
 
+    func cancelMaintenance() {}
     func scheduleIndexMaintenance() {}
     func scheduleSpotlightReindex() {}
     func scheduleAppRefresh() {}
@@ -1605,11 +1647,6 @@ final class BackgroundTaskService: Sendable {
     func endForegroundFallbackQueryExtension() {}
 
     @MainActor
-    func shouldPauseForegroundIngestionForBackgroundHandoff() -> Bool {
-        false
-    }
-
-    @MainActor
     func applyIngestionExecutionProfileForCurrentState() {}
 
     @MainActor
@@ -1622,9 +1659,12 @@ final class BackgroundTaskService: Sendable {
     func updateContinuedQueryProgress(title: String, subtitle: String, fraction: Double) {}
 
     @MainActor
-    func completeUserInitiatedIngestion(success: Bool) {}
+    func importWasStopped() {}
 
     @MainActor
-    func completeUserInitiatedQuery(success: Bool) {}
+    func completeUserInitiatedIngestion(success: Bool, stoppedByPerson: Bool = false) {}
+
+    @MainActor
+    func completeUserInitiatedQuery(success: Bool, stoppedByPerson: Bool = false) {}
 }
 #endif

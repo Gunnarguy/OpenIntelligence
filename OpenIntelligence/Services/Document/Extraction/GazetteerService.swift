@@ -24,62 +24,59 @@ actor GazetteerService {
 
     // MARK: - State
 
-    /// Custom vocabulary organized by label category
-    private var vocabulary: [String: Set<String>] = [:]   // label → set of terms
+    /// The terms by the document they came from (source → label → terms), so a deleted document's names go with it.
+    /// Through 5.9 one list held every library's terms with no source, and nothing removed them (2026-12-24).
+    private var termsBySource: [String: [String: Set<String>]] = [:]
 
-    /// All known terms for quick lookup
-    private var allTerms: Set<String> = []
+    /// Every document's terms together, each once whatever its case; built when first needed after a change.
+    private var mergedVocabulary: [String: Set<String>]?   // label → set of terms
+
+    private var isLoaded = false
 
     /// Compiled gazetteer (rebuilt when vocabulary changes)
     private var compiledGazetteer: NLGazetteer?
 
     /// Gazetteer data file for persistence
-    private let gazetteersURL: URL = {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL.temporaryDirectory
-        let dir = appSupport.appendingPathComponent("OpenIntelligence/Gazetteers", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("custom_gazetteer.json")
-    }()
+    private let gazetteersURL: URL
 
-    private let compiledGazetteerURL: URL = {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL.temporaryDirectory
-        let dir = appSupport.appendingPathComponent("OpenIntelligence/Gazetteers", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("compiled_gazetteer.mlgazetteer")
-    }()
+    nonisolated private static func defaultFileURL() -> URL {
+        OpenIntelligenceRuntimePaths.serviceFolder("OpenIntelligence/Gazetteers")
+            .appendingPathComponent("custom_gazetteer.json")
+    }
 
-    private init() {
-        Task { await loadFromDisk() }
+    private var compiledGazetteerURL: URL {
+        gazetteersURL.deletingLastPathComponent().appendingPathComponent("compiled_gazetteer.mlgazetteer")
+    }
+
+    /// The app uses `shared`; a test gives a file of its own.
+    init(fileURL: URL? = nil) {
+        gazetteersURL = fileURL ?? Self.defaultFileURL()
     }
 
     // MARK: - Vocabulary Management
 
     /// Add terms extracted from a document to the gazetteer vocabulary
     func addTerms(_ terms: [String], label: String, source: String = "document") {
-        var existing = vocabulary[label] ?? []
+        loadIfNeeded()
+        var existing = termsBySource[source]?[label] ?? []
         var addedCount = 0
 
         for term in terms {
             let normalized = term.trimmingCharacters(in: .whitespacesAndNewlines)
             guard normalized.count >= 2, normalized.count <= 100 else { continue }
-            guard !allTerms.contains(normalized.lowercased()) else { continue }
-
-            existing.insert(normalized)
-            allTerms.insert(normalized.lowercased())
+            guard existing.insert(normalized).inserted else { continue }
             addedCount += 1
         }
 
-        vocabulary[label] = existing
-
         if addedCount > 0 {
+            termsBySource[source, default: [:]][label] = existing
+            mergedVocabulary = nil
             Log.debug("[Gazetteer] Added \(addedCount) terms with label '\(label)' from \(source)", category: .ingestion)
             HardwareTelemetryReporter.pulse(.textChunking, intensity: 0.5, duration: 0.2)
             HardwareTelemetryReporter.reportCPUOperation()
             // Invalidate compiled gazetteer
             compiledGazetteer = nil
-            Task { self.saveToDisk() }
+            saveToDisk()
         }
     }
 
@@ -150,6 +147,7 @@ actor GazetteerService {
 
     /// Compile the current vocabulary into an NLGazetteer for fast lookup
     func compileGazetteer() throws -> NLGazetteer? {
+        let vocabulary = mergedTerms()
         guard !vocabulary.isEmpty else { return nil }
 
         // Build the gazetteer data dictionary: [label: [term]]
@@ -168,7 +166,7 @@ actor GazetteerService {
         compiledGazetteer = gazetteer
         HardwareTelemetryReporter.reportCPUOperation()
 
-        Log.info("[Gazetteer] Compiled gazetteer with \(allTerms.count) terms across \(vocabulary.count) labels", category: .ingestion)
+        Log.info("[Gazetteer] Compiled gazetteer with \(termCount) terms across \(vocabulary.count) labels", category: .ingestion)
 
         // Clean up temp file
         try? FileManager.default.removeItem(at: tempURL)
@@ -225,8 +223,9 @@ actor GazetteerService {
         let queryWords = Self.words(in: query)
         var matches: [GazetteerEntity] = []
 
-        for (label, terms) in vocabulary {
-            for term in terms where Self.term(term, matches: queryWords) {
+        // By name: a set's own order changes with every launch.
+        for (label, terms) in mergedTerms().sorted(by: { $0.key < $1.key }) {
+            for term in terms.filter({ Self.term($0, matches: queryWords) }).sorted() {
                 matches.append(GazetteerEntity(term: term, label: label, source: "gazetteer"))
             }
         }
@@ -260,46 +259,71 @@ actor GazetteerService {
 
     // MARK: - Statistics
 
-    var termCount: Int { allTerms.count }
-    var labelCount: Int { vocabulary.count }
+    var termCount: Int { mergedTerms().values.reduce(0) { $0 + $1.count } }
+    var labelCount: Int { mergedTerms().count }
 
     func termCounts() -> [String: Int] {
-        vocabulary.mapValues { $0.count }
+        mergedTerms().mapValues { $0.count }
+    }
+
+    private func mergedTerms() -> [String: Set<String>] {
+        loadIfNeeded()
+        if let mergedVocabulary { return mergedVocabulary }
+        var merged: [String: Set<String>] = [:]
+        var seen: Set<String> = []
+        // "Smith" before "SMITH", whichever document or label holds each, since a question matches the second only in
+        // capitals. In order, so it is the same one at every launch.
+        for inCapitals in [false, true] {
+            for (_, labels) in termsBySource.sorted(by: { $0.key < $1.key }) {
+                for (label, terms) in labels.sorted(by: { $0.key < $1.key }) {
+                    for term in terms.sorted(by: >)
+                    where (term == term.uppercased()) == inCapitals && seen.insert(term.lowercased()).inserted {
+                        merged[label, default: []].insert(term)
+                    }
+                }
+            }
+        }
+        mergedVocabulary = merged
+        return merged
     }
 
     // MARK: - Container Scoping
 
-    /// Remove all terms associated with a specific source
+    /// Remove all terms that came from one source. A term another document also holds stays, under that document.
     func removeTerms(source: String) {
-        for (label, _) in vocabulary {
-            vocabulary[label]?.removeAll()
-        }
-        allTerms.removeAll()
+        loadIfNeeded()
+        guard termsBySource.removeValue(forKey: source) != nil else { return }
+        mergedVocabulary = nil
         compiledGazetteer = nil
-        Task { self.saveToDisk() }
+        saveToDisk()
     }
 
     // MARK: - Persistence
 
     private func saveToDisk() {
         do {
-            let vocabData: [String: [String]] = vocabulary.mapValues { Array($0) }
-            let data = try JSONEncoder().encode(vocabData)
+            let data = try JSONEncoder().encode(termsBySource)
             try data.write(to: gazetteersURL, options: .atomic)
-            Log.debug("[Gazetteer] Saved \(allTerms.count) terms to disk", category: .ingestion)
+            Log.debug("[Gazetteer] Saved the terms of \(termsBySource.count) sources to disk", category: .ingestion)
         } catch {
             Log.error("[Gazetteer] Failed to save: \(error.localizedDescription)", category: .ingestion)
         }
     }
 
-    private func loadFromDisk() {
+    private func loadIfNeeded() {
+        guard !isLoaded else { return }
+        isLoaded = true
         guard FileManager.default.fileExists(atPath: gazetteersURL.path) else { return }
         do {
             let data = try Data(contentsOf: gazetteersURL)
-            let vocabData = try JSONDecoder().decode([String: [String]].self, from: data)
-            vocabulary = vocabData.mapValues { Set($0) }
-            allTerms = Set(vocabulary.values.flatMap { $0.map { $0.lowercased() } })
-            Log.info("[Gazetteer] Loaded \(allTerms.count) terms from disk", category: .ingestion)
+            // The list from 5.9 and before names no source, so nothing says which of its names belong to documents that
+            // were deleted. It is removed; a term only ever matched words a question already had.
+            if (try? JSONDecoder().decode([String: [String]].self, from: data)) != nil {
+                try FileManager.default.removeItem(at: gazetteersURL)
+                return
+            }
+            termsBySource = try JSONDecoder().decode([String: [String: Set<String>]].self, from: data)
+            Log.info("[Gazetteer] Loaded the terms of \(termsBySource.count) sources from disk", category: .ingestion)
         } catch {
             Log.error("[Gazetteer] Failed to load: \(error.localizedDescription)", category: .ingestion)
         }

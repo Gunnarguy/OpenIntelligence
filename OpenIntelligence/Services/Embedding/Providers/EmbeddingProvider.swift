@@ -27,6 +27,10 @@ protocol EmbeddingProvider {
     /// Default implementation estimates based on character count if tokenizer unavailable
     func countTokens(_ text: String) -> Int
 
+    /// Waits until `countTokens` counts with the model's own tokenizer, or its load has failed. Called before texts are
+    /// cut to the model's window.
+    func waitForTokenizer() async
+
     /// Maximum safe token count (typically 510 for 512-token models after CLS/SEP)
     var maxSafeTokens: Int { get }
 
@@ -61,6 +65,9 @@ extension EmbeddingProvider {
     func countTokens(_ text: String) -> Int {
         return text.count / 3 + 2  // +2 for CLS/SEP
     }
+
+    /// A provider with no tokenizer to load has nothing to wait for.
+    func waitForTokenizer() async {}
 
     /// Default max tokens (512 - 2 for CLS/SEP)
     var maxSafeTokens: Int { 510 }

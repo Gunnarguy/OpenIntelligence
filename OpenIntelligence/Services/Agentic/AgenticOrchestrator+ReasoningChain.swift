@@ -200,6 +200,9 @@ extension AgenticOrchestrator {
         )
 
         var chainInsights: [String] = []
+        // For each finding, the note a cut-off reply carries for the reader, or "". It stays out of the prompts and goes
+        // back under a finding shown as the answer (2026-12-24: half an answer was shown with nothing to say so).
+        var findingStopNotes: [String] = []
         var totalTokens = 0
         var allSources: Set<String> = []
         var actualSessionCount = 0
@@ -477,6 +480,11 @@ extension AgenticOrchestrator {
         // Same wasted generations, different text. The early-exit checks inside the loop still
         // apply, so a chain that reaches its confidence target still stops sooner than this.
         let plannedSessions = min(effectiveMaxSessions, max(1, sessionContexts.count))
+        // One dead session is skipped; two in a row end the reading and go to the write-up (2026-12-24: the first one
+        // returned the last session's note as the whole answer).
+        let maxFailedSessionsInARow = 2
+        var failedSessionsInARow = 0
+        var aSessionReplied = false
         for sessionIndex in 0..<plannedSessions {
             let sessionNum = sessionIndex + 1
             actualSessionCount = sessionNum
@@ -676,6 +684,7 @@ extension AgenticOrchestrator {
                         // honest sufficiency signal without reintroducing the context
                         // doubling that the empty `context` guards against.
                         sourceChunks: chunks,
+                        citationOrder: routedChunks,
                         forceOnDevice: true
                     )
                     break  // Success - exit retry loop
@@ -780,12 +789,17 @@ extension AgenticOrchestrator {
                         )
                         break
                     }
-                    Log.warning(
-                        "[ReasoningChain] Session \(sessionNum) failed, terminating chain early: \(error)",
-                        category: .llm)
+                    guard Task.isCancelled || error is CancellationError else {
+                        Log.warning(
+                            "[ReasoningChain] Session \(sessionNum) failed after \(chainInsights.count) finding(s): \(error)",
+                            category: .llm)
+                        break
+                    }
+                    Log.info("[ReasoningChain] Session \(sessionNum) cancelled, ending the chain", category: .llm)
                     // Return result with what we've accumulated so far
                     return ReasoningChainResult(
-                        finalAnswer: cleanupFinalAnswer(chainInsights.last ?? "Unable to complete analysis."),
+                        finalAnswer: cleanupFinalAnswer(chainInsights.last ?? "Unable to complete analysis.")
+                            + (findingStopNotes.last ?? ""),
                         chainInsights: chainInsights,
                         totalTokens: totalTokens,
                         sessionCount: sessionNum - 1,
@@ -831,11 +845,20 @@ extension AgenticOrchestrator {
                             + "\(effectiveMaxSessions) reasoning sessions."
                     )
                 }
+                if !Task.isCancelled {
+                    failedSessionsInARow += 1
+                    if failedSessionsInARow < maxFailedSessionsInARow { continue }
+                    Log.warning(
+                        "[ReasoningChain] \(failedSessionsInARow) sessions failed in a row; writing up \(chainInsights.count) finding(s)",
+                        category: .llm)
+                    break
+                }
                 Log.warning(
                     "[ReasoningChain] Session \(sessionNum) exhausted retries, using accumulated insights",
                     category: .llm)
                 return ReasoningChainResult(
-                    finalAnswer: cleanupFinalAnswer(chainInsights.last ?? "Unable to complete analysis."),
+                    finalAnswer: cleanupFinalAnswer(chainInsights.last ?? "Unable to complete analysis.")
+                        + (findingStopNotes.last ?? ""),
                     chainInsights: chainInsights,
                     totalTokens: totalTokens,
                     sessionCount: sessionNum - 1,
@@ -851,12 +874,15 @@ extension AgenticOrchestrator {
             }
 
             totalTokens += successResponse.tokensGenerated
+            failedSessionsInARow = 0
+            aSessionReplied = true
+            let (replyText, stopNote) = RAGService.splittingStopNote(successResponse.text)
 
             // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
             // Check for early completion signal
             // If the model says "ANSWER COMPLETE" or "NOT FOUND", stop early
             // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-            let responseText = successResponse.text.uppercased()
+            let responseText = replyText.uppercased()
             let isAnswerComplete =
                 responseText.contains("ANSWER COMPLETE") || responseText.contains("NOT FOUND IN DOCUMENTS")
                 || responseText.contains("DOCUMENTS DO NOT CONTAIN")
@@ -878,18 +904,21 @@ extension AgenticOrchestrator {
             // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
             let isFinalSession = sessionIndex == config.sessionCount - 1
+            // Deep Think and Maximum write the answer in a separate step, and more sessions can follow this one.
+            let sessionIsTheAnswer =
+                isFinalSession && !reasoningPolicy.isUnlimitedMode && !reasoningPolicy.isDeepThinkMode
             let insight: String
 
             if isFinalSession {
                 // For final synthesis, extract the full answer (not truncated)
-                insight = extractFinalAnswer(from: successResponse.text)
+                insight = Self.extractFinalAnswer(from: replyText)
             } else {
                 // For intermediate sessions, extract condensed insight.
                 // Strip echoed prompt headers and invented tool-call syntax first —
                 // otherwise a contaminated insight becomes the next session's PRIOR
                 // FINDINGS and teaches the next model to produce the same thing.
                 insight = stripPromptEchoAndToolNoise(
-                    from: extractInsight(from: successResponse.text, maxLength: config.maxInsightLength),
+                    from: extractInsight(from: replyText, maxLength: config.maxInsightLength),
                     systemPrompt: systemPrompt
                 )
             }
@@ -897,7 +926,7 @@ extension AgenticOrchestrator {
             // Filter out "no new information" responses — they pollute the chain
             // and cause synthesis to include garbage like "No new information found."
             let isEmptyInsight = isUnusableInsight(insight)
-            if isEmptyInsight && !isFinalSession {
+            if isEmptyInsight && !sessionIsTheAnswer {
                 Log.debug(
                     "[ReasoningChain] Session \(sessionNum) returned empty/refusal insight — skipping", category: .llm)
                 continue
@@ -950,7 +979,7 @@ extension AgenticOrchestrator {
 
             // Parse confidence if present, or estimate based on response quality
             // Do this BEFORE appending insight so we can compare with previous insights
-            if let conf = parseConfidence(from: successResponse.text) {
+            if let conf = parseConfidence(from: replyText) {
                 if let evidenceConfidence {
                     let blendedConfidence = min(
                         (evidenceConfidence * 0.8) + (conf * 0.2), reasoningPolicy.maxConfidence)
@@ -1055,6 +1084,7 @@ extension AgenticOrchestrator {
                             // DON'T touch cumulativeConfidence — keep it at whatever it actually is
                             // The loop will exit because we'll set a flag below
                             chainInsights.append(insight)  // Save last insight before breaking
+                            findingStopNotes.append(stopNote)
                             readWindowIndices.append(contextIndex)
                             break  // Exit the session loop immediately
                         } else {
@@ -1091,23 +1121,20 @@ extension AgenticOrchestrator {
 
             // Append insight AFTER confidence check (so we compare with previous insights)
             chainInsights.append(insight)
+            findingStopNotes.append(stopNote)
             readWindowIndices.append(contextIndex)
 
             // Emit thinking step
             // Session 0 was labelled `.searching` and therefore displayed as
             // RETRIEVAL, but retrieval completed before the chain started; session 0
             // is the initial *analysis* pass over that evidence.
-            let stepType: ThinkingStep.StepType =
-                switch sessionIndex {
-                case config.sessionCount - 1: .synthesizing
-                default: .analyzing
-                }
+            let stepType: ThinkingStep.StepType = sessionIsTheAnswer ? .synthesizing : .analyzing
 
             let step = ThinkingStep(
                 id: UUID(),
                 type: stepType,
-                input: "Session \(sessionNum): \(sessionPromptDescription(sessionIndex, config.sessionCount))",
-                output: isFinalSession ? "Synthesizing final answer..." : insight,
+                input: "Session \(sessionNum): \(sessionPromptDescription(sessionIndex, sessionIsTheAnswer ? config.sessionCount : Int.max))",
+                output: sessionIsTheAnswer ? "Synthesizing final answer..." : insight,
                 tokensUsed: successResponse.tokensGenerated,
                 duration: 0.5,
                 timestamp: Date(),
@@ -1125,7 +1152,16 @@ extension AgenticOrchestrator {
         // For UNLIMITED MODE: Run a dedicated exhaustive synthesis pass
         // This ensures we get a comprehensive answer, not just the last insight
         let finalAnswer: String
-        if reasoningPolicy.isUnlimitedMode, chainInsights.count >= 3 {
+        if chainInsights.isEmpty {
+            try Task.checkCancellation()
+            guard aSessionReplied else {
+                throw LLMError.generationFailed(
+                    "The on-device model did not return a usable response across "
+                        + "\(plannedSessions) reasoning sessions."
+                )
+            }
+            finalAnswer = Self.nothingFoundAnswer
+        } else if reasoningPolicy.isUnlimitedMode, chainInsights.count >= 3 {
             Log.info(
                 "[ReasoningChain] Running exhaustive synthesis for Maximum mode (\(chainInsights.count) insights)...",
                 category: .llm)
@@ -1193,18 +1229,20 @@ extension AgenticOrchestrator {
                 Log.info(
                     "[ReasoningChain] Exhaustive synthesis: requesting up to \(synthesisMaxTokens) tokens (\(FoundationModelTokenBudget.contextSize(isAppleFMOnDevice: true)) on-device window)",
                     category: .llm)
-                let synthesisResponse = try await LLMStreamingContext.$handler.withValue(
-                    LLMStreamingContext.answerHandler
-                ) {
-                    try await ragService.generateWithProperConsent(
-                        prompt: exhaustivePrompt,
-                        context: "",
-                        systemPrompt: exhaustiveSystemPrompt,
-                        maxTokens: synthesisMaxTokens,
-                        disableTools: true,
-                        qualityMode: .maximum,
-                        sourceChunks: chunks
-                    )
+                await ragService.waitBeforeModelCallWhileInBackground("the write-up")
+                let synthesisResponse = try await writingAgainIfCutOff(ragService) {
+                    try await LLMStreamingContext.$handler.withValue(LLMStreamingContext.answerHandler) {
+                        try await ragService.generateWithProperConsent(
+                            prompt: exhaustivePrompt,
+                            context: "",
+                            systemPrompt: exhaustiveSystemPrompt,
+                            maxTokens: synthesisMaxTokens,
+                            disableTools: true,
+                            qualityMode: .maximum,
+                            sourceChunks: chunks,
+                            citationOrder: routedChunks
+                        )
+                    }
                 }
                 // Clean up the synthesis output
                 finalAnswer = cleanupFinalAnswer(synthesisResponse.text)
@@ -1215,8 +1253,9 @@ extension AgenticOrchestrator {
             } catch {
                 Log.warning(
                     "[ReasoningChain] Exhaustive synthesis failed, using last insight: \(error)", category: .llm)
-                finalAnswer = cleanupFinalAnswer(
-                    chainInsights.last ?? "Unable to synthesize answer from reasoning chain.")
+                finalAnswer =
+                    cleanupFinalAnswer(chainInsights.last ?? "Unable to synthesize answer from reasoning chain.")
+                    + (findingStopNotes.last ?? "")
             }
         } else if reasoningPolicy.isDeepThinkMode, chainInsights.count >= 2 {
             // DEEP THINK MODE: Run a synthesis pass to combine all session findings.
@@ -1253,8 +1292,9 @@ extension AgenticOrchestrator {
 
             if condensedInsights.isEmpty {
                 // All insights were empty/trivial — fall back to last one
-                finalAnswer = cleanupFinalAnswer(
-                    chainInsights.last ?? "Unable to synthesize answer from reasoning chain.")
+                finalAnswer =
+                    cleanupFinalAnswer(chainInsights.last ?? "Unable to synthesize answer from reasoning chain.")
+                    + (findingStopNotes.last ?? "")
             } else {
                 let insightsSummary = condensedInsights.enumerated()
                     .map { "[\($0.offset + 1)] \($0.element)" }
@@ -1310,7 +1350,8 @@ extension AgenticOrchestrator {
                             maxTokens: ChainSynthesisEvidence.outputReserveTokens,
                             disableTools: true,
                             qualityMode: .deepThink,
-                            sourceChunks: chunks
+                            sourceChunks: chunks,
+                            citationOrder: routedChunks
                         )
                     }
                     if response.streamCutOff {
@@ -1331,7 +1372,8 @@ extension AgenticOrchestrator {
                                 maxTokens: ChainSynthesisEvidence.outputReserveTokens,
                                 disableTools: true,
                                 qualityMode: .deepThink,
-                                sourceChunks: chunks
+                                sourceChunks: chunks,
+                                citationOrder: routedChunks
                             )
                         }
                         if response.streamCutOff {
@@ -1375,12 +1417,16 @@ extension AgenticOrchestrator {
                         "[ReasoningChain] Deep Think synthesis failed, using combined insights: \(error)",
                         category: .llm)
                     // Fallback: concatenate all non-trivial insights
-                    finalAnswer = cleanupFinalAnswer(condensedInsights.joined(separator: "\n\n"))
+                    finalAnswer =
+                        cleanupFinalAnswer(condensedInsights.joined(separator: "\n\n"))
+                        + (findingStopNotes.last { !$0.isEmpty } ?? "")
                 }
             }
         } else {
             // Standard mode: The last insight IS the final answer (session N is synthesis)
-            finalAnswer = cleanupFinalAnswer(chainInsights.last ?? "Unable to synthesize answer from reasoning chain.")
+            finalAnswer =
+                cleanupFinalAnswer(chainInsights.last ?? "Unable to synthesize answer from reasoning chain.")
+                + (findingStopNotes.last ?? "")
         }
 
         if reasoningPolicy.isUnlimitedMode {
@@ -1529,7 +1575,12 @@ extension AgenticOrchestrator {
     /// stated, some while giving it, one while its own sources held it.
     nonisolated static let noFalseAbsenceInstruction =
         "Never say a value is missing, absent or not stated when a passage above gives it."
+    /// The answer when every pass read its passages and none found anything (2026-12-24: the reader saw "Unable to
+    /// synthesize answer from reasoning chain."). `ConversationContextRules.refusesInItsOwnWords` reads it as a refusal.
+    nonisolated static let nothingFoundAnswer =
+        "I couldn't find an answer to this in the passages I read. Try asking with the document's own words."
 }
 
-/// Thrown when Deep Think's synthesis is cut off twice, so the combined findings stand in for it (5.8).
+/// Thrown when Deep Think's synthesis is cut off twice, so the combined findings stand in for it (5.8), and when a
+/// research answer is, so the answer already in hand stands.
 struct SynthesisCutOff: Error {}

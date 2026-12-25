@@ -54,6 +54,6 @@ final class PlanAskServiceTests: XCTestCase {
             XCTAssertFalse(entry.subheadline.isEmpty, "\(entry) subheadline")
             XCTAssertFalse(entry.subheadline.contains("—"), "\(entry) subheadline carries an em dash")
         }
-        XCTAssertTrue(PlanUpgradeEntryPoint.momentOfValue.subheadline.contains("You will not be asked again"))
+        XCTAssertTrue(PlanUpgradeEntryPoint.momentOfValue.subheadline.contains("You won't be asked again"))
     }
 }

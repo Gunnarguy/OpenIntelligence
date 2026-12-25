@@ -224,6 +224,10 @@ extension RAGService {
             }
             try? FileManager.default.removeItem(at: stateURL)
         }
+        // A document deleted after a rebuild of it stopped, as in `isStillStored`.
+        if let earlier = TextStreamingIngestionState.read(at: stateURL), Self.isRecordedAsDeleted(earlier.documentId) {
+            try? FileManager.default.removeItem(at: stateURL)
+        }
 
         var state: TextStreamingIngestionState
         if var saved = TextStreamingIngestionState.read(at: stateURL), saved.fileBytes == reader.count,
@@ -256,12 +260,13 @@ extension RAGService {
                     saved.committed = pending
                     saved.pending = nil
                 case .finishIndex:
-                    await SQLiteFullTextService.shared.storeChunks(
+                    let rowsStored = await SQLiteFullTextService.shared.storeChunks(
                         documentId: saved.documentId,
                         containerId: activeContainerId,
                         chunks: missingIndexRows,
                         append: true
                     )
+                    if !rowsStored { Self.oweKeywordRows(of: saved.documentId) }
                     saved.committed = pending
                     saved.pending = nil
                 case .redoPiece, .nothingPending:
@@ -333,22 +338,19 @@ extension RAGService {
         listImportedDocument(document, adjustingStoredCount: true)
         syncContainerStats(for: activeContainerId, lastIndexedAt: Date())
         noteStreamedImportFinished(in: activeContainerId)
-        await saveDocumentsToDisk()
+        guard await saveDocumentsToDisk() else {
+            Self.documentsNotRecorded.insert(document.id)
+            throw DocumentRecordNotSaved(filename: filename)
+        }
         // A library this import filled from empty: its embedding fingerprint, as in `importLargePDFStreamed` (5.7).
         if let stored = try? await db.count(), stored == state.committed.totalChunks {
             stampEmbeddingFingerprintIfAbsent(for: activeContainerId)
         }
 
-        // The document is in the catalog. The pieces, the checkpoint and the kept text go now,
-        // before the questions, which can take a while and are not worth a restart.
+        // The document is in the catalog. The pieces, the checkpoint and the kept text go now.
         documentProcessor.cleanCheckpoints(for: url)
-
-        updateIngestionItem(
-            id: trackingId, filename: filename, stage: .storing, detail: "Generating suggested questions...",
-            progress: 0.99)
-        let sample = try await db.chunks(forDocument: document.id, limit: Self.suggestedQuestionSample)
-        await SuggestedQuestionsService.shared.generateQuestionsForIngestedDocument(
-            document, chunks: sample, in: activeContainerId)
+        // As in `importLargePDFStreamed` (2026-12-24).
+        Self.deferEnrichment(of: document.id, in: activeContainerId, readInPieces: true)
 
         let committed = state.committed
         let pieces = state.totalPieces
@@ -365,18 +367,25 @@ extension RAGService {
             "[RAGService] \(filename): imported \(committed.totalChunks) chunks from \(pieces) parts in "
                 + "\(String(format: "%.0f", elapsed))s",
             category: .ingestion)
-
-        Task {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            self.removeIngestionItem(id: trackingId)
-        }
     }
 
-    /// Chunks handed to the suggested-questions step. It reads a document's opening, and a
-    /// document imported in pieces can hold tens of thousands of chunks.
-    private static let suggestedQuestionSample = 60
-
     // MARK: Pieces
+
+    /// The passages' text to embed: in the library's translation language when it has one, as a file read whole is
+    /// embedded. Through 5.9 the two streamed imports embedded the original while the questions were still translated
+    /// (found 2026-12-24). A slice at a time, so a cancel is seen between them.
+    func passageTextsForEmbedding(_ texts: [String], in libraryId: UUID) async throws -> [String] {
+        let container = await MainActor.run { self.containerService.containers.first { $0.id == libraryId } }
+        guard translationTargetLanguage(for: container) != nil else { return texts }
+        var prepared: [String] = []
+        prepared.reserveCapacity(texts.count)
+        for start in stride(from: 0, to: texts.count, by: Self.passagesInASlice) {
+            try Task.checkCancellation()
+            let slice = Array(texts[start..<min(start + Self.passagesInASlice, texts.count)])
+            prepared += await translatedTextsForEmbedding(slice, container: container)
+        }
+        return prepared
+    }
 
     private func importTextPieces(
         reader: TextPieceReader,
@@ -456,27 +465,21 @@ extension RAGService {
                 detail: "\(label): embedding \(processedChunks.count.formatted(.number)) passages",
                 progress: (fraction + pieceWeight * 0.3) * 0.96)
 
-            var textsToEmbed: [String] = []
-            textsToEmbed.reserveCapacity(processedChunks.count)
-            var passagesAtTheWindow = 0
             // Each passage carries its document and section, as on the normal import path (5.8, `passagePrefix`).
             let prefixes = metadata.map {
                 Self.passagePrefix(document: documentPrefix, sectionPath: $0.sectionPath, sectionTitle: $0.sectionTitle)
             }
-            for (index, chunk) in processedChunks.enumerated() {
-                let forEmbedding = Self.embeddingText(
-                    prefix: prefixes[index], passage: chunk.text, window: embeddingWindow,
+            /// The text a passage is embedded from: `text` is the passage, or its translation.
+            func textToEmbed(_ index: Int, _ text: String) -> (text: String, reachesWindow: Bool) {
+                Self.embeddingText(
+                    prefix: prefixes[index], passage: text, window: embeddingWindow,
                     countTokens: { containerEmbeddingService.countTokens($0) })
-                if forEmbedding.reachesWindow { passagesAtTheWindow += 1 }
-                textsToEmbed.append(forEmbedding.text)
             }
-            if passagesAtTheWindow > 0 {
-                Log.warning(
-                    "[RAGService] \(filename): \(label): \(passagesAtTheWindow) of \(processedChunks.count) passages "
-                        + "reach the embedding model's \(embeddingWindow)-token window; the vector of each covers "
-                        + "its first \(embeddingWindow) tokens and the stored text is whole",
-                    category: .ingestion)
-            }
+            await containerEmbeddingService.waitForTokenizer()
+            let originals = processedChunks.indices.map { textToEmbed($0, processedChunks[$0].text) }
+            var passagesAtTheWindow = 0
+            let translatesTo = translationTargetLanguage(
+                for: containerService.containers.first { $0.id == activeContainerId })
             // The passages are embedded a slice at a time, and each slice's vectors are written
             // beside the checkpoint as soon as they exist. A piece of the file that prompted this
             // is 3,000 to 4,000 passages and one to three minutes of embedding on an iPhone. As one
@@ -486,9 +489,12 @@ extension RAGService {
             // had embedded and goes on from there.
             let passageCount = processedChunks.count
             let vectorsURL = keptTextURL.deletingLastPathComponent().appendingPathComponent(TextPieceVectors.fileName)
+            // Made from the passages as they are, so vectors kept before a stop are found again without translating the
+            // piece a second time.
             let vectorsKey = TextPieceVectors.key(
-                pieceNumber: pieceNumber, texts: textsToEmbed, dimension: containerEmbeddingService.outputDimension,
-                providerId: providerId)
+                pieceNumber: pieceNumber,
+                texts: originals.map(\.text) + (translatesTo.map { ["translated to \($0.maximalIdentifier)"] } ?? []),
+                dimension: containerEmbeddingService.outputDimension, providerId: providerId)
             var embeddings = await TextPieceVectors.read(
                 at: vectorsURL, key: vectorsKey, dimension: containerEmbeddingService.outputDimension,
                 limit: passageCount)
@@ -503,7 +509,18 @@ extension RAGService {
             while embeddings.count < passageCount {
                 try Task.checkCancellation()
                 let sliceEnd = min(embeddings.count + Self.passagesInASlice, passageCount)
-                let slice = Array(textsToEmbed[embeddings.count..<sliceEnd])
+                var toEmbed = Array(originals[embeddings.count..<sliceEnd])
+                if translatesTo != nil {
+                    // A slice at a time, with its vectors kept: done for the whole piece first, a stop lost all of it.
+                    let places = Array(embeddings.count..<sliceEnd)
+                    let translated = try await passageTextsForEmbedding(
+                        places.map { processedChunks[$0].text }, in: activeContainerId)
+                    // A cancelled translation gives the passages back as they were.
+                    try Task.checkCancellation()
+                    toEmbed = zip(places, translated).map { textToEmbed($0, $1) }
+                }
+                passagesAtTheWindow += toEmbed.filter(\.reachesWindow).count
+                let slice = toEmbed.map(\.text)
                 let vectors = try await containerEmbeddingService.generateEmbeddings(for: slice)
                 guard vectors.count == slice.count else {
                     throw TextStreamingImportError(
@@ -524,6 +541,13 @@ extension RAGService {
                 reportSeconds += Date().timeIntervalSince(reportStarted)
             }
             let embeddingSeconds = Date().timeIntervalSince(embeddingStarted)
+            if passagesAtTheWindow > 0 {
+                Log.warning(
+                    "[RAGService] \(filename): \(label): \(passagesAtTheWindow) of \(passageCount - embeddedBefore) passages "
+                        + "reach the embedding model's \(embeddingWindow)-token window; the vector of each covers "
+                        + "its first \(embeddingWindow) tokens and the stored text is whole",
+                    category: .ingestion)
+            }
             let embeddedNow = passageCount - embeddedBefore
             if embeddedNow > 0 {
                 // Where a piece's time goes, for the trace: the rate, and how much of it was the
@@ -592,12 +616,13 @@ extension RAGService {
                 try await Task { [vectorChunks] in
                     try await db.storeBatch(chunks: vectorChunks)
                     try await db.persist()
-                    await SQLiteFullTextService.shared.storeChunks(
+                    let rowsStored = await SQLiteFullTextService.shared.storeChunks(
                         documentId: documentId,
                         containerId: activeContainerId,
                         chunks: indexChunks,
                         append: true
                     )
+                    if !rowsStored { Self.oweKeywordRows(of: documentId) }
                 }.value
             }
 
@@ -701,17 +726,23 @@ extension RAGService {
     /// For a queue item that is being discarded: if the file was part-way through an import in
     /// pieces, its committed chunks are removed. They belong to a document id that no document
     /// will have. Call it before the checkpoint folder is deleted, which is where the id is.
-    func purgeStreamedTextImport(for url: URL, containerId: UUID?) {
+    /// A large PDF's committed pages go the same way (they stayed through 5.9). Never those of a listed document: a
+    /// rebuild's checkpoint names the document's own id. Returns the removal, for a caller that must see it done: a
+    /// deleted library's stores can no longer be reached.
+    @discardableResult
+    func purgeStreamedImport(for url: URL, containerId: UUID?) -> Task<Void, Never>? {
         let fingerprint = documentProcessor.computeDocumentFingerprint(at: url)
-        let stateURL = documentProcessor.checkpointDirectoryURL(for: fingerprint)
-            .appendingPathComponent(TextStreamingIngestionState.fileName)
-        guard let state = TextStreamingIngestionState.read(at: stateURL),
-            let containerId = state.containerId ?? containerId
-        else { return }
-        Task {
+        let folder = documentProcessor.checkpointDirectoryURL(for: fingerprint)
+        let text = TextStreamingIngestionState.read(at: folder.appendingPathComponent(TextStreamingIngestionState.fileName))
+        let pages = StreamingIngestionState.read(at: folder.appendingPathComponent(StreamingIngestionState.fileName))
+        guard let documentId = text?.documentId ?? pages?.documentId,
+            let containerId = text?.containerId ?? pages?.containerId ?? containerId,
+            !documents.contains(where: { $0.id == documentId })
+        else { return nil }
+        return Task {
             do {
                 let db = try await self.dbForContainer(containerId)
-                try await self.removeStreamedTextChunks(documentId: state.documentId, from: db)
+                try await self.removeStreamedTextChunks(documentId: documentId, from: db)
                 Log.info(
                     "[RAGService] Removed the committed parts of \(url.lastPathComponent), whose import was discarded",
                     category: .ingestion)

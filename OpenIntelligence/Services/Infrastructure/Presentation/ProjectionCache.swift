@@ -42,7 +42,9 @@ final class ProjectionCache {
         store[key] = entry
     }
 
+    /// Forgets a library's map after its documents changed, and the Atlas profile kept on disk with their names.
     func invalidate(forContainer id: UUID) {
+        LibraryVisualizationEngine.shared.documentsChanged(in: id)
         lock.lock(); defer { lock.unlock() }
         store.keys.filter { $0.containerId == id }.forEach { store.removeValue(forKey: $0) }
     }

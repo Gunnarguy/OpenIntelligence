@@ -50,65 +50,76 @@ extension SettingsView {
             }
             .tour(.technicalDetails, in: Tour.settings)
 
-            Divider()
+            // The X-Ray draws nothing on a Mac, so its switches are left out there (2026-12-24).
+            #if !os(macOS)
+                Divider()
 
-            // Was "Real-time model routing and token telemetry"; the X-Ray shows neither (5.7).
-            generalToggleRow(
-                title: "Telemetry HUD",
-                subtitle: "A floating map of the chip: this app's CPU use, the work it sends to the Neural Engine and GPU, and free memory",
-                isOn: $settings.showSiliconHUD
-            )
-            .onChange(of: settings.showSiliconHUD) { _, _ in
-                Tour.used(.xray)
-                DSHaptics.toggle()
-            }
-            .tour(.xray, in: Tour.settings)
-
-            // HUD Customization (only show when HUD is enabled)
-            if settings.showSiliconHUD {
-                VStack(alignment: .leading, spacing: DSSpacing.md) {
-                    // Glow Intensity Slider
-                    VStack(alignment: .leading, spacing: DSSpacing.xs) {
-                        HStack {
-                            Text("Glow Intensity")
-                                .font(.subheadline)
-                            Spacer()
-                            Text("\(Int(settings.hudGlowIntensity * 100))%")
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(DSColors.secondaryText)
-                        }
-                        Slider(value: $settings.hudGlowIntensity, in: 0.1...1.0, step: 0.1)
-                            .tint(.accentColor)
-                            // Its name and the number shown beside it, for VoiceOver (5.7).
-                            .accessibilityLabel("Glow Intensity")
-                            .accessibilityValue("\(Int(settings.hudGlowIntensity * 100))%")
-                            .onChange(of: settings.hudGlowIntensity) { _, _ in
-                                DSHaptics.tick()
-                            }
-                    }
-
-                    // Was "Show ops count and latency"; with it on the legend shows each chip's activity and free
-                    // memory, and with it off "idle" (`HardwareTelemetryState.componentActivities`) (5.7).
-                    generalToggleRow(
-                        title: "Live Metrics", subtitle: "Show each chip's activity and free memory in the legend",
-                        isOn: $settings.hudShowMetrics
-                    )
-                    .onChange(of: settings.hudShowMetrics) { _, _ in DSHaptics.toggle() }
-
-                    generalToggleRow(
-                        title: "Taptic Engine", subtitle: "Show haptic motor activity on HUD",
-                        isOn: $settings.hudShowTaptic
-                    )
-                    .onChange(of: settings.hudShowTaptic) { _, _ in DSHaptics.toggle() }
-
-                    // X-Ray labels (5.8): the chip's name and "Taptic Engine" in the outlines' corners.
-                    generalToggleRow(
-                        title: "Labels", subtitle: "Name what is working on the X-Ray", isOn: $settings.hudShowLabels
-                    )
-                    .onChange(of: settings.hudShowLabels) { _, _ in DSHaptics.toggle() }
+                // Was "Real-time model routing and token telemetry"; the X-Ray shows neither (5.7).
+                generalToggleRow(
+                    title: "Telemetry HUD",
+                    subtitle: "A floating map of the chip: this app's CPU use, the work it sends to the Neural Engine and GPU, and free memory",
+                    isOn: $settings.showSiliconHUD
+                )
+                .onChange(of: settings.showSiliconHUD) { _, _ in
+                    Tour.used(.xray)
+                    DSHaptics.toggle()
                 }
-                .padding(.leading, DSSpacing.lg)
-            }
+                .tour(.xray, in: Tour.settings)
+
+                // HUD Customization (only show when HUD is enabled)
+                if settings.showSiliconHUD {
+                    VStack(alignment: .leading, spacing: DSSpacing.md) {
+                        if xrayOutlinesChip {
+                            // Glow Intensity Slider
+                            VStack(alignment: .leading, spacing: DSSpacing.xs) {
+                                HStack {
+                                    Text("Glow Intensity")
+                                        .font(.subheadline)
+                                    Spacer()
+                                    Text("\(Int(settings.hudGlowIntensity * 100))%")
+                                        .font(.caption.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(DSColors.secondaryText)
+                                }
+                                Slider(value: $settings.hudGlowIntensity, in: 0.1...1.0, step: 0.1)
+                                    .tint(.accentColor)
+                                    // Its name and the number shown beside it, for VoiceOver (5.7).
+                                    .accessibilityLabel("Glow Intensity")
+                                    .accessibilityValue("\(Int(settings.hudGlowIntensity * 100))%")
+                                    .onChange(of: settings.hudGlowIntensity) { _, _ in
+                                        DSHaptics.tick()
+                                    }
+                            }
+                        }
+
+                        // Was "Show ops count and latency"; with it on the legend shows each chip's activity and free
+                        // memory, and with it off the chip's name alone (`HardwareTelemetryState.componentActivities`).
+                        generalToggleRow(
+                            title: "Live Metrics", subtitle: "Show each chip's activity and free memory in the legend",
+                            isOn: $settings.hudShowMetrics
+                        )
+                        .onChange(of: settings.hudShowMetrics) { _, _ in DSHaptics.toggle() }
+
+                        // The legend's own test for its Taptic count, which an iPhone with no board layout shows too;
+                        // an iPad has no Taptic Engine (2026-12-24).
+                        if UIDevice.current.userInterfaceIdiom == .phone {
+                            generalToggleRow(
+                                title: "Taptic Engine", subtitle: "Show haptic motor activity on HUD",
+                                isOn: $settings.hudShowTaptic
+                            )
+                            .onChange(of: settings.hudShowTaptic) { _, _ in DSHaptics.toggle() }
+                        }
+
+                        if xrayOutlinesChip {
+                            // X-Ray labels (5.8): the chip's name and "Taptic Engine" in the outlines' corners.
+                            generalToggleRow(
+                                title: "Labels", subtitle: "Name what is working on the X-Ray", isOn: $settings.hudShowLabels
+                            )
+                            .onChange(of: settings.hudShowLabels) { _, _ in DSHaptics.toggle() }
+                        }
+                    }
+                    .padding(.leading, DSSpacing.lg)
+                }
+            #endif
 
             #if os(macOS)
                 Divider()
@@ -123,6 +134,14 @@ extension SettingsView {
             #endif
         }
     }
+
+    #if !os(macOS)
+        /// Whether the X-Ray has anything to outline on this device; Glow Intensity and Labels change only outlines.
+        private var xrayOutlinesChip: Bool {
+            let layout = DeviceComponentLayout.current
+            return layout.socPlacement != nil || layout.tapticRect != nil
+        }
+    #endif
 
     /// One row of the General page: name, a line under it, and the switch.
     private func generalToggleRow(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
@@ -218,7 +237,7 @@ extension SettingsView {
                         Text("Send Feedback")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(DSColors.primaryText)
-                        Text("Provide feedback to improve the experience")
+                        Text("Opens an email to the developer")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -248,7 +267,7 @@ extension SettingsView {
                         Text("Share with Friends")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(DSColors.primaryText)
-                        Text("Recommend OpenIntelligence to others")
+                        Text("Opens the share sheet with the App Store link")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -272,7 +291,7 @@ extension SettingsView {
 
     private func shareApp() {
         let items: [Any] = [
-            "I'm using OpenIntelligence for private, on-device AI and RAG search. Check it out on the App Store!",
+            "I use OpenIntelligence to ask questions about my own documents on my device. It shows the passage each answer came from.",
             OpenIntelligenceLinks.sharedAppStoreURL
         ]
         
@@ -281,9 +300,10 @@ extension SettingsView {
         let activityVC = UIActivityViewController(
             activityItems: PreviewedShareItem.items(items, preview: .app), applicationActivities: nil)
         
-        // Setup popover for iPad support
-        if let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-           let rootVC = windowScene.windows.first?.rootViewController {
+        // Setup popover for iPad support. The window in front: `connectedScenes` is a set, in no order.
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        if let windowScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first,
+           let rootVC = (windowScene.keyWindow ?? windowScene.windows.first)?.rootViewController {
             
             // For iPad compatibility
             if let popover = activityVC.popoverPresentationController {
@@ -307,33 +327,5 @@ extension SettingsView {
             picker.show(relativeTo: .zero, of: contentView, preferredEdge: .minY)
         }
         #endif
-    }
-
-    // MARK: - Helpers
-
-    func updatePipelineStages() {
-        pipelineStages = [
-            ModelPipelineStage(
-                name: "Embedding",
-                role: .primary,
-                detail: "Native FoundationModels Embeddings",
-                status: .active,
-                icon: "rectangle.3.group"
-            ),
-            ModelPipelineStage(
-                name: "Retrieval",
-                role: .primary,
-                detail: "Hybrid Vector + BM25",
-                status: .active,
-                icon: "magnifyingglass"
-            ),
-            ModelPipelineStage(
-                    name: "Generation",
-                    role: .primary,
-                    detail: settings.selectedModel.displayName,
-                    status: deviceCapabilities.supportsFoundationModels ? .active : .unavailable(reason: "Not available"),
-                    icon: "text.bubble"
-                )
-        ]
     }
 }

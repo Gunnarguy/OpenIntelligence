@@ -76,7 +76,15 @@ struct LiveFoundationModelCapabilityProvider: FoundationModelCapabilityProviding
                 reason = nil
             case let .unavailable(unavailableReason):
                 available = false
-                reason = String(describing: unavailableReason)
+                // Settings shows this line as it is (2026-12-24: it read "deviceNotEligible").
+                switch unavailableReason {
+                case .deviceNotEligible:
+                    reason = "This device can't use Private Cloud Compute."
+                case .systemNotReady:
+                    reason = "Private Cloud Compute isn't ready yet. Try again later."
+                @unknown default:
+                    reason = "Private Cloud Compute isn't available right now."
+                }
             }
             let pccContextSize = try? await pcc.contextSize
             return FoundationModelCapabilitySnapshot(

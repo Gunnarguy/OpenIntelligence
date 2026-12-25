@@ -133,15 +133,114 @@ extension RAGService {
     func localIndexSyncFingerprint(for documents: [Document]) -> String {
         documents
             .sorted { $0.id.uuidString < $1.id.uuidString }
-            .map { document in
-                let containerComponent = document.containerId?.uuidString ?? "none"
-                let pathComponent = document.storageRelativePath ?? document.filename
-                let hashComponent = document.fileHash ?? "nohash"
-                let addedAtComponent = String(format: "%.0f", document.addedAt.timeIntervalSince1970)
-                return
-                    "\(document.id.uuidString)|\(containerComponent)|\(document.totalChunks)|\(pathComponent)|\(hashComponent)|\(addedAtComponent)"
-            }
+            .map(Self.localIndexSyncEntry)
             .joined(separator: ";")
+    }
+
+    /// One document's part of `localIndexSyncFingerprint`.
+    nonisolated static func localIndexSyncEntry(for document: Document) -> String {
+        let containerComponent = document.containerId?.uuidString ?? "none"
+        let pathComponent = document.storageRelativePath ?? document.filename
+        let hashComponent = document.fileHash ?? "nohash"
+        let addedAtComponent = String(format: "%.0f", document.addedAt.timeIntervalSince1970)
+        return
+            "\(document.id.uuidString)|\(containerComponent)|\(document.totalChunks)|\(pathComponent)|\(hashComponent)|\(addedAtComponent)"
+    }
+
+    /// What the keyword index still has to take in after the list changed on another device: the ids of the documents
+    /// that came or changed, and `keywordLeftovers` while the rows of documents no longer listed are to be removed.
+    /// Kept on the device, so a pass cut short goes on where it stopped (2026-12-24).
+    @MainActor static var keywordIndexOwed: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: "keywordIndexOwed") ?? []) }
+        set {
+            if newValue.isEmpty {
+                UserDefaults.standard.removeObject(forKey: "keywordIndexOwed")
+            } else {
+                UserDefaults.standard.set(newValue.sorted(), forKey: "keywordIndexOwed")
+            }
+        }
+    }
+    nonisolated static let keywordLeftovers = "leftovers"
+    /// Documents whose rows could not be written this launch (a full disk). The next launch tries them again.
+    @MainActor static var keywordWritesFailed: Set<String> = []
+    /// Documents with no passages in their library's store when a pass looked, by library, with the files the store was
+    /// read from then. They stay owed, and no pass looks again until those files change or the app is opened again.
+    @MainActor static var keywordPassagesMissing: [UUID: (files: [String: String]?, documents: Set<String>)] = [:]
+
+    /// Notes what `documents` changes for the keyword index and says whether a pass has something to do. Through 5.9 one
+    /// document from another device had every document of every library written again (2026-12-24).
+    @MainActor
+    func keywordIndexIsOwed(for documents: [Document]) -> Bool {
+        let fingerprint = localIndexSyncFingerprint(for: documents)
+        if fingerprint != lastLocalIndexSyncFingerprint {
+            Self.keywordIndexOwed.formUnion(
+                Self.documentsChanged(in: documents, since: lastLocalIndexSyncFingerprint).map(\.uuidString)
+                    + [Self.keywordLeftovers])
+            lastLocalIndexSyncFingerprint = fingerprint
+        }
+        return Self.keywordIndexOwed.contains(Self.keywordLeftovers) || !keywordRowsToWrite(for: documents).isEmpty
+    }
+
+    /// The owed documents a pass can write now. The others wait: their import hasn't ended, their library isn't on this
+    /// device yet, or their passages aren't (`keywordPassagesMissing`).
+    @MainActor
+    func keywordRowsToWrite(for documents: [Document]) -> Set<String> {
+        let owed = Self.keywordIndexOwed.subtracting(Self.keywordWritesFailed)
+        guard !owed.isEmpty else { return [] }
+        let libraries = containerService.containers.map(\.id)
+        let listed = Set(libraries)
+        let unchanged = Self.keywordPassagesMissing.filter { library, missing in
+            let files =
+                vectorRouter.hasStore(for: library)
+                ? vectorRouter.filesLastRead(for: library) : VectorStoreRouter.diskSignature(for: library)
+            return files == missing.files
+        }
+        return Set(
+            documents.compactMap { document -> String? in
+                let id = document.id.uuidString
+                guard owed.contains(id), let library = document.containerId ?? libraries.first, listed.contains(library)
+                else { return nil }
+                return unchanged[library]?.documents.contains(id) == true ? nil : id
+            })
+    }
+
+    /// Notes that a library's store, as read from `files`, holds no passages of these documents.
+    @MainActor
+    private static func waitForPassages(of documents: [UUID], in library: UUID, files: [String: String]?) {
+        guard !documents.isEmpty else { return }
+        let before = keywordPassagesMissing[library].flatMap { $0.files == files ? $0.documents : nil } ?? []
+        keywordPassagesMissing[library] = (files: files, documents: before.union(documents.map(\.uuidString)))
+    }
+
+    /// The documents whose entry is not in an earlier `localIndexSyncFingerprint`: every one when there is none.
+    nonisolated static func documentsChanged(in documents: [Document], since fingerprint: String?) -> Set<UUID> {
+        guard let fingerprint else { return Set(documents.map(\.id)) }
+        let before = Set(fingerprint.split(separator: ";"))
+        return Set(
+            documents.filter { document in
+                let entry = localIndexSyncEntry(for: document)
+                // A file's name can hold the separator.
+                return !before.contains(entry[...]) && !(entry.contains(";") && fingerprint.contains(entry))
+            }.map(\.id))
+    }
+
+    /// Has the next pass write a document's rows, for an import or a rebuild that could not.
+    @MainActor
+    static func oweKeywordRows(of documentId: UUID) {
+        keywordIndexOwed.insert(documentId.uuidString)
+    }
+
+    /// Whether this launch has looked for keyword text that 5.9 or an earlier version stored.
+    @MainActor private static var keywordTextLookedAt = false
+
+    /// Has the keyword index take in Chinese, Japanese and Thai text again, word by word, where 5.9 or an earlier version
+    /// stored it (`SQLiteFullTextService.splitStoredText`). For every library at once, beside whatever else runs, and
+    /// one time a launch: a pass that was cut short goes on at the next.
+    @MainActor
+    private func splitStoredKeywordText() {
+        guard !Self.keywordTextLookedAt else { return }
+        Self.keywordTextLookedAt = true
+        Task.detached(priority: .utility) { await SQLiteFullTextService.shared.splitStoredText() }
     }
 
     /// Decide whether a library can answer semantically, and surface it if not.
@@ -161,11 +260,15 @@ extension RAGService {
     /// `enqueueSelfHealingRebuild` was never called once.
     @MainActor
     func evaluateSemanticIndexHealth(for containerId: UUID) async {
+        splitStoredKeywordText()
         let documentCount = documentsForContainer(containerId).count
         guard documentCount > 0 else {
             librariesNeedingIndexRebuild.remove(containerId)
             return
         }
+        // Before anything is marked as tried this launch, or a repair refused now would wait for the next launch. Asked
+        // again before each repair below, since the import can start there while this reads the store.
+        guard !waitsForAnotherDevicesImport(into: containerId) else { return }
 
         guard let container = containerService.containers.first(where: { $0.id == containerId }) else {
             return
@@ -202,6 +305,7 @@ extension RAGService {
         }
 
         if indexedChunkCount == 0 {
+            guard !waitsForAnotherDevicesImport(into: containerId) else { return }
             VerificationJournal.record(
                 "index.health", .failed,
                 ["library": VerificationJournal.anon(containerId), "result": "emptyStore",
@@ -265,6 +369,7 @@ extension RAGService {
         let sample = await db.getEmbeddings(forIndices: Self.sampleIndices(count: passageCount))
         let sampleMs = Int(Date().timeIntervalSince(started) * 1000)
         if Self.vectorsLookEmpty(sample) {
+            guard !waitsForAnotherDevicesImport(into: containerId) else { return }
             Log.warning(
                 "[RAGService] Library \(containerId): \(EmbeddingVectorCheck.unusableCount(sample)) of \(sample.count) "
                     + "sampled vectors are empty, so it can't be searched by meaning; re-embedding it.",
@@ -288,7 +393,7 @@ extension RAGService {
             records = try await db.passageRecords()
         } catch {
             // Not proven missing, the same rule as the count above.
-            librariesNeedingIndexRebuild.remove(containerId)
+            settleRebuildBanner(for: containerId)
             return
         }
         if await storedVectorsAreAnotherModels(in: container, db: db, records: records) {
@@ -312,9 +417,10 @@ extension RAGService {
                 "documents": "\(eligible.count)", "passages": "\(passageCount)", "missing": "\(missing.count)",
                 "sampleMs": "\(sampleMs)", "recordsMs": "\(recordsMs)"])
         guard !missing.isEmpty else {
-            librariesNeedingIndexRebuild.remove(containerId)
+            settleRebuildBanner(for: containerId)
             return
         }
+        guard !waitsForAnotherDevicesImport(into: containerId) else { return }
         Log.warning(
             "[RAGService] Library \(containerId): \(missing.count) document(s) have no passages in the store, "
                 + "so search can't find them: \(missing.map(\.filename).joined(separator: ", ")). Rebuilding those.",
@@ -341,10 +447,11 @@ extension RAGService {
     /// Once a launch per library, and not at all once a check under this model revision found the live model's
     /// vectors. The documents that fail are re-embedded in place, through the self-healing queue, so the person's Stop
     /// holds (`isSelfHealingSuppressed`); a repair runs once per model revision, and if the vectors still don't match
-    /// afterwards the library shows its rebuild banner instead (`StoredVectorModelCheck.repairAction`). At most
-    /// `modelCheckDocumentLimit` documents are sampled, spread across the library. A library that translates before
-    /// embedding is skipped: its vectors were made from the translation, which is not stored, so its passages' own
-    /// text would read as another model's.
+    /// afterwards the library shows its rebuild banner instead (`StoredVectorModelCheck.repairAction`). Every document
+    /// is sampled: through 5.9 at most 64 were, always the same ones, so a rebuild the app closed in the middle of was
+    /// called finished once those 64 passed and the rest kept the old model's vectors (found 2026-12-24). A library
+    /// that translates before embedding is skipped: its vectors were made from the translation, which is not stored, so
+    /// its passages' own text would read as another model's.
     @MainActor
     @discardableResult
     func storedVectorsAreAnotherModels(
@@ -353,20 +460,32 @@ extension RAGService {
     ) async -> Bool {
         let key = "model:\(container.id.uuidString)"
         let revision = EmbeddingService.sharedCoreMLProvider.modelRevision
+        // A library of more than 64 documents that 5.9 or earlier called checked is checked once more, whole.
+        let wholeKey = Self.modelCheckedWholeKey(container.id)
+        let checkedInPart =
+            Set(records.map(\.documentId)).count > Self.modelCheckDocumentLimit
+            && defaults.string(forKey: wholeKey) != revision
         // A rebuild under way holds both models' vectors until it ends; the next launch checks again.
         guard !indexRepairsTriedThisLaunch.contains(key), !records.isEmpty, !isProcessing,
             !pendingReembedContainerIds.contains(container.id), !pendingSelfHealingContainerIds.contains(container.id),
             container.embeddingProviderId == EmbeddingProviderDefaults.coreML,
             translationTargetLanguage(for: container) == nil,
-            StoredVectorModelCheck.checkIsDue(library: container.id, revision: revision, defaults: defaults)
+            checkedInPart
+                || StoredVectorModelCheck.checkIsDue(library: container.id, revision: revision, defaults: defaults)
         else { return false }
         indexRepairsTriedThisLaunch.insert(key)
 
         let ids = Self.modelCheckCandidateIds(from: records)
         guard let candidates = try? await db.chunks(withIDs: ids) else { return false }
         let service = await resolveEmbeddingContext(preferredContainerId: container.id).service
-        let fitting = candidates.filter {
-            service.countTokens(StoredVectorModelCheck.embeddedText(of: $0)) <= service.maxSafeTokens
+        await service.waitForTokenizer()
+        // A large library has thousands of these, counted on the main thread, so the screen gets its turn between them.
+        var fitting: [DocumentChunk] = []
+        for (place, candidate) in candidates.enumerated() {
+            if place % 100 == 99 { await Task.yield() }
+            if service.countTokens(StoredVectorModelCheck.embeddedText(of: candidate)) <= service.maxSafeTokens {
+                fitting.append(candidate)
+            }
         }
         guard
             let sample = StoredVectorModelCheck.sample(
@@ -374,16 +493,27 @@ extension RAGService {
             !sample.isEmpty
         else { return false }
         let stored = await db.getEmbeddings(forChunkIDs: sample.map(\.id))
-        guard let fresh = try? await service.generateEmbeddings(for: sample.map(StoredVectorModelCheck.embeddedText))
-        else { return false }
+        // In slices, so a question asked meanwhile does not wait for all of them.
+        var fresh: [[Float]] = []
+        for start in stride(from: 0, to: sample.count, by: 64) {
+            let slice = sample[start..<min(start + 64, sample.count)].map { StoredVectorModelCheck.embeddedText(of: $0) }
+            guard let vectors = try? await service.generateEmbeddings(for: slice) else { return false }
+            fresh += vectors
+        }
         let verdict = StoredVectorModelCheck.documentsWithAnotherModelsVectors(
             sample: sample, stored: stored, fresh: fresh)
+        // Before the repair is recorded as made: one refused after that left the library with its banner for good.
+        guard !waitsForAnotherDevicesImport(into: container.id) else {
+            indexRepairsTriedThisLaunch.remove(key)
+            return true
+        }
         let action = StoredVectorModelCheck.repairAction(
             failing: verdict?.failing, library: container.id, revision: revision,
             repairsSuppressed: isSelfHealingSuppressed(for: container.id), defaults: defaults)
         if let verdict {
             if verdict.failing.isEmpty {
                 librariesWithAnotherModelsVectors.remove(container.id)
+                if checkedInPart { defaults.set(revision, forKey: wholeKey) }
             } else {
                 librariesWithAnotherModelsVectors.insert(container.id)
             }
@@ -421,17 +551,21 @@ extension RAGService {
         }
     }
 
-    /// Most documents the model check samples in one library.
+    /// The most documents the model check sampled in one library through 5.9.
     nonisolated static let modelCheckDocumentLimit = 64
 
+    /// Where a larger library's whole check is recorded, by model revision.
+    nonisolated static func modelCheckedWholeKey(_ library: UUID) -> String {
+        "storedVectorModelCheck.whole.\(library.uuidString)"
+    }
+
     /// Up to three passages of each document, spread through it, for the model check to read and pick one testable
-    /// passage from; at most `modelCheckDocumentLimit` documents, spread across the library (5.8).
+    /// passage from (5.8).
     nonisolated static func modelCheckCandidateIds(from records: [PassageRecord], perDocument: Int = 3) -> [UUID] {
         var byDocument: [UUID: [PassageRecord]] = [:]
         for record in records { byDocument[record.documentId, default: []].append(record) }
         let documents = byDocument.keys.sorted { $0.uuidString < $1.uuidString }
-        let picked = sampleIndices(count: documents.count, limit: modelCheckDocumentLimit).map { documents[$0] }
-        return picked.flatMap { document -> [UUID] in
+        return documents.flatMap { document -> [UUID] in
             let ordered = (byDocument[document] ?? []).sorted { $0.chunkIndex < $1.chunkIndex }
             let positions = Set((0..<perDocument).map { ordered.count * $0 / perDocument }).sorted()
             return positions.filter { $0 < ordered.count }.map { ordered[$0].id }
@@ -459,6 +593,7 @@ extension RAGService {
             let sample = StoredVectorModelCheck.sample(of: chunks, documentIds: documentIds)
         else { return false }
         let texts = sample.map(StoredVectorModelCheck.embeddedText)
+        await service.waitForTokenizer()
         // A passage that was cut to fit the model was embedded from other text than this.
         guard texts.allSatisfy({ service.countTokens($0) <= service.maxSafeTokens }) else { return false }
         let stored = await db.getEmbeddings(forChunkIDs: sample.map(\.id))
@@ -615,17 +750,95 @@ extension RAGService {
     /// back into the same silent state the next time its vectors went missing.
     @MainActor
     func rebuildSemanticIndex(for containerId: UUID) {
+        if !documentsLeftOnOldSettings(in: containerId).isEmpty { Self.askedToFinishNewSettings.insert(containerId) }
         clearSelfHealingSuppression(for: containerId)
         librariesNeedingIndexRebuild.remove(containerId)
         Log.info(
             "[RAGService] Manual index rebuild requested for container \(containerId); automatic self-healing re-armed.",
             category: .ingestion
         )
-        enqueueSelfHealingRebuild(for: containerId)
+        enqueueSelfHealingRebuild(for: containerId, askedByPerson: true)
     }
 
+    /// Whether another of the person's devices is importing into a library. Its documents can be listed here before
+    /// their passages arrive, so nothing here rebuilds them on its own meanwhile (2026-12-24).
     @MainActor
-    private func enqueueSelfHealingRebuild(for containerId: UUID, onlyDocuments: Set<UUID>? = nil) {
+    func isAnotherDeviceImporting(into containerId: UUID) -> Bool {
+        if Self.librariesImportedElsewhere.contains(containerId) { return true }
+        let device = WorkspaceSyncService.currentDeviceID()
+        let firstLibrary = containerService.containers.first?.id
+        return ingestionItems.contains { item in
+            !item.stage.isTerminal && Self.isAnotherDevicesItem(item, device: device)
+                && (item.containerId ?? firstLibrary) == containerId
+        }
+    }
+
+    /// The libraries the saved queue last read says another device imports into. Its rows are not all in
+    /// `ingestionItems`: one whose file is only there, or that the person closed here, is left out (2026-12-24).
+    @MainActor static var librariesImportedElsewhere: Set<UUID> = []
+
+    /// Libraries whose check was put off for another device's import, until one runs.
+    @MainActor static var healthChecksPutOff: Set<UUID> = []
+
+    /// Whether a library's check or repair waits because another device is importing into it. Remembers one put off, for
+    /// `checkAgainAfterAnotherDevicesImport`.
+    @MainActor
+    private func waitsForAnotherDevicesImport(into containerId: UUID) -> Bool {
+        guard isAnotherDeviceImporting(into: containerId) else {
+            Self.healthChecksPutOff.remove(containerId)
+            return false
+        }
+        Self.healthChecksPutOff.insert(containerId)
+        return true
+    }
+
+    /// Checks the open library once another device's import into it has ended, if that put its check off; another library
+    /// is checked when it is opened. Two minutes later, because iCloud can bring the queue, a small file, before the
+    /// passages, and a check in between would rebuild what is on its way.
+    @MainActor
+    func checkAgainAfterAnotherDevicesImport() {
+        let library = containerService.activeContainerId
+        guard Self.healthChecksPutOff.contains(library), !isAnotherDeviceImporting(into: library) else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(120))
+            guard let self, self.containerService.activeContainerId == library, Self.healthChecksPutOff.contains(library)
+            else { return }
+            await self.evaluateSemanticIndexHealth(for: library)
+        }
+    }
+
+    /// Libraries whose Rebuild button was pressed while a rebuild for new settings was unfinished
+    /// (`documentsOwedNewSettings`): the next pass finishes that one.
+    @MainActor private static var askedToFinishNewSettings: Set<UUID> = []
+
+    /// Cuts the documents a stopped rebuild left out to the library's settings, when the person asked for it and the
+    /// library has nothing worse to repair. False leaves the library to the usual repair.
+    @MainActor
+    private func finishNewSettings(in containerId: UUID) async throws -> Bool {
+        guard Self.askedToFinishNewSettings.remove(containerId) != nil,
+            !modelChangeRebuildContainerIds.contains(containerId),
+            let container = containerService.containers.first(where: { $0.id == containerId }),
+            let passages = try? await vectorRouter.db(for: container).count(), passages > 0
+        else { return false }
+        let owed = documentsLeftOnOldSettings(in: containerId)
+        guard !owed.isEmpty else { return false }
+        try await reembedDocuments(in: containerId, reason: "Finishing the rebuild", onlyDocumentIds: owed)
+        // Whatever else the library needs shows now that this is done.
+        await evaluateSemanticIndexHealth(for: containerId)
+        return true
+    }
+
+    /// - Parameter askedByPerson: their own Rebuild, which runs while another device imports too.
+    @MainActor
+    private func enqueueSelfHealingRebuild(
+        for containerId: UUID, onlyDocuments: Set<UUID>? = nil, askedByPerson: Bool = false
+    ) {
+        if !askedByPerson, waitsForAnotherDevicesImport(into: containerId) {
+            Log.info(
+                "[RAGService] Library \(containerId): another device is importing into it, so it is not rebuilt now",
+                category: .ingestion)
+            return
+        }
         guard !isSelfHealingSuppressed(for: containerId) else {
             // Suppressed, and previously that meant silently giving up: the
             // library kept its documents, kept its text index, and permanently
@@ -679,6 +892,7 @@ extension RAGService {
             let onlyDocuments = selfHealingDocumentIds.removeValue(forKey: containerId)
             guard !isSelfHealingSuppressed(for: containerId) else { continue }
             do {
+                if onlyDocuments == nil, try await finishNewSettings(in: containerId) { continue }
                 try await reembedDocuments(
                     in: containerId,
                     reason: onlyDocuments == nil
@@ -700,7 +914,7 @@ extension RAGService {
                     )
                     // Repaired — take the banner down.
                     await MainActor.run {
-                        self.librariesNeedingIndexRebuild.remove(containerId)
+                        self.settleRebuildBanner(for: containerId)
                     }
                     VerificationJournal.record(
                         "rebuild.selfHeal", .ok,
@@ -717,7 +931,7 @@ extension RAGService {
                 // the only thing that gets a user out of this state short of deleting the library.
                 if case .rebuildBlockedByQueue(let blocked) = error {
                     await MainActor.run {
-                        self.librariesNeedingIndexRebuild.insert(containerId)
+                        _ = self.librariesNeedingIndexRebuild.insert(containerId)
                     }
                     VerificationJournal.record(
                         "rebuild.selfHeal", .failed,
@@ -743,7 +957,36 @@ extension RAGService {
         }
     }
 
-    func rebuildLocalSearchIndexesFromCanonicalState(documents: [Document]) async -> Bool {
+    /// Whether an import or a rebuild is running or waiting its turn. A paused one is not, nor another device's.
+    @MainActor
+    var isImportRunning: Bool {
+        ingestionItems.contains { !$0.stage.isTerminal && $0.stage != .paused && !Self.isAnotherDevicesItem($0) }
+    }
+
+    /// Whether passages may be stored for a document that is not listed yet: an import in the queue, or one with no row
+    /// there (a file attached in Chat).
+    @MainActor
+    private var isStoringUnlistedPassages: Bool { isImportRunning || !ingestionModeHolders.isEmpty }
+
+    /// Writes the keyword index again from the stored passages: every document, or with `onlyOwed` the ones
+    /// `keywordIndexOwed` names.
+    /// - Returns: false when it did not run or a document could not be written.
+    func rebuildLocalSearchIndexesFromCanonicalState(documents: [Document], onlyOwed: Bool = false) async -> Bool {
+        guard await MainActor.run(body: { !self.isStoringUnlistedPassages }) else {
+            Log.info("[RAGService] An import is running, so the keyword index is not rebuilt now", category: .ingestion)
+            return false
+        }
+        let owed: Set<String>? = await MainActor.run {
+            guard onlyOwed else { return nil }
+            // A paused import's document is listed when it ends.
+            let known = documents.map(\.id) + self.documents.map(\.id) + self.documentProcessor.unfinishedImportDocumentIds()
+            Self.keywordIndexOwed.formIntersection(known.map(\.uuidString) + [Self.keywordLeftovers])
+            return self.keywordRowsToWrite(for: documents)
+                .union(Self.keywordIndexOwed.intersection([Self.keywordLeftovers]))
+        }
+        let removesLeftovers = owed?.contains(Self.keywordLeftovers) ?? true
+        var leftoversStay = false
+        var allWritten = true
         let snapshot = await MainActor.run {
             (self.containerService.containers, self.containerService.containers.first?.id)
         }
@@ -756,8 +999,12 @@ extension RAGService {
                     (document.containerId ?? defaultContainerId) == container.id
                 }
                 guard !containerDocuments.isEmpty else { continue }
+                let documentsToWrite = containerDocuments.filter { owed?.contains($0.id.uuidString) ?? true }
+                guard removesLeftovers || !documentsToWrite.isEmpty else { continue }
 
                 let database = await MainActor.run { self.vectorRouter.db(for: container) }
+                // Asked before the store is, so passages that arrive meanwhile are not taken for missing.
+                let files = await MainActor.run { self.vectorRouter.filesLastRead(for: container.id) }
                 // Which documents the store holds is read from its records, and each document's
                 // passages are read when its turn comes (5.7). Through 5.6 every passage of the
                 // library was read first and held while its index was rebuilt.
@@ -792,21 +1039,39 @@ extension RAGService {
                         // `enqueueSelfHealingRebuild` clears the flag again on
                         // success, so a library that repairs itself shows the
                         // banner only briefly, and one that cannot keeps it.
-                        self.librariesNeedingIndexRebuild.insert(containerId)
-                        self.enqueueSelfHealingRebuild(for: containerId)
+                        //
+                        // Not while another device imports into it: the passages are on their way.
+                        if !self.isAnotherDeviceImporting(into: containerId) {
+                            self.librariesNeedingIndexRebuild.insert(containerId)
+                            self.enqueueSelfHealingRebuild(for: containerId)
+                        }
+                        // They stay owed: the rebuild can be held off, stopped, or write their vectors only.
+                        Self.waitForPassages(of: containerDocuments.map(\.id), in: containerId, files: files)
                     }
                     continue
                 }
 
-                await SQLiteFullTextService.shared.deleteContainer(containerId: container.id)
-                await SQLiteFullTextService.shared.deleteChunksForContainer(containerId: container.id)
-
                 let storedDocumentIDs = Set(storedRecords.map(\.documentId))
 
-                // Clean up orphaned vector database chunks for documents no longer in the metadata catalog
-                let containerDocIDs = Set(containerDocuments.map(\.id))
-                for docID in storedDocumentIDs {
-                    if !containerDocIDs.contains(docID) {
+                // Clean up what is stored for documents no longer in the metadata catalog. Not the pages of a large
+                // import that stopped part-way, which goes on after them, and nothing at all while a list that could
+                // not be read is kept (2026-12-24). What is stored is read first, and then in one step whether an
+                // import is running and what is listed: an import that began since brings a new id, one still running
+                // stops the removal, and one that has ended is listed.
+                if removesLeftovers, !UnreadableList.isKept(documentsStorageURL) {
+                    let stored = storedDocumentIDs.union(
+                        await SQLiteFullTextService.shared.documentIds(inContainer: container.id))
+                    let known: Set<UUID>? = await MainActor.run {
+                        guard !self.isStoringUnlistedPassages else { return nil }
+                        return self.documentProcessor.unfinishedImportDocumentIds()
+                            .union(containerDocuments.map(\.id)).union(self.documents.map(\.id))
+                            .union(self.pendingRemovals.flatMap { $0.documents.map(\.id) })
+                    }
+                    if known == nil { leftoversStay = true }
+                    for docID in known.map({ stored.subtracting($0) }) ?? [] {
+                        await SQLiteFullTextService.shared.delete(for: docID)
+                        await SQLiteFullTextService.shared.deleteChunks(for: docID)
+                        guard storedDocumentIDs.contains(docID) else { continue }
                         Log.info(
                             "[RAGService] Wiping orphaned vector database chunks for document \(docID) in container \(container.id)",
                             category: .ingestion)
@@ -817,16 +1082,40 @@ extension RAGService {
                     }
                 }
 
-                for document in containerDocuments {
-                    guard storedDocumentIDs.contains(document.id) else { continue }
+                var withoutPassages: [UUID] = []
+                for document in documentsToWrite {
+                    guard storedDocumentIDs.contains(document.id) else {
+                        withoutPassages.append(document.id)
+                        continue
+                    }
                     // In store order, which is the order grouping every passage gave.
                     let unsortedChunks = try await database.chunks(forDocument: document.id)
-                    guard !unsortedChunks.isEmpty else { continue }
+                    guard !unsortedChunks.isEmpty else {
+                        withoutPassages.append(document.id)
+                        continue
+                    }
 
                     let documentChunks = unsortedChunks.sorted { $0.metadata.chunkIndex < $1.metadata.chunkIndex }
-                    let fullText = documentChunks.map(\.content).joined(separator: "\n\n")
-                    await SQLiteFullTextService.shared.store(
-                        text: fullText, for: document.id, containerId: container.id)
+                    // The document's own text, pages and tables are read before they are written again. Through 5.9 the
+                    // rebuild put the passages joined together in place of the text and the pages, with every overlap
+                    // twice, and left the tables out, so a question about a table's row had none to search. The
+                    // passages stand in only where the text was never stored, as for a document that came from iCloud.
+                    let storedText = await SQLiteFullTextService.shared.retrieve(for: document.id) ?? ""
+                    let storedPages = await SQLiteFullTextService.shared.retrieveAllPages(for: document.id)
+                    var tables = await SQLiteFullTextService.shared.structuredMetadata(for: document.id)
+                    if !tables.isEmpty {
+                        // A document cut into other passages on another device has other text under the same number,
+                        // and a table goes only with the passage it was read from (2026-12-24).
+                        let passages = Dictionary(
+                            documentChunks.map { ($0.metadata.chunkIndex, $0.content) }, uniquingKeysWith: { first, _ in first })
+                        let unchanged = Set(
+                            await SQLiteFullTextService.shared.retrieveChunks(for: document.id)
+                                .filter { passages[$0.chunkIndex] == $0.content }.map(\.chunkIndex))
+                        tables = tables.filter { unchanged.contains($0.key) }
+                    }
+                    // A summary passage is numbered below zero and is not the document's text.
+                    let ownPassages = documentChunks.filter { $0.metadata.chunkIndex >= 0 }
+                    let fullText = storedText.isEmpty ? ownPassages.map(\.content).joined(separator: "\n\n") : storedText
 
                     let chunkPayload = documentChunks.map { chunk in
                         (
@@ -838,44 +1127,49 @@ extension RAGService {
                             chunkType: chunk.metadata.chunkType?.rawValue,
                             tableTitle: chunk.metadata.tableTitle,
                             content: chunk.content,
-                            structuredMetadata: Optional<SQLiteFullTextService.StructuredChunkMetadata>.none
+                            structuredMetadata: tables[chunk.metadata.chunkIndex]
                         )
                     }
-                    await SQLiteFullTextService.shared.storeChunks(
-                        documentId: document.id,
-                        containerId: container.id,
-                        chunks: chunkPayload
-                    )
 
-                    let pages = Dictionary(
-                        grouping: documentChunks.compactMap { chunk -> (Int, String)? in
+                    var pages: [(pageNumber: Int, content: String)] = storedPages
+                    if pages.isEmpty {
+                        let paged = ownPassages.compactMap { chunk -> (Int, String)? in
                             guard let pageNumber = chunk.metadata.pageNumber else { return nil }
                             return (pageNumber, chunk.content)
-                        }, by: { $0.0 }
-                    )
-                    .map { pageNumber, contentPairs in
-                        (
-                            pageNumber: pageNumber,
-                            content:
-                                contentPairs
-                                .sorted { $0.0 < $1.0 }
-                                .map(\.1)
-                                .joined(separator: "\n\n")
-                        )
+                        }
+                        pages = Dictionary(grouping: paged, by: { $0.0 })
+                            .map { pageNumber, passages in
+                                (pageNumber: pageNumber, content: passages.map(\.1).joined(separator: "\n\n"))
+                            }
+                            .sorted { $0.pageNumber < $1.pageNumber }
                     }
-                    .sorted { $0.pageNumber < $1.pageNumber }
 
-                    if !pages.isEmpty {
-                        await SQLiteFullTextService.shared.storePages(
-                            pages: pages,
-                            for: document.id,
-                            containerId: container.id
-                        )
+                    let written = await SQLiteFullTextService.shared.replaceDocument(
+                        document.id, containerId: container.id, text: fullText, pages: pages, chunks: chunkPayload)
+                    await MainActor.run {
+                        if written {
+                            Self.keywordIndexOwed.remove(document.id.uuidString)
+                            Self.keywordWritesFailed.remove(document.id.uuidString)
+                        } else {
+                            Self.oweKeywordRows(of: document.id)
+                            Self.keywordWritesFailed.insert(document.id.uuidString)
+                        }
+                    }
+                    if !written { allWritten = false }
+                }
+                Self.waitForPassages(of: withoutPassages, in: container.id, files: files)
+            }
+
+            if removesLeftovers {
+                await MainActor.run {
+                    if leftoversStay {
+                        Self.keywordIndexOwed.insert(Self.keywordLeftovers)
+                    } else {
+                        Self.keywordIndexOwed.remove(Self.keywordLeftovers)
                     }
                 }
             }
-
-            return true
+            return allWritten
         } catch {
             Log.error(
                 "[RAGService] Failed to rebuild local indexes from shared workspace: \(error.localizedDescription)",

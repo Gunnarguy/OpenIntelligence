@@ -430,6 +430,7 @@ actor SQLiteFullTextService {
         case chunkTableRowsIsLowQuality
         case chunkTableRowsExtractionQuality
         case chunkTableRowsExtractionSource
+        case documentMetaTextForm
 
         var table: String {
             switch self {
@@ -438,6 +439,8 @@ actor SQLiteFullTextService {
             case .chunkTableRowsRowQuality, .chunkTableRowsIsLowQuality,
                  .chunkTableRowsExtractionQuality, .chunkTableRowsExtractionSource:
                 return "chunk_table_rows"
+            case .documentMetaTextForm:
+                return "document_meta"
             }
         }
 
@@ -451,6 +454,8 @@ actor SQLiteFullTextService {
                 return "row_quality"
             case .chunkTableRowsIsLowQuality:
                 return "is_low_quality"
+            case .documentMetaTextForm:
+                return "text_form"
             }
         }
 
@@ -459,7 +464,9 @@ actor SQLiteFullTextService {
             case .chunkStructuredExtractionQuality, .chunkTableRowsRowQuality,
                  .chunkTableRowsExtractionQuality:
                 return "REAL NOT NULL DEFAULT 0"
-            case .chunkTableRowsIsLowQuality:
+            // 1 for a document written with `KeywordText.indexed`. 5.9 and earlier leave it at 0, which is how
+            // `splitStoredText` finds their rows.
+            case .chunkTableRowsIsLowQuality, .documentMetaTextForm:
                 return "INTEGER NOT NULL DEFAULT 0"
             case .chunkStructuredExtractionSource, .chunkTableRowsExtractionSource:
                 return "TEXT NOT NULL DEFAULT ''"
@@ -573,6 +580,40 @@ actor SQLiteFullTextService {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return trimmed }
 
+        let terms = keywordTerms(in: trimmed)
+        guard !terms.isEmpty else {
+            // Fallback: return original as quoted phrase
+            return "\"\(trimmed.replacingOccurrences(of: "\"", with: "\"\""))\""
+        }
+
+        // AND-first strategy: FTS5 implicit AND (space-separated) requires ALL terms
+        // to appear in the document. This is far more precise for needle-in-haystack.
+        // For single-term queries, AND and OR are equivalent.
+        // For multi-term queries, AND dramatically reduces false positives.
+        //
+        // Note: FTS5 porter stemmer handles morphological variants automatically
+        // ("running" → "run", "oils" → "oil"), so AND won't miss inflected forms.
+        //
+        // FTS5 has no implicit AND beside a parenthesis, so it is written out where a term has one (`keywordTerm`).
+        return terms.joined(separator: terms.contains { $0.hasPrefix("(") } ? " AND " : " ")
+    }
+
+    /// Build an OR-based FTS5 query for broad recall (fallback when AND returns nothing)
+    func escapeFTS5QueryBroad(_ query: String) -> String {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+
+        let terms = keywordTerms(in: trimmed)
+        guard !terms.isEmpty else {
+            return "\"\(trimmed.replacingOccurrences(of: "\"", with: "\"\""))\""
+        }
+
+        // OR-based: any term matches (broad recall fallback)
+        return terms.joined(separator: " OR ")
+    }
+
+    /// The words of a question as FTS5 terms, without the ones that only frame it.
+    private func keywordTerms(in question: String) -> [String] {
         // FTS5 stopwords to skip (common words that add noise)
         let ftsStop: Set<String> = [
             "the", "a", "an", "is", "are", "was", "were", "be", "been",
@@ -586,54 +627,38 @@ actor SQLiteFullTextService {
             "show", "shows", "tell", "tells"
         ]
 
-        // Split into content words, escape each
-        let words = trimmed.lowercased()
-            .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
-            .map { String($0).trimmingCharacters(in: .punctuationCharacters).replacingOccurrences(of: "\"", with: "\"\"") }
-            .filter { $0.count >= 2 && !ftsStop.contains($0) }
-
-        guard !words.isEmpty else {
-            // Fallback: return original as quoted phrase
-            return "\"\(trimmed.replacingOccurrences(of: "\"", with: "\"\""))\""
+        var terms: [String] = []
+        var grammar: [String] = []
+        for stretch in question.lowercased().split(whereSeparator: { $0.isWhitespace || $0.isNewline }) {
+            let word = String(stretch).trimmingCharacters(in: .punctuationCharacters)
+            guard KeywordText.isUnspaced(word) else {
+                if word.count >= 2 && !ftsStop.contains(word) { terms.append(Self.keywordTerm(word)) }
+                continue
+            }
+            // A stretch of Chinese, Japanese or Thai is several words (5.9.1). Through 5.9 it was looked up as one.
+            for part in KeywordText.words(in: word) where !ftsStop.contains(part) {
+                if KeywordText.isGrammar(part) {
+                    grammar.append(Self.keywordTerm(part))
+                } else {
+                    terms.append(Self.keywordTerm(part))
+                }
+            }
         }
-
-        // AND-first strategy: FTS5 implicit AND (space-separated) requires ALL terms
-        // to appear in the document. This is far more precise for needle-in-haystack.
-        // For single-term queries, AND and OR are equivalent.
-        // For multi-term queries, AND dramatically reduces false positives.
-        //
-        // Note: FTS5 porter stemmer handles morphological variants automatically
-        // ("running" → "run", "oils" → "oil"), so AND won't miss inflected forms.
-        return words.map { "\"\($0)\"" }.joined(separator: " ")
+        return terms.isEmpty ? grammar : terms
     }
 
-    /// Build an OR-based FTS5 query for broad recall (fallback when AND returns nothing)
-    func escapeFTS5QueryBroad(_ query: String) -> String {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return trimmed }
-
-        let ftsStop: Set<String> = [
-            "the", "a", "an", "is", "are", "was", "were", "be", "been",
-            "do", "does", "did", "will", "would", "could", "should", "can",
-            "to", "of", "in", "for", "on", "with", "at", "by", "from",
-            "this", "that", "what", "which", "who", "how", "it", "its",
-            "i", "me", "my", "we", "you", "your", "he", "she", "they",
-            "kind", "type", "take", "use", "need", "much",
-            "mean", "means", "meaning", "indicate", "indicates", "signal", "signals",
-            "show", "shows", "tell", "tells"
-        ]
-
-        let words = trimmed.lowercased()
-            .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
-            .map { String($0).trimmingCharacters(in: .punctuationCharacters).replacingOccurrences(of: "\"", with: "\"\"") }
-            .filter { $0.count >= 2 && !ftsStop.contains($0) }
-
-        guard !words.isEmpty else {
-            return "\"\(trimmed.replacingOccurrences(of: "\"", with: "\"\""))\""
+    /// One word as FTS5 is asked for it: quoted, its letters in a row where the index holds letters (`KeywordText`),
+    /// and in each way its digits can be written, so "CO2" finds CO₂ and "CO₂" finds CO2 (5.9.1).
+    nonisolated static func keywordTerm(_ word: String) -> String {
+        let forms = KeywordText.digitForms(word).map {
+            "\"" + KeywordText.phrase($0).replacingOccurrences(of: "\"", with: "\"\"") + "\""
         }
+        return forms.count == 1 ? forms[0] : "(" + forms.joined(separator: " OR ") + ")"
+    }
 
-        // OR-based: any term matches (broad recall fallback)
-        return words.map { "\"\($0)\"" }.joined(separator: " OR ")
+    /// How many words of a hit a snippet holds. The index counts letters where a language is written without spaces.
+    nonisolated static func snippetLength(_ words: Int, for query: String) -> Int {
+        KeywordText.isUnspaced(query) ? 64 : words
     }
 
     /// Count words using simple whitespace split (for metadata)

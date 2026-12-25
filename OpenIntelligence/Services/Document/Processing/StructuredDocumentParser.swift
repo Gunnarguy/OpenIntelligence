@@ -504,6 +504,13 @@ struct StructuredPageContent: Sendable {
     /// page (the layout text that replaces paragraphs in hybrid mode) has these lines taken out too, so a header is
     /// removed on every page or on none, and the cross-page running-line rule still sees it repeat.
     var marginalTexts: [String] = []
+    /// Which of `elements` are numbers standing alone in the body of the page (`StructuredDocumentParser.bodyNumbers`).
+    var bodyNumbers: Set<Int> = []
+
+    /// `bodyNumbers` as places in `effectiveContent`, which is one paragraph of raw text when the parse was thin.
+    nonisolated var effectiveBodyNumbers: Set<Int> {
+        qualityScore < 0.5 && !rawText.isEmpty && !hasStructuredContent ? [] : bodyNumbers
+    }
 
     nonisolated var hasStructuredContent: Bool {
         elements.contains { element in
@@ -596,6 +603,7 @@ actor StructuredDocumentParser {
         let listCount: Int
         let figureCount: Int
         var marginalTexts: [String] = []
+        var bodyNumbers: Set<Int> = []
     }
 
     /// Dynamic custom words for the current document being processed.
@@ -800,7 +808,7 @@ actor StructuredDocumentParser {
 
         // ENHANCEMENT: Use RecognizeTextRequest fallback for very low quality parsing
         // This is more robust for low-DPI scans, unusual layouts, etc.
-        if qualityScore < 0.3 || (rawWordCount < 10 && elements.isEmpty) {
+        if qualityScore < 0.3 || (rawWordCount < 10 && elements.allSatisfy(Self.isShortNumber)) {
             Log.info("[StructuredDocumentParser] Quality too low (\(Int(qualityScore * 100))%), trying RecognizeTextRequest fallback", category: .ingestion)
             do {
                 // Use full-res image for OCR fallback — 360 DPI preserves fine print quality
@@ -835,7 +843,8 @@ actor StructuredDocumentParser {
             rawText: rawText,
             qualityScore: qualityScore,
             figureReferences: figureReferences,
-            marginalTexts: structuredSnapshot.marginalTexts
+            marginalTexts: structuredSnapshot.marginalTexts,
+            bodyNumbers: structuredSnapshot.bodyNumbers
         )
     }
 
@@ -866,9 +875,10 @@ actor StructuredDocumentParser {
             rawTitle = fixReversedTextIfNeeded(rawTitle)
             let (cleanedTitle, isLowQuality) = validateAndCleanOCR(rawTitle)
             if !cleanedTitle.isEmpty {
-                let finalTitle = isLowQuality ? "[OCR unclear] \(cleanedTitle)" : cleanedTitle
-                pageTitle = finalTitle
-                elements.append(.title(text: finalTitle, pageNumber: pageNumber))
+                // The check knows only English words, so a Spanish or a technical title failed it, was marked, and the
+                // marker then had it thrown away (through 5.9). The text is kept as it was read (2026-12-24).
+                pageTitle = cleanedTitle
+                elements.append(.title(text: cleanedTitle, pageNumber: pageNumber))
                 elementBoxes.append(title.boundingRegion.normalizedPath.boundingBox)
                 flowElements.insert(elements.count - 1)
                 Log.debug("[StructuredDocumentParser] Found title: \(cleanedTitle.prefix(50))...\(isLowQuality ? " (low quality)" : "")", category: .ingestion)
@@ -1051,8 +1061,13 @@ actor StructuredDocumentParser {
                     }
                 }
 
-                let finalText = isLowQuality ? "[OCR quality: low] \(cleanedText)" : cleanedText
-                elements.append(.paragraph(text: finalText, pageNumber: pageNumber))
+                // Kept whatever the check says, as the title above is.
+                if isLowQuality {
+                    Log.debug(
+                        "[StructuredDocumentParser] Page \(pageNumber): a paragraph of \(cleanedText.count) characters reads as low quality; kept",
+                        category: .ingestion)
+                }
+                elements.append(.paragraph(text: cleanedText, pageNumber: pageNumber))
                 elementBoxes.append(paragraph.boundingRegion.normalizedPath.boundingBox)
                 flowElements.insert(elements.count - 1)
                 paragraphElementIndex[paragraphIndex] = elements.count - 1
@@ -1135,7 +1150,7 @@ actor StructuredDocumentParser {
                 raw = fixReversedTextIfNeeded(raw)
                 text = validateAndCleanOCR(raw).0
             }
-            guard text.count > 3 else { continue }
+            guard Self.isWorthKeeping(recovered: text) else { continue }
             elements.append(.paragraph(text: text, pageNumber: pageNumber))
             elementBoxes.append(block.box)
             Log.info(
@@ -1194,9 +1209,9 @@ actor StructuredDocumentParser {
         // parts was measured against it on 2026-11-08 and taken out: olmOCR-Bench multi_column 0.556 against 0.562, and
         // on the owner's eight PDFs it split a sentence that Vision's order kept whole.
         let pageOrder = Self.inPageOrderIndices(boxes: keptBoxes, flow: keptFlow)
-        let ordered = Self.withFootnotesLastAndSentencesJoined(
-            order: pageOrder, elements: keptElements, boxes: keptBoxes, words: textLayerWords ?? []
-        ).map { keptElements[$0] }
+        let finalOrder = Self.withFootnotesLastAndSentencesJoined(
+            order: pageOrder, elements: keptElements, boxes: keptBoxes, words: textLayerWords ?? [])
+        let ordered = finalOrder.map { keptElements[$0] }
 
         return StructuredDocumentSnapshot(
             elements: ordered,
@@ -1205,7 +1220,9 @@ actor StructuredDocumentParser {
             tableCount: document.tables.count,
             listCount: document.lists.count,
             figureCount: figureCount,
-            marginalTexts: marginal.sorted().map { elements[$0].textForEmbedding }
+            // Not a page number alone: its digits can be a value on a line of its own elsewhere on the page.
+            marginalTexts: marginal.sorted().filter { !Self.isShortNumber(elements[$0]) }.map { elements[$0].textForEmbedding },
+            bodyNumbers: Self.bodyNumbers(elements: ordered, boxes: finalOrder.map { keptBoxes[$0] })
         )
     }
 
@@ -1255,6 +1272,19 @@ actor StructuredDocumentParser {
     /// row holding prose and anything else is split into its cells (two columns of running text side by side).
     nonisolated static func uncoveredBlocks(items: [TextLayerWord], covered: [CGRect]) -> [(text: String, box: CGRect)] {
         uncoveredBlocks(items: items, regions: covered.map { CoveredRegion(box: $0, words: nil) })
+    }
+
+    /// Whether text no container held is kept: more than three characters, or a number of any length. The "350" in a
+    /// form's box was dropped as noise (2026-12-24). A page number is told by its place on the page, not by its length.
+    nonisolated static func isWorthKeeping(recovered text: String) -> Bool {
+        text.count > 3 || text.contains(where: \.isNumber)
+    }
+
+    /// A paragraph of one to three characters, which only such a number is. It is no body text: it does not make the
+    /// title above it a running header, or stop a sentence from being joined across a table.
+    nonisolated private static func isShortNumber(_ element: StructuredElement) -> Bool {
+        if case .paragraph(let text, _) = element { return text.count <= 3 }
+        return false
     }
 
     /// An element's box and the words its stored text holds (nil: everything in the box).
@@ -1381,6 +1411,7 @@ actor StructuredDocumentParser {
         guard textBlocks.count >= 2 else { return [] }
         let headerZone = 0.08, footerZone = 0.13
         let body = textBlocks.filter { index in
+            guard !isShortNumber(elements[index]) else { return false }
             let s = span(boxes[index]!)
             return !(s.bottom <= headerZone || s.top >= 1 - footerZone)
         }
@@ -1408,6 +1439,19 @@ actor StructuredDocumentParser {
             if isHeader || isFooter { out.insert(index) }
         }
         return out
+    }
+
+    /// The paragraphs that hold numbers and no letter and stand outside `marginalia`'s header and footer zones. A "350"
+    /// in a form's box is no page number, however few lines its page has (2026-12-24).
+    nonisolated static func bodyNumbers(elements: [StructuredElement], boxes: [CGRect?]) -> Set<Int> {
+        guard elements.count == boxes.count else { return [] }
+        return Set(
+            elements.indices.filter { index in
+                guard case .paragraph(let text, _) = elements[index], let box = boxes[index],
+                    text.contains(where: \.isNumber), !text.contains(where: \.isLetter)
+                else { return false }
+                return box.minY < 0.92 && box.maxY > 0.13
+            })
     }
 
     /// A page's elements in reading order (5.8). Vision's title and paragraphs come in its reading order and stay in it;
@@ -1508,7 +1552,7 @@ actor StructuredDocumentParser {
         let caption = try? NSRegularExpression(
             pattern: #"^\s*(Figure|FIGURE|Fig\.?|FIG\.?|Table|TABLE)\s*([1-9][0-9]*|[IVX]+|[A-D]\.[1-9][0-9]*)\b"#)
         func isBody(_ index: Int) -> Bool {
-            guard let text = paragraphText(index) else { return false }
+            guard let text = paragraphText(index), !isShortNumber(elements[index]) else { return false }
             return !matches(caption, text)
         }
         // What can interrupt a sentence: a table, a figure, a caption. A list or a title is not: a list follows the
@@ -1524,15 +1568,16 @@ actor StructuredDocumentParser {
         var position = 0
         while position < sequence.count - 1 {
             let current = sequence[position]
-            guard isBody(current), let text = paragraphText(current), matches(unfinished, text),
-                isInterruption(sequence[position + 1])
-            else {
+            guard isBody(current), let text = paragraphText(current), matches(unfinished, text) else {
                 position += 1
                 continue
             }
             // The next body paragraph after the interruption, reached across interruptions only.
             guard
-                let next = sequence[(position + 1)...].firstIndex(where: { !isInterruption($0) }),
+                let next = sequence[(position + 1)...].firstIndex(where: {
+                    !isInterruption($0) && !isShortNumber(elements[$0])
+                }),
+                sequence[(position + 1)..<next].contains(where: isInterruption),
                 isBody(sequence[next]),
                 let nextText = paragraphText(sequence[next]), matches(continues, nextText)
             else {
@@ -2624,7 +2669,9 @@ actor StructuredDocumentParser {
 
     /// Fix Cyrillic characters that Vision OCR substitutes for visually-similar Latin characters
     /// Common in scanned PDFs where the text layer has encoding issues
-    nonisolated private func deconfuseCyrillicLatin(_ text: String) -> String {
+    /// 2026-12-24: only a word that mixes both alphabets, or one of lookalike letters only in a text with no other
+    /// Cyrillic, is rewritten. "Moscow (Москва)" was stored as "Moscow (Mocквa)".
+    nonisolated func deconfuseCyrillicLatin(_ text: String) -> String {
         // Only apply if text contains Cyrillic characters mixed with Latin
         let hasCyrillic = text.unicodeScalars.contains { $0.value >= 0x0400 && $0.value <= 0x04FF }
         guard hasCyrillic else { return text }
@@ -2663,14 +2710,30 @@ actor StructuredDocumentParser {
             "\u{043D}": "h",  // н → h
         ]
 
+        // Letters the map only approximates, and every Cyrillic letter outside it, mark real Cyrillic.
+        let approximate: Set<Character> = ["\u{042F}", "\u{0434}", "\u{0438}", "\u{043D}"]
+        func isCyrillic(_ char: Character) -> Bool {
+            char.unicodeScalars.contains { $0.value >= 0x0400 && $0.value <= 0x04FF }
+        }
+        let hasRealCyrillic = text.contains { isCyrillic($0) && (deconfusionMap[$0] == nil || approximate.contains($0)) }
+
         var result = ""
+        var word = ""
+        func flushWord() {
+            let mixesAlphabets = word.contains { isCyrillic($0) } && word.contains { $0.isASCII }
+            let isRepaired = mixesAlphabets || !hasRealCyrillic
+            result += isRepaired ? String(word.map { deconfusionMap[$0] ?? $0 }) : word
+            word = ""
+        }
         for char in text {
-            if let replacement = deconfusionMap[char] {
-                result.append(replacement)
+            if char.isLetter {
+                word.append(char)
             } else {
+                flushWord()
                 result.append(char)
             }
         }
+        flushWord()
 
         if result != text {
             Log.debug("[StructuredDocumentParser] Deconfused Cyrillic→Latin: '\(text.prefix(40))' → '\(result.prefix(40))'", category: .ingestion)
@@ -2681,7 +2744,7 @@ actor StructuredDocumentParser {
 
     /// Detect and fix reversed text from broken PDF text layers
     /// Some PDFs encode text right-to-left, producing "weiv tnorf" instead of "front view"
-    nonisolated private func fixReversedTextIfNeeded(_ text: String) -> String {
+    nonisolated func fixReversedTextIfNeeded(_ text: String) -> String {
         // Only attempt for short-to-medium text (section titles, headers, cell values)
         // Long body text reversals are too risky to auto-fix
         guard text.count >= 3 && text.count <= 120 else { return text }
@@ -2711,6 +2774,24 @@ actor StructuredDocumentParser {
         // If forward text already has decent recognition, don't reverse
         if forwardRate >= 0.3 { return text }
 
+        // One short word read backwards is not evidence: "DNA" gives "and", "Era" gives "are" and "Won" gives "now", and
+        // table cells holding them were stored reversed (2026-12-24). It takes a word of six letters or more, or two
+        // different short ones among at least three words; an all-capital token is an abbreviation.
+        var shortMatches = Set<String>()
+        var hasLongMatch = false
+        for token in text.components(separatedBy: CharacterSet.alphanumerics.inverted)
+        where token.count >= 3 && token.allSatisfy(\.isLetter) {
+            let forward = token.lowercased()
+            let backward = String(forward.reversed())
+            guard backward != forward, Self.commonWords.contains(backward) else { continue }
+            if token.count >= 6 {
+                hasLongMatch = true
+            } else if token != token.uppercased() {
+                shortMatches.insert(backward)
+            }
+        }
+        guard hasLongMatch || (words.count >= 3 && shortMatches.count >= 2) else { return text }
+
         // Try reversing each word (keeping word order) — "weiv tnorf" → "view front"
         let reversedWords = text.components(separatedBy: " ").map { word -> String in
             // Only reverse words that are purely alphabetic (don't reverse numbers/codes)
@@ -2725,7 +2806,6 @@ actor StructuredDocumentParser {
                 word.count >= 2 && word.allSatisfy { $0.isLetter }
             }
         let wordReversedRecognized = wordReversedWords.filter { Self.commonWords.contains($0) }.count
-        let wordReversedLongRecognized = wordReversedWords.filter { $0.count >= 3 && Self.commonWords.contains($0) }.count
         let wordReversedRate = Double(wordReversedRecognized) / Double(max(1, wordReversedWords.count))
 
         // Also try full string reversal — "tnorf weiv" → "view front"
@@ -2736,16 +2816,11 @@ actor StructuredDocumentParser {
                 word.count >= 2 && word.allSatisfy { $0.isLetter }
             }
         let fullReversedRecognized = fullReversedWords.filter { Self.commonWords.contains($0) }.count
-        let fullReversedLongRecognized = fullReversedWords.filter { $0.count >= 3 && Self.commonWords.contains($0) }.count
         let fullReversedRate = Double(fullReversedRecognized) / Double(max(1, fullReversedWords.count))
 
         // Pick the best interpretation (must be significantly better than forward)
         let bestRate = max(wordReversedRate, fullReversedRate)
-        let bestRecognizedCount = max(wordReversedRecognized, fullReversedRecognized)
-        let bestLongRecognizedCount = max(wordReversedLongRecognized, fullReversedLongRecognized)
-        if bestRate > forwardRate
-            && bestRate >= 0.25
-            && (bestLongRecognizedCount > 0 || bestRecognizedCount >= 2) {
+        if bestRate > forwardRate && bestRate >= 0.25 {
             let bestText = wordReversedRate >= fullReversedRate ? wordReversed : fullReversed
             Log.debug("[StructuredDocumentParser] Fixed reversed text: '\(text.prefix(40))' → '\(bestText.prefix(40))'", category: .ingestion)
             return bestText
@@ -2764,7 +2839,8 @@ actor StructuredDocumentParser {
         let substitutions: [(pattern: String, replacement: String, options: NSRegularExpression.Options)] = [
             // Letter-number confusion
             (#"(?<![A-Za-z])l(?=\d)"#, "1", []),           // a lone 'l' before a digit → '1'
-            (#"(?<=\d)O(?=\d)"#, "0", []),                 // 'O' between digits → '0'
+            // 'O' between digits → '0', but not in a formula, where a letter comes before it: "H2O2" was stored as "H202".
+            (#"(?<![A-NP-Za-z][A-Za-z0-9]{0,40})(?<=\d)O(?=\d)"#, "0", []),
             (#"(?<=\d)l(?=\d)"#, "1", []),                 // 'l' between digits → '1'
             // Common word fixes (conservative)
             (#"\bthe\s+the\b"#, "the", [.caseInsensitive]),  // doubled "the"

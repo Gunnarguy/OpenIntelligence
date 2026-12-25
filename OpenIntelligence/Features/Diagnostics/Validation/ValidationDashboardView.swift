@@ -21,7 +21,7 @@ struct ValidationDashboardView: View {
                 .font(.largeTitle)
                 .padding(.bottom, DSSpacing.sm)
             
-            Text("Execute pre-configured RAG validation suites visually, monitoring document ingestion, chunking, and reasoning outputs in real-time.")
+            Text("Runs a test suite from a JSON file, or one question on one document, and shows the results as they arrive.")
                 .font(.body)
                 .foregroundStyle(.secondary)
             

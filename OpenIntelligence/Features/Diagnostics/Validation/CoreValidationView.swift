@@ -123,6 +123,17 @@ struct CoreValidationView: View {
 
     // MARK: - Test Runner
 
+    /// Over 700 words, each clause with a word of its own (`clause17x`). A text under the smallest passage size never
+    /// reaches the splitting code (2026-12-24).
+    static func splitsAText() -> Bool {
+        let markers = (1...60).map { "clause\($0)x" }
+        let text = markers.map { "Under \($0) the tenant pays the monthly rent by the first day of that month." }
+            .joined(separator: " ")
+        let chunks = SemanticChunker().chunkText(text, documentId: UUID())
+        let kept = chunks.map(\.content).joined(separator: " ")
+        return chunks.count >= 2 && markers.allSatisfy { kept.contains($0) }
+    }
+
     private func runAllTests() {
         Task {
             await MainActor.run {
@@ -138,12 +149,9 @@ struct CoreValidationView: View {
             let vectorDimension = snapshot.dimension
             let makeEmbeddingService = { snapshot.makeEmbeddingService() }
 
-            // Test 1: Document Processor
-            await runTest(name: "DocumentProcessor - Basic Parsing") {
-                // This would test actual document processing
-                // For now, just validate the service exists
-                let processor = DocumentProcessor()
-                return processor.targetChunkSize == 350
+            // Test 1: a text too long for one passage is split, and no clause is lost.
+            await runTest(name: "SemanticChunker - Splits a Text") {
+                Self.splitsAText()
             }
 
             // Test 2: Embedding Service
@@ -621,12 +629,12 @@ struct ModernTestInfoSection: View {
                 ModernTestInfoItem(
                     icon: "doc.text",
                     color: DSColors.accent,
-                    text: "Document processing and chunking"
+                    text: "Splitting a text into passages"
                 )
                 ModernTestInfoItem(
                     icon: "cube.box",
                     color: DSColors.accent,
-                    text: "Embedding generation (512-dim)"
+                    text: "Embedding generation"
                 )
                 ModernTestInfoItem(
                     icon: "cylinder",

@@ -25,6 +25,7 @@ final class TourFlowUITests: XCTestCase {
         let app = XCUIApplication()
         // The screenshot mode skips the welcome; importing the samples gives the chat suggested questions.
         app.launchArguments += [
+            "-uiTesting", "YES",
             "--screenshot", "--screenshot-tab", "chat", "--screenshot-import-samples", "-showSiliconHUD", "NO",
         ]
         app.launch()

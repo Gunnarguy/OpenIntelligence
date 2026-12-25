@@ -4,6 +4,9 @@ import SwiftUI
 #if canImport(UIKit)
     import UIKit
 #endif
+#if os(macOS)
+    import AppKit
+#endif
 
 /// What the person has used of their plan, counted by the presenter (5.8, 2026-11-15). Settings passes it, so the
 /// plans screen opens with the figures the Plan & Usage page showed before that page was folded into it. The sheet
@@ -27,6 +30,10 @@ struct PlanUpgradeSheet: View {
     @EnvironmentObject private var entitlementStore: EntitlementStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var scenePhase
+    /// What this device can run, read again each time the screen opens, when the model's own state changes (it finished
+    /// downloading) and when the person comes back from turning Apple Intelligence on (5.9.1).
+    @State private var capabilities = RAGService.checkDeviceCapabilities()
     @State private var purchasingProduct: BillingProduct?
     @State private var alertMessage: String?
     @State private var isRefreshingProducts: Bool = false
@@ -35,6 +42,14 @@ struct PlanUpgradeSheet: View {
     /// Counts purchases and restores that completed with a plan, for one success haptic each (5.8). Billing played
     /// nothing; the haptic comes with the panel's figures changing, so it is never the only sign.
     @State private var completedPurchases = 0
+    /// The subscription the App Store says is running, and whether it renews. The entitlement store keeps only the
+    /// tier, and Monthly and Annual are one tier, so owning either showed both as "Unlocked" (2026-12-24).
+    @State private var runningSubscription: BillingProduct?
+    @State private var subscriptionRenews = false
+    #if canImport(UIKit)
+        /// A clear view on this screen, for the window it is in (`manageSubscriptions`).
+        @State private var windowProbe = UIView()
+    #endif
     /// The storefront's country, for a sale's regular price (5.7).
     @ObservedObject private var storefront = StorefrontTerritory.shared
 
@@ -50,7 +65,7 @@ struct PlanUpgradeSheet: View {
             tier: .pro,
             planName: "Pro (Annual)",
             product: .proAnnual,
-            tagline: "Maximum mode every day, one payment a year",
+            tagline: "No daily cap on Maximum mode, billed yearly",
             badgeText: nil,
             tint: .accentColor,
             isFeatured: true,
@@ -60,7 +75,7 @@ struct PlanUpgradeSheet: View {
             tier: .pro,
             planName: "Pro (Monthly)",
             product: .proMonthly,
-            tagline: "Maximum mode every day, billed monthly",
+            tagline: "No daily cap on Maximum mode, billed monthly",
             badgeText: "Month to month",
             tint: .accentColor,
             isFeatured: false,
@@ -70,7 +85,7 @@ struct PlanUpgradeSheet: View {
             tier: .lifetime,
             planName: "Lifetime",
             product: .lifetimeCohort,
-            tagline: "Everything, once, for good",
+            tagline: "Every paid feature, for one payment",
             badgeText: "Pay once",
             tint: .orange,
             isFeatured: false,
@@ -106,12 +121,20 @@ struct PlanUpgradeSheet: View {
             }
         }
         .presentationDetents([.large])
+        #if canImport(UIKit)
+            .background(WindowProbe(view: windowProbe))
+        #endif
         #if os(macOS)
             // A Mac sheet with no size takes its content's narrowest width (see `ContainerSettingsSheet`).
             .frame(minWidth: 560, idealWidth: 640, maxWidth: 760, minHeight: 560, idealHeight: 720)
+            // Manage Subscription opens the App Store's own page here, so a change made there is read on the way back.
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                readCapabilities()
+                Task { await readRunningSubscription() }
+            }
         #endif
         .alert(
-            alertMessage ?? "",
+            "Purchases",
             isPresented: Binding(
                 get: { alertMessage != nil },
                 set: { if !$0 { alertMessage = nil } }
@@ -124,8 +147,16 @@ struct PlanUpgradeSheet: View {
             }
         }
         .onChange(of: completedPurchases) { _, _ in DSHaptics.success() }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            readCapabilities()
+        }
+        // `SystemLanguageModel` is observable, so reading its state here is what brings the change.
+        .onChange(of: ActiveDeviceCard.intelligenceState().0) { _, _ in readCapabilities() }
         .task { await AppStoreRatingService.refreshIfStale() }
+        .task(id: completedPurchases) { await readRunningSubscription() }
         .onAppear {
+            readCapabilities()
             TelemetryCenter.emitBillingEvent(
                 "Paywall viewed",
                 metadata: [
@@ -151,11 +182,19 @@ struct PlanUpgradeSheet: View {
 // MARK: - Sections
 
 extension PlanUpgradeSheet {
+    /// Asks the system what this device can run now. The app keeps the last answer until it next comes to the front, and
+    /// a kept one said "still downloading" after the model was ready.
+    fileprivate func readCapabilities() {
+        RAGService.forgetDeviceCapabilities()
+        capabilities = RAGService.checkDeviceCapabilities()
+    }
+
     /// Why the screen opened, when something asked for it (a limit, Maximum running out, a watched folder), then the
     /// plan the person has and what they have used of it, in the dark panel the Settings pages open with. Opened from
     /// Settings it is the panel alone: the reason there was "Manage your workspace plan".
     fileprivate var usageSection: some View {
         VStack(alignment: .leading, spacing: DSSpacing.sm) {
+            deviceNotice
             if entryPoint != .settings {
                 VStack(alignment: .leading, spacing: DSSpacing.xxs) {
                     Text(entryPoint.headline)
@@ -180,11 +219,41 @@ extension PlanUpgradeSheet {
                 .font(DSTypography.caption)
                 .foregroundStyle(DSColors.secondaryText)
             if entitlementStore.activeTier == .free, entitlementStore.isLegacyPaidProtected {
-                Text("Previous paid purchases on this Apple ID now unlock Lifetime access on this device.")
+                Text("An earlier purchase on this Apple Account gives you Lifetime on this device.")
                     .font(DSTypography.caption)
                     .foregroundStyle(DSColors.secondaryText)
             }
+            if entitlementStore.effectiveTier == .lifetime, runningSubscription != nil, subscriptionRenews {
+                Text(
+                    "Lifetime doesn't end your Pro subscription. It renews until you cancel it with Manage Subscription, at the end of this page."
+                )
+                .font(DSTypography.caption)
+                .foregroundStyle(DSColors.secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+            }
             launchSaleLine
+        }
+    }
+
+    /// What this device can't do on any plan, drawn as the empty chat draws the same news (`FirstQueryPromptView`).
+    @ViewBuilder
+    private var deviceNotice: some View {
+        if let text = PlanDeviceNotice.text(
+            for: capabilities.foundationModelUnavailability, isAvailable: capabilities.supportsFoundationModels)
+        {
+            HStack(alignment: .top, spacing: DSSpacing.sm) {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .foregroundStyle(.orange)
+                Text(text)
+                    .font(DSTypography.caption)
+                    .foregroundStyle(DSColors.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(DSSpacing.md)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.orange.opacity(0.08))
+            .clipShape(RoundedRectangle(cornerRadius: DSCorners.card, style: .continuous))
+            .accessibilityElement(children: .combine)
         }
     }
 
@@ -265,20 +334,30 @@ extension PlanUpgradeSheet {
     }
 
     fileprivate func tierCard(for option: PlanTierOption) -> some View {
-        PlanTierCard(
+        let switches = switchesPeriod(option.product)
+        return PlanTierCard(
             option: option,
             price: priceLabel(for: option.product),
             priceSuffix: priceSuffix(for: option.product),
             saleOffer: saleOffer(for: option.product),
             dealBadge: dealBadge(for: option.product),
             comparisons: comparisons(for: option.product),
-            hasAccess: entitlementStore.effectiveTier.isAtLeast(option.tier),
+            hasAccess: entitlementStore.effectiveTier.isAtLeast(option.tier) && !switches,
+            switchesPeriod: switches,
             // "canPurchase" here means StoreKit metadata has been loaded.
             // We still allow tapping the CTA while loading; the tap will refresh and retry.
             canPurchase: canPurchase(option.product),
             isProcessing: purchasingProduct == option.product || isRefreshingProducts,
-            ctaAction: { purchase(option.product) }
+            ctaAction: { if switches { manageSubscriptions() } else { purchase(option.product) } }
         )
+    }
+
+    /// Whether this card is the other billing period of the Pro subscription that is running. It isn't bought here:
+    /// the App Store switches it, under Manage Subscription.
+    private func switchesPeriod(_ product: BillingProduct) -> Bool {
+        guard entitlementStore.effectiveTier == .pro, product.kind == .subscription, let runningSubscription
+        else { return false }
+        return runningSubscription != product
     }
 
     /// What each plan has of everything a paid plan changes, under the three cards. A label on its own line and
@@ -304,7 +383,7 @@ extension PlanUpgradeSheet {
                     Divider()
                 }
             }
-            Text("Apple Intelligence on your device, Deep Think and Private Cloud Compute are in every plan.")
+            Text(PlanBenefits.inEveryPlan)
                 .font(DSTypography.caption)
                 .foregroundStyle(DSColors.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
@@ -401,6 +480,7 @@ extension PlanUpgradeSheet {
             Task {
                 try? await Task.sleep(for: .seconds(2))
                 await entitlementStore.reconcileEntitlementsOnLaunch()
+                await readRunningSubscription()
             }
         }
     }
@@ -551,7 +631,7 @@ extension PlanUpgradeSheet {
                 ]
             )
             alertMessage =
-                "You already have the maximum number of document packs active. Remove documents or upgrade your workspace to unlock more capacity."
+                "You already have the maximum number of document packs. Remove documents, or choose Pro or Lifetime to add more."
             return
         }
 
@@ -647,27 +727,57 @@ extension PlanUpgradeSheet {
         Task {
             defer { isRestoring = false }
             await entitlementStore.billingService.restorePurchases()
-            // A restore succeeded when it left a paid plan in place; one that found nothing plays nothing.
-            if entitlementStore.effectiveTier != .free { completedPurchases += 1 }
+            // The service hands its transactions to a listener that may not have run yet, so read them again first.
+            await entitlementStore.reconcileEntitlementsOnLaunch()
+            // A restore succeeded when it left a paid plan in place; one that found nothing plays no haptic. Both say
+            // so: until 2026-12-24 neither did, and on a Mac nothing at all was seen.
+            guard entitlementStore.effectiveTier != .free else {
+                alertMessage =
+                    "No purchase was found. Check that you're online and signed in to the App Store with the Apple Account you bought with, then try again."
+                return
+            }
+            completedPurchases += 1
+            alertMessage = "Your \(entitlementStore.effectiveTier.displayName) plan is active on this device."
         }
+    }
+
+    /// Reads the running subscription for this screen; nothing here grants or removes a plan.
+    fileprivate func readRunningSubscription() async {
+        var running: BillingProduct?
+        var renews = false
+        for await result in StoreKit.Transaction.currentEntitlements {
+            guard case .verified(let transaction) = result, transaction.revocationDate == nil,
+                let product = BillingProduct(rawValue: transaction.productID), product.kind == .subscription
+            else { continue }
+            running = product
+            if let status = await transaction.subscriptionStatus, case .verified(let info) = status.renewalInfo {
+                renews = info.willAutoRenew
+            }
+        }
+        runningSubscription = running
+        subscriptionRenews = renews
     }
 
     fileprivate func manageSubscriptions() {
         Task {
             do {
                 #if canImport(UIKit) && !targetEnvironment(macCatalyst)
+                    // This screen's own window: with two open on an iPad both are active, and the first one active could
+                    // be the other (2026-12-24).
                     let scene = await MainActor.run {
-                        UIApplication.shared.connectedScenes
+                        windowProbe.window?.windowScene
+                            ?? UIApplication.shared.connectedScenes
                             .compactMap { $0 as? UIWindowScene }
                             .first { $0.activationState == .foregroundActive }
                     }
 
                     guard let windowScene = scene else {
-                        alertMessage = "Unable to locate an active window scene."
+                        alertMessage = "Subscriptions couldn't open here. Find them in the Settings app, under your name."
                         return
                     }
 
                     try await AppStore.showManageSubscriptions(in: windowScene)
+                    await readRunningSubscription()
                 #elseif os(macOS) || targetEnvironment(macCatalyst)
                     if let url = URL(string: "https://apps.apple.com/account/subscriptions") {
                         openURL(url)
@@ -681,6 +791,15 @@ extension PlanUpgradeSheet {
         }
     }
 }
+
+#if canImport(UIKit)
+    private struct WindowProbe: UIViewRepresentable {
+        let view: UIView
+
+        func makeUIView(context: Context) -> UIView { view }
+        func updateUIView(_ uiView: UIView, context: Context) {}
+    }
+#endif
 
 // MARK: - Supporting Models
 
@@ -710,6 +829,8 @@ private struct PlanTierCard: View {
     /// Caption lines under the price, live prices only.
     let comparisons: [String]
     let hasAccess: Bool
+    /// The other billing period of the subscription that is running: its button opens Manage Subscription.
+    let switchesPeriod: Bool
     let canPurchase: Bool
     let isProcessing: Bool
     let ctaAction: () -> Void
@@ -817,7 +938,10 @@ private struct PlanTierCard: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(option.planName) plan")
         .accessibilityValue(accessibilityValueText)
-        .accessibilityHint(hasAccess ? "Already unlocked" : "Double tap to purchase")
+        .accessibilityHint(
+            hasAccess
+                ? "Already included in your plan"
+                : (switchesPeriod ? "Double tap to switch in Manage Subscription" : "Double tap to purchase"))
     }
 
     /// What VoiceOver reads for the card, including the sale when one is running.
@@ -847,13 +971,16 @@ extension PlanTierCard {
     @ViewBuilder
     fileprivate func ctaLabel(hasAccess: Bool, canPurchase: Bool, isProcessing: Bool) -> some View {
         if hasAccess {
-            Label("Unlocked", systemImage: "checkmark")
+            Label("Included in your plan", systemImage: "checkmark")
                 .frame(maxWidth: .infinity)
         } else if isProcessing {
             ProgressView()
                 .frame(maxWidth: .infinity)
+        } else if switchesPeriod {
+            Label("Switch in Manage Subscription", systemImage: "arrow.up.forward.app")
+                .frame(maxWidth: .infinity)
         } else if !canPurchase {
-            Label("Tap to load", systemImage: "arrow.clockwise")
+            Label("Load price and continue", systemImage: "arrow.clockwise")
                 .frame(maxWidth: .infinity)
         } else {
             Label("Choose \(option.planName)", systemImage: "arrow.up.forward.app")

@@ -53,7 +53,7 @@ Thirty-five concepts. What comes back and how you can inspect it: typed answers,
 ### OICitation (Core, verified), OIEngine (Core, verified), OIQueryProgressEvent (Support, verified), OIQueryResult (Core, verified)
 - **Idiot:** the version of all this that other apps can use.
 - **Dot-connector:** a stable boundary above the 28,780-line orchestrator (33 files at 5.9); the same provenance and route as the first-party UI.
-- **Expert:** `SDK/OpenIntelligenceEngine.swift`.
+- **Expert:** `SDK/OpenIntelligenceEngine.swift`. From 5.9.1 `OIIngestResult.warnings` has a line with the reason for each file that failed, and `startNewConversation(in:)` starts a new conversation in a library.
 
 ### Pipeline signpost (Support, verified), Pipeline trace (Support, verified), PipelineTraceExporter (Support, verified)
 - **Idiot:** the diary, and the way to share it.

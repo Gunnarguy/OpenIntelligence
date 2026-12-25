@@ -97,7 +97,7 @@ final class TranslationService: ObservableObject {
         let sourceLocale = Locale.Language(identifier: detected.code.rawValue)
 
         // Skip translation if already in target language
-        if detected.code.rawValue == targetLanguage.languageCode?.identifier ?? "en" {
+        if sourceLocale.languageCode == targetLanguage.languageCode {
             return TranslationResult(
                 originalText: text,
                 translatedText: text,
@@ -180,7 +180,7 @@ final class TranslationService: ObservableObject {
             effectiveSource = source
         } else {
             let sampleText = texts.first(where: { $0.count > 50 }) ?? texts[0]
-            let detected = LanguageDetectionService.shared.detectQueryLanguage(sampleText)
+            let detected = LanguageDetectionService.shared.analyzeDocument(sampleText).primaryLanguage
             effectiveSource = Locale.Language(identifier: detected.code.rawValue)
         }
 
@@ -249,48 +249,5 @@ final class TranslationService: ObservableObject {
                 isTranslated: true
             )
         }
-    }
-
-    // MARK: - Document Pre-Processing
-
-    /// Translate a full document's text to English before chunking/embedding
-    /// Returns the original text if already in English or translation unavailable
-    func translateDocumentForIngestion(_ text: String) async throws -> (text: String, wasTranslated: Bool, sourceLanguage: String) {
-        let profile = LanguageDetectionService.shared.analyzeDocument(text)
-
-        // Already English or unknown — no translation needed
-        if profile.primaryLanguage.isEnglish || profile.primaryLanguage.code == .undetermined {
-            return (text, false, profile.primaryLanguage.displayName)
-        }
-
-        // High-confidence non-English detection
-        guard profile.primaryLanguage.isConfident else {
-            Log.info("[Translation] Low confidence language detection (\(Int(profile.primaryLanguage.confidence * 100))%), skipping translation", category: .ingestion)
-            return (text, false, profile.primaryLanguage.displayName)
-        }
-
-        let result = try await translate(text, to: Locale.Language(identifier: "en"))
-        return (result.translatedText, result.isTranslated, profile.primaryLanguage.displayName)
-    }
-
-    // MARK: - Cross-Language Query Support
-
-    /// Translate a user query to match the document language, or translate
-    /// a non-English query to English for English-indexed documents
-    func translateQueryForRetrieval(
-        _ query: String,
-        documentLanguage: NLLanguage = .english
-    ) async throws -> String {
-        let queryLang = LanguageDetectionService.shared.detectQueryLanguage(query)
-
-        // Query already matches document language
-        if queryLang.code == documentLanguage {
-            return query
-        }
-
-        // Translate query to document language
-        let targetLocale = Locale.Language(identifier: documentLanguage.rawValue)
-        let result = try await translate(query, to: targetLocale)
-        return result.translatedText
     }
 }

@@ -28,14 +28,15 @@ struct DocumentLibraryView: View {
     #if os(macOS)
         /// The window's sidebar requests (5.8 Mac redesign).
         @Environment(\.macShellCommands) var macShellCommands
+    #elseif os(iOS)
+        /// Which of an iPad's windows a request is for (`WindowRequests`).
+        @Environment(\.windowRequests) var windowRequests
     #endif
     /// A document in an iCloud library that a swipe asked to delete, waiting for the answer (5.7).
     @State var swipeDeleteCandidate: Document?
     /// The parts of the library area a Finder drag is over, driving the drop outline (`takingDroppedFiles(as:)`).
     @State var dropTargetedParts: Set<LibraryDropPart> = []
     var isDropTargeted: Bool { !dropTargetedParts.isEmpty }
-    @State private var showingProcessingSummary = false
-    @State private var lastProcessedSummary: ProcessingSummary?
     @State var showingContainerSettings = false
     /// The watched folder's own sheet, opened from its row on the page (5.8).
     @State var showingWatchedFolder = false
@@ -67,17 +68,12 @@ struct DocumentLibraryView: View {
     @State var showingDeleteConfirmation = false
     @State var libraryToDelete: KnowledgeContainer?
     @State var showingClearAllConfirmation = false
-    /// The library waiting on confirmation to become Local Only.
-    ///
-    /// That switch is destructive and had no confirmation anywhere on its most reachable path.
-    /// `handleSetLibrarySyncMode` calls `reconfigureIfNeeded()`, after which the library is
-    /// filtered out of `sharedVisibleContainers` and `cleanupSharedWorkspace` removes its shared
-    /// artifacts and files, so a single tap on a segmented control deleted the library's iCloud
-    /// copy while the toast said only that it "stays on this device".
+    /// The library waiting on confirmation to become Local Only, which takes its copy out of iCloud once every file of
+    /// it is confirmed to be here (`WorkspaceSyncService.moveLibraryOffICloud`). A tap on a segmented control asked
+    /// nothing once, and through 5.9 the copy was removed unchecked.
     @State var pendingLocalOnlyLibrary: KnowledgeContainer?
 
-    // Vision Capture and Cached Docs
-    @State private var showVisionCapture = false
+    // Cached Docs
     @State var showCachedDocs = false
     /// How many documents the documentation cache holds.
     ///
@@ -89,6 +85,11 @@ struct DocumentLibraryView: View {
     @State var pendingImportLibraryId: UUID?
     @State var pendingImportReview: DocumentImportReview?
     @State var showingImportReview = false
+    /// What this screen says in an alert of its own: files that weren't brought in, or the most libraries reached.
+    @State var notice: DocumentsNotice?
+    /// Reviews and notices that came while one was up, oldest first: only one alert can be up at a time, and a second
+    /// review took the place of the first one's files (2026-12-24).
+    @State var waitingAlerts: [DocumentsWaitingAlert] = []
     /// Files "Open in" handed over, shown before anything is added (`OpenedFilesSheet`).
     @State var openedFiles: [URL] = []
     @State var showingOpenedFiles = false
@@ -116,7 +117,14 @@ struct DocumentLibraryView: View {
         ragService.countedDocumentCount >= documentLimit
     }
 
-    private var libraryLimit: Int { entitlementStore.libraryLimit }
+    /// Whether an import review or a notice is up, or still closing.
+    var documentsAlertIsUp: Bool { showingImportReview || pendingImportReview != nil || notice != nil }
+
+    /// The library that files chosen or dropped now go to, read before they're copied: a copy can take minutes, and
+    /// another library can be open when it ends. Nil with the guide library open, which takes no files: the import then
+    /// opens one of the person's own (`enqueueDocuments`).
+    var libraryForNewFiles: UUID? { isGuideLibraryOpen ? nil : containerService.activeContainerId }
+
     var shouldShowQuotaBanner: Bool {
         !entitlementStore.hasUnlimitedDocuments
     }
@@ -277,79 +285,79 @@ struct DocumentLibraryView: View {
         }
     }
 
-private struct DocumentUtilityChipLabel: View {
+/// The words of the Documents screen's own alert (`DocumentLibraryView.notice`).
+struct DocumentsNotice {
     let title: String
-    let systemImage: String
-    var tint: Color = .accentColor
-    var showsProgress: Bool = false
+    let detail: String
+}
 
-    var body: some View {
-        HStack(spacing: DSSpacing.xs) {
-            if showsProgress {
-                ProgressView()
-                    .controlSize(.small)
-            } else {
-                Image(systemName: systemImage)
-                    .scaledFont(size: 10, weight: .semibold)
-            }
-
-            Text(title)
-                .scaledFont(size: 11, weight: .semibold)
-                .lineLimit(1)
-        }
-        .foregroundStyle(tint)
-        .padding(.horizontal, DSSpacing.sm)
-        .padding(.vertical, DSSpacing.xs)
-        .background(
-            Capsule()
-                .fill(tint.opacity(0.1))
-                .overlay(
-                    Capsule()
-                        .stroke(tint.opacity(0.16), lineWidth: 1)
-                )
-        )
-    }
+/// An alert of the Documents screen that waits for the one on screen to be answered (`DocumentLibraryView.waitingAlerts`).
+enum DocumentsWaitingAlert {
+    case notice(DocumentsNotice)
+    case review(files: [URL], library: UUID?, notAdded: [String])
 }
 
 struct DocumentImportReview {
+    /// The files that can be imported, and those that always fail, which the review leaves out.
+    let importable: [URL]
+    let unreadable: [URL]
     private let transcriptOnlyFiles: [String]
     private let experimentalFiles: [String]
     private let convertFirstFiles: [String]
+    private let untranscribableFiles: [String]
+    /// What the same choice or drop couldn't bring in, said here because only one alert can be up at a time.
+    private let notAdded: [String]
 
-    init(urls: [URL]) {
-        transcriptOnlyFiles = urls
-            .filter { DocumentImportReadiness.classify(url: $0) == .transcriptOnly }
-            .map(\ .lastPathComponent)
-        experimentalFiles = urls
-            .filter { DocumentImportReadiness.classify(url: $0) == .experimental }
-            .map(\ .lastPathComponent)
-        convertFirstFiles = urls
-            .filter { DocumentImportReadiness.classify(url: $0) == .convertFirst }
-            .map(\ .lastPathComponent)
+    init(urls: [URL], notAdded: [String] = []) {
+        self.notAdded = notAdded
+        let files = urls.map { (url: $0, readiness: DocumentImportReadiness.classify(url: $0)) }
+        func names(_ readiness: DocumentImportReadiness) -> [String] {
+            files.filter { $0.readiness == readiness }.map(\.url.lastPathComponent)
+        }
+        untranscribableFiles = names(.untranscribable)
+        transcriptOnlyFiles = names(.transcriptOnly)
+        experimentalFiles = names(.experimental)
+        convertFirstFiles = names(.convertFirst)
+        importable = files.filter { !$0.readiness.alwaysFails }.map(\.url)
+        unreadable = files.filter { $0.readiness.alwaysFails }.map(\.url)
     }
 
     var needsReview: Bool {
         !transcriptOnlyFiles.isEmpty || !experimentalFiles.isEmpty || !convertFirstFiles.isEmpty
+            || !untranscribableFiles.isEmpty
     }
 
     var message: String {
         var parts: [String] = [
-            "Strongest imports: PDF, DOCX/XLSX/PPTX, TXT/MD, CSV, images, and scans."
+            "These import best: PDF, DOCX/XLSX/PPTX, TXT/MD, CSV, images, and scans."
         ]
 
         if !transcriptOnlyFiles.isEmpty {
-            parts.append("Transcript only: \(shortList(transcriptOnlyFiles)). Video and audio imports index spoken content, not full visual meaning.")
+            parts.append("Transcript only: \(shortList(transcriptOnlyFiles)). Only what is said in audio and video is searched, not what is shown.")
         }
 
         if !experimentalFiles.isEmpty {
-            parts.append("Reduced-fidelity parsing: \(shortList(experimentalFiles)). These files often lose structure and usually need cleanup first.")
+            parts.append("Read with less structure: \(shortList(experimentalFiles)). These files often lose structure and usually need cleanup first.")
         }
 
         if !convertFirstFiles.isEmpty {
-            parts.append("Convert first for the cleanest results: \(shortList(convertFirstFiles)). Exporting to PDF or modern Office usually gives cleaner retrieval.")
+            // They always fail, and through 5.9 this said converting them only gave "cleaner" results (2026-12-24).
+            parts.append("Can't be read as they are: \(shortList(convertFirstFiles)). Export old Office, Pages, Numbers and Keynote files to PDF or modern Office, then add those.")
         }
 
-        parts.append("Import anyway?")
+        if !untranscribableFiles.isEmpty {
+            parts.append("Can't be transcribed: \(shortList(untranscribableFiles)). Convert audio to M4A, MP3, WAV, AIFF or CAF, and video to MP4 or MOV, then add those.")
+        }
+
+        if !notAdded.isEmpty {
+            parts.append("Not added:\n" + notAdded.joined(separator: "\n\n"))
+        }
+
+        if importable.isEmpty {
+            parts.append("Nothing was added.")
+        } else {
+            parts.append(unreadable.isEmpty ? "Import anyway?" : "Import the others?")
+        }
         return parts.joined(separator: "\n\n")
     }
 
@@ -367,24 +375,35 @@ private enum DocumentImportReadiness {
     case transcriptOnly
     case experimental
     case convertFirst
+    /// Audio or video of a kind the transcriber doesn't take.
+    case untranscribable
+
+    var alwaysFails: Bool { self == .convertFirst || self == .untranscribable }
 
     static func classify(url: URL) -> Self {
+        // Asked of the transcriber itself: through 5.9 this list named AAC, AIF and WAVE while it refused them.
+        if SpeechAnalyzerService.shared.canAnalyze(url: url) { return .transcriptOnly }
         switch url.pathExtension.lowercased() {
         case "pdf", "txt", "md", "markdown", "mdown", "rtf", "csv",
              "json", "jsonl", "ndjson",
              "docx", "xlsx", "pptx",
              "png", "jpg", "jpeg", "heic", "heif", "tiff", "tif", "gif", "bmp", "webp":
             return .strong
-        case "m4a", "aac", "mp3", "wav", "wave", "aiff", "aif", "caf", "mp4", "m4v", "mov":
-            return .transcriptOnly
-        case "doc", "xls", "ppt", "pages", "numbers", "key":
-            return .convertFirst
+        case "aifc", "flac", "m4b", "m4r", "ogg", "oga", "opus", "amr",
+             "avi", "mkv", "webm", "mpg", "mpeg", "3gp":
+            return .untranscribable
+        case "doc", "xls", "ppt":
+            // Read as the modern kind is, so one that is a modern file under an old name does import.
+            return ZIPArchive(url: url) == nil ? .convertFirst : .strong
+        case "pages", "numbers", "key":
+            // One saved as a folder can hold text the app reads (`extractTextFromIWorkDocument`).
+            let isFolder = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+            return isFolder ? .experimental : .convertFirst
         case "xml", "jsonc", "html", "htm", "yaml", "yml", "css", "scss", "sass", "less",
              "sql", "sh", "bash", "zsh", "fish",
              "swift", "py", "pyw", "pyx", "js", "mjs", "cjs", "ts", "tsx", "java", "class",
              "cpp", "cc", "cxx", "c++", "c", "h", "m", "mm", "go", "rs", "rb", "php",
-             "kt", "kts", "scala", "clj", "ex", "exs", "elm", "hs", "lua", "pl", "r", "dart", "vim",
-             "avi", "mkv", "webm":
+             "kt", "kts", "scala", "clj", "ex", "exs", "elm", "hs", "lua", "pl", "r", "dart", "vim":
             return .experimental
         default:
             return .experimental

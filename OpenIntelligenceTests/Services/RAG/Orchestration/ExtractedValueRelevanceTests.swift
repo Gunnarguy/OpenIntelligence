@@ -87,6 +87,13 @@ final class ExtractedValueRelevanceTests: XCTestCase {
         }
     }
 
+    /// Two products' weights in one row score the same, and the label check reads one line, so neither is used.
+    func testTwoProductsAmountsInOneRowAreNotLocked() async {
+        let row = chunk("Eagle pump weight: 5 kg | Falcon pump weight: 7 kg", "Pumps.pdf")
+        let used = await lockIsUsed("What is the pump weight?", [row])
+        XCTAssertNil(used)
+    }
+
     func testAValueIsJudgedByItsOwnLine() {
         XCTAssertEqual(RAGService.valueLine("4.5 L", in: car.chunk), "Engine oil with filter: 4.5 L (4.8 US qt)")
         XCTAssertEqual(RAGService.valueLine("14.3 US gal", in: car.chunk), "Fuel tank: 14.3 US gal (54 L)")

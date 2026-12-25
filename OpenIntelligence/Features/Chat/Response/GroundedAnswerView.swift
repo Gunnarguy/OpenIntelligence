@@ -19,6 +19,7 @@ struct GroundedAnswerView: View {
     @State private var selectedCitationSentences: [String] = []
     @Environment(\.libraryDocumentLookup) private var libraryDocumentLookup
     @Environment(\.tourIsLatestAnswer) private var tourIsLatestAnswer
+    @Environment(\.openURL) private var openURL
     
     /// The passage the answer's first source link opens (`CitationLinker`), or nil when no link resolves.
     static func firstCitedChunk(in linkedAnswer: String, among retrievedChunks: [RetrievedChunk]) -> RetrievedChunk? {
@@ -81,8 +82,10 @@ struct GroundedAnswerView: View {
                     return .handled
                 }
                 // A citation link that resolves to nothing is ours to swallow: handing it to the
-                // system logs "Failed to open URL citation://..." and does nothing.
-                return url.scheme == CitationLinker.scheme ? .handled : .systemAction
+                // system logs "Failed to open URL citation://..." and does nothing. Any other goes to the bubble, which
+                // may ask first (`AnswerLinks`).
+                if url.scheme != CitationLinker.scheme { openURL(url) }
+                return .handled
             })
             .sheet(item: Binding(
                 get: { selectedCitationChunk.map { IdentifiableChunk(chunk: $0) } },
@@ -183,7 +186,9 @@ struct GroundedAnswerView: View {
                 .padding(.top, DSSpacing.sm)
             }
             
-            if !answer.missing.isEmpty {
+            // A claim Fact Check lists as not found isn't named again here (5.9.1).
+            let gaps = answer.gapsBesideFactCheck
+            if !gaps.isEmpty {
                 VStack(alignment: .leading, spacing: DSSpacing.sm) {
                     HStack(spacing: DSSpacing.xs) {
                         Image(systemName: "questionmark.circle.fill")
@@ -194,7 +199,7 @@ struct GroundedAnswerView: View {
                             .foregroundStyle(DSColors.readable(.orange))
                     }
                     
-                    ForEach(answer.missing, id: \.self) { item in
+                    ForEach(gaps, id: \.self) { item in
                         Text("• \(item)")
                             .scaledFont(size: 12)
                             .foregroundStyle(DSColors.secondaryText)
@@ -239,7 +244,8 @@ extension GroundedAnswerView {
         let options = AttributedString.MarkdownParsingOptions(
             interpretedSyntax: .inlineOnlyPreservingWhitespace
         )
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+        return (try? AttributedString(markdown: InlineMarkdownSigns.escapingBetweenDigits(text), options: options))
+            ?? AttributedString(text)
     }
 }
 
@@ -261,8 +267,9 @@ private struct ClaimCard: View {
     let isExpanded: Bool
     let onTap: () -> Void
 
-    /// " • 1 Source", " • 3 Sources", or nothing when no source backs the claim.
+    /// " • 1 Source", " • 3 Sources", or nothing when no source backs the claim, as when it wasn't found (5.9.1).
     private var sourcesSuffix: String {
+        if claim.verificationVerdict == .unsupported { return "" }
         switch claim.evidenceIds.count {
         case 0: return ""
         case 1: return " • 1 Source"
@@ -295,6 +302,7 @@ private struct ClaimCard: View {
                             .scaledFont(size: 10, weight: .bold)
                             .foregroundStyle(verdictColor)
                     }
+                    .accessibilityHidden(true)
                     
                     VStack(alignment: .leading, spacing: DSSpacing.xxs) {
                         Text(GroundedAnswerView.inlineMarkdown(claim.claim))
@@ -333,12 +341,15 @@ private struct ClaimCard: View {
                         .scaledFont(size: 9, weight: .bold)
                         .foregroundStyle(DSColors.secondaryText)
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                        .accessibilityHidden(true)
                 }
                 .padding([.horizontal, .top], DSSpacing.md)
                 .padding(.bottom, isExpanded ? 0 : DSSpacing.md)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            // The open card leaves the verdict to its icon's shape and color, so VoiceOver gets it in words (2026-12-24).
+            .accessibilityValue(isExpanded ? "\(plainVerdict), expanded" : "Collapsed")
                 
             if isExpanded {
                 VStack(alignment: .leading, spacing: DSSpacing.sm) {
@@ -357,7 +368,8 @@ private struct ClaimCard: View {
                     let relevantEvidence = matchingEvidence
                     if !relevantEvidence.isEmpty {
                         VStack(alignment: .leading, spacing: DSSpacing.xs) {
-                            Text("SUPPORTING EVIDENCE")
+                            // The passages read for a claim that wasn't found don't support it (5.9.1).
+                            Text(claim.verificationVerdict == .unsupported ? "PASSAGES" : "SUPPORTING EVIDENCE")
                                 .scaledFont(size: 8, weight: .bold)
                                 .foregroundStyle(DSColors.secondaryText)
                                 .padding(.leading, 28)
@@ -479,8 +491,9 @@ private struct ClaimCard: View {
     }
 
     /// Where the plain chat says a claim was found: " · page 23 of Handpiece IFU.pdf" from its first quote with a
-    /// page, else " · 1 source" (5.7).
+    /// page, else " · 1 source" (5.7). A claim that wasn't found names no page (5.9.1).
     private var foundWhere: String {
+        if claim.verificationVerdict == .unsupported { return "" }
         if let quote = matchingEvidence.first(where: { $0.page != nil }), let page = quote.page {
             if let name = quote.documentName, !name.isEmpty { return " · page \(page) of \(name)" }
             return " · page \(page)"

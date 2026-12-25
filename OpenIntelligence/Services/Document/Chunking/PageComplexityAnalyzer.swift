@@ -1054,7 +1054,7 @@ nonisolated final class PageComplexityAnalyzer: @unchecked Sendable {
     /// missed fine table structures, causing table pages to be classified as "simple"
     /// and skip Vision OCR — the #1 cause of wrong numeric data in RAG answers.
     private func renderPageForAnalysis(_ page: PDFPage) -> CIImage? {
-        let bounds = page.bounds(for: .mediaBox)
+        let bounds = DocumentProcessor.displaySize(of: page, box: .mediaBox)
 
         // Render at 144 DPI (2x) for reliable pattern detection
         let scale: CGFloat = 2.0

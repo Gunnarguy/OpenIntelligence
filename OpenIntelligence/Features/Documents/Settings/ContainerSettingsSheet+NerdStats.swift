@@ -33,9 +33,9 @@ extension ContainerSettingsSheet {
                     Image(systemName: "wrench.and.screwdriver.fill")
                         .foregroundStyle(Color.accentColor)
                     VStack(alignment: .leading, spacing: DSSpacing.xxs) {
-                        Text("Library Deep Dive")
+                        Text("Library Statistics")
                             .font(.subheadline.weight(.semibold))
-                        Text("Library-scoped diagnostics")
+                        Text("Measurements for this library")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -302,8 +302,8 @@ extension ContainerSettingsSheet {
                 GridItem(.flexible())
             ], spacing: DSSpacing.sm) {
                 nerdStatCell(label: "Min Similarity", value: String(format: "%.2f", config.minSimilarity), icon: "slider.horizontal.3")
-                nerdStatCell(label: "Vector Weight", value: String(format: "%.1f", config.vectorWeight), icon: "cube.fill")
-                nerdStatCell(label: "Lexical Weight", value: String(format: "%.1f", config.lexicalWeight), icon: "text.magnifyingglass")
+                nerdStatCell(label: "Vector Weight", value: String(format: "%.2f", config.vectorWeight), icon: "cube.fill")
+                nerdStatCell(label: "Lexical Weight", value: String(format: "%.2f", config.lexicalWeight), icon: "text.magnifyingglass")
                 nerdStatCell(label: "MMR λ", value: String(format: "%.2f", config.mmrLambda), icon: "arrow.triangle.branch")
             }
 
@@ -360,18 +360,6 @@ extension ContainerSettingsSheet {
         }
     }
 
-    private func formatBytes64(_ bytes: Int64) -> String {
-        let kb = Double(bytes) / 1024
-        let mb = kb / 1024
-        if mb >= 1 {
-            return String(format: "%.1f MB", mb)
-        } else if kb >= 1 {
-            return String(format: "%.1f KB", kb)
-        } else {
-            return "\(bytes) B"
-        }
-    }
-
     private func formatNumber(_ n: Int) -> String {
         if n >= 1_000_000 {
             return String(format: "%.1fM", Double(n) / 1_000_000)
@@ -384,7 +372,8 @@ extension ContainerSettingsSheet {
 
     @ViewBuilder
     var deleteLibrarySection: some View {
-        if containerService.containers.count > 1 {
+        // The guide library doesn't count: with it and one library of your own, the button always answered with a refusal.
+        if let activeContainer, containerService.mayDelete(id: activeContainer.id) {
             Section(header: Text("Danger zone")) {
                 Button(role: .destructive) {
                     showingDeleteConfirmation = true
@@ -517,6 +506,9 @@ extension ContainerSettingsSheet {
         #if targetEnvironment(simulator)
         return "The Simulator can't use Apple's model or Private Cloud Compute, so questions here come back as excerpts from your documents."
         #else
+        if self.settings.selectedModel == .onDeviceAnalysis {
+            return "Quotes only answers with sentences from your documents. No model writes them, so every answer stays on this device."
+        }
         if capabilities.supportsPrivateCloudCompute, self.settings.fmPreference.canonical == .core3B {
             return "On-Device is chosen in the model picker, so every answer is written on this device."
         }
@@ -550,12 +542,9 @@ extension ContainerSettingsSheet {
                 Image(systemName: "cpu")
                     .font(.caption)
                     .foregroundStyle(Color.accentColor)
-                Text("AI Subsystem Diagnostics")
+                Text("Embedding Model and Tokenizer")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                Text("v4.5.0")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
             }
             
             Divider()
@@ -578,40 +567,20 @@ extension ContainerSettingsSheet {
                     Label("Acceleration Target", systemImage: "bolt.fill")
                         .font(.caption)
                     Spacer()
-                    // The library's own provider decides this, not the OS version. Through 5.6 every
-                    // iOS 27 and macOS 27 device read "Core AI Neural Engine" here, and the Core AI copy of
-                    // the model does not run on the Neural Engine (Docs/ai/DECISIONS.md, 2026-10-10).
-                    if providerId == "coreai_sentence_embedding" {
-                        Text("Core AI on the GPU")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text("Core ML Neural Engine")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                    }
+                    Text("Picked by Core ML")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
                 }
                 
                 HStack {
+                    // The model every library uses. Through 5.9 this read the retired Core AI copy and said "Unloaded".
                     Label("Readiness Gate", systemImage: "checkmark.circle.fill")
                         .font(.caption)
                     Spacer()
-                    #if canImport(CoreAI)
-                    if #available(iOS 27.0, macOS 27.0, *) {
-                        let isReady = CoreAISentenceEmbeddingProvider.shared.isModelLoaded
-                        Text(isReady ? "Verified Ready" : "Unloaded")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(isReady ? .green : .red)
-                    } else {
-                        Text("Verified Ready")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.green)
-                    }
-                    #else
-                    Text("Verified Ready")
+                    let isReady = EmbeddingService.sharedCoreMLProvider.isAvailable
+                    Text(isReady ? "Model Present" : "Model Missing")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(.green)
-                    #endif
+                        .foregroundStyle(isReady ? .green : .red)
                 }
             }
             .padding(.bottom, DSSpacing.xs)
@@ -639,24 +608,6 @@ extension ContainerSettingsSheet {
                     Spacer()
                     Text("50,368 (byte-level BPE)")
                         .font(.caption.weight(.medium))
-                }
-                
-                HStack {
-                    Label("Citation Alignment", systemImage: "target")
-                        .font(.caption)
-                    Spacer()
-                    Text("Exact Byte-Level Offsets")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                }
-                
-                HStack {
-                    Label("Latency Profile", systemImage: "gauge.with.needle")
-                        .font(.caption)
-                    Spacer()
-                    Text("Microsecond Batching (<1ms)")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
                 }
             }
         }

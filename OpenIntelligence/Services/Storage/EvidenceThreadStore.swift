@@ -150,6 +150,20 @@ final class EvidenceThreadStore: Sendable {
         return try decoder.decode(EvidenceThread.self, from: data)
     }
 
+    /// When a conversation's file was last written, nil when it has none. A synced file keeps the other device's date.
+    func modificationDate(id: UUID, containerId: UUID) -> Date? {
+        let path = getThreadFileURL(id: id, containerId: containerId).path
+        return (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+    }
+
+    /// Saves a conversation from an older version with the date it ended, which sync compares, so a copy of it that went
+    /// on on another device wins over this one.
+    func saveThread(_ thread: EvidenceThread, modified: Date) throws {
+        try saveThread(thread)
+        let path = getThreadFileURL(id: thread.id, containerId: thread.containerId).path
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: path)
+    }
+
     /// Lists all threads within a specific container.
     func listThreads(containerId: UUID) throws -> [EvidenceThread] {
         let containerURL = getContainerDirectoryURL(for: containerId)
@@ -166,7 +180,10 @@ final class EvidenceThreadStore: Sendable {
         
         // A deleted conversation stays hidden even while a copy of it is still on its way out.
         let deleted = deletedThreadIDs()
-        for url in fileURLs where url.pathExtension == "json" && !deleted.contains(url.deletingPathExtension().lastPathComponent) {
+        for url in fileURLs
+        where url.pathExtension == "json"
+            && !Self.isDeleted(url.deletingPathExtension().lastPathComponent, in: [containerId], entries: deleted)
+        {
             do {
                 let data = try WorkspaceSyncService.coordinatedReadData(from: url)
                 let thread = try decoder.decode(EvidenceThread.self, from: data)
@@ -187,9 +204,21 @@ final class EvidenceThreadStore: Sendable {
             try WorkspaceSyncService.coordinatedRemoveItem(at: fileURL)
             logger.debug("Successfully deleted EvidenceThread \(id).")
         }
-        recordDeletion(of: id)
+        recordDeletion(of: id, in: containerId)
         VerificationJournal.record(
             "thread.deleted", ["thread": VerificationJournal.anon(id), "library": VerificationJournal.anon(containerId)])
+    }
+
+    /// Removes every conversation of a deleted library. No screen can open them once the library is gone, and through 5.9
+    /// they stayed on the device, questions, answers and quoted passages included.
+    func deleteThreads(ofDeletedLibrary containerId: UUID) {
+        let folder = getContainerDirectoryURL(for: containerId)
+        guard FileManager.default.fileExists(atPath: folder.path) else { return }
+        do {
+            try WorkspaceSyncService.coordinatedRemoveItem(at: folder)
+        } catch {
+            logger.error("Could not remove a deleted library's conversations: \(error.localizedDescription)")
+        }
     }
 
     private var deletedThreadsURL: URL {
@@ -204,9 +233,32 @@ final class EvidenceThreadStore: Sendable {
         return Set(ids)
     }
 
-    private func recordDeletion(of id: UUID) {
+    /// Whether a conversation was deleted in this library.
+    func isDeleted(_ id: UUID, in containerId: UUID) -> Bool {
+        Self.isDeleted(id.uuidString, in: [containerId], entries: deletedThreadIDs())
+    }
+
+    /// Whether the list of deleted conversations covers a conversation of these libraries (one library can have an id on
+    /// each device until sync joins them). An entry is a conversation's id, or `<library>/<conversation>`.
+    nonisolated static func isDeleted(_ thread: String, in containerIds: [UUID], entries: Set<String>) -> Bool {
+        entries.contains(thread) || containerIds.contains { entries.contains("\($0.uuidString)/\(thread)") }
+    }
+
+    /// Records a deletion by the conversation's id, as every version since 5.7 reads it. When another library has a
+    /// conversation of the same id the entry names the library too: 5.8 and 5.9 could give two libraries' conversations
+    /// one id (`RAGService.persistChatHistory`), and the id alone hid the other library's and removed its file from
+    /// iCloud. Those versions skip an entry they don't know, so on a device still running one the deleted conversation
+    /// can stay listed; nothing is lost there.
+    private func recordDeletion(of id: UUID, in containerId: UUID) {
+        let libraries =
+            (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
+        let isShared = libraries.contains {
+            $0.lastPathComponent != containerId.uuidString
+                && FileManager.default.fileExists(atPath: $0.appendingPathComponent("\(id.uuidString).json").path)
+        }
         var ids = deletedThreadIDs()
-        guard ids.insert(id.uuidString).inserted, let data = try? JSONEncoder().encode(ids.sorted()) else { return }
+        let entry = isShared ? "\(containerId.uuidString)/\(id.uuidString)" : id.uuidString
+        guard ids.insert(entry).inserted, let data = try? JSONEncoder().encode(ids.sorted()) else { return }
         do {
             try WorkspaceSyncService.coordinatedWriteData(data, to: deletedThreadsURL)
         } catch {

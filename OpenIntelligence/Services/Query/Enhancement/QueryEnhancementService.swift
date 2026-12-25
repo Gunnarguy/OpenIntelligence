@@ -675,13 +675,21 @@ final class QueryEnhancementService {
     }
 
     private nonisolated func isIndicatorStateLookupQuery(_ lower: String) -> Bool {
-        let signalTokens = ["indicator", "light", "lights", "led", "status", "signal"]
-        let stateTokens = ["solid", "flashing", "flash", "blinking", "blink", "steady", "pulsing", "pulse"]
+        let signalTokens = [
+            "indicator", "light", "lights", "headlight", "taillight", "backlight", "flashlight", "spotlight", "led",
+            "status", "signal",
+        ]
+        // Not "pulsed": pulsed light is a treatment, and a question comparing it is not about an indicator.
+        let stateTokens = [
+            "solid", "flashing", "flash", "flashed", "blinking", "blink", "blinked", "steady", "pulsing", "pulse",
+        ]
         let colorTokens = ["red", "green", "blue", "yellow", "amber", "orange", "purple", "white", "cyan", "cyan-blue"]
         let lookupTokens = ["what does", "what is", "what's", "mean", "meaning", "indicate", "indicates", "signal", "signals"]
 
-        let hasSignalToken = signalTokens.contains { lower.contains($0) }
-        let hasStateOrColor = stateTokens.contains { lower.contains($0) } || colorTokens.contains { lower.contains($0) }
+        // Whole words, as the compute words above: "controlled", "cancelled" and "flight" are not lights, and "compared"
+        // and "covered" are not red (2026-12-24).
+        let hasSignalToken = EvidenceScoringPolicyService.containsWord(signalTokens, in: lower)
+        let hasStateOrColor = EvidenceScoringPolicyService.containsWord(stateTokens + colorTokens, in: lower)
         let hasLookupCue = lookupTokens.contains { lower.contains($0) }
 
         return hasSignalToken && hasStateOrColor && hasLookupCue

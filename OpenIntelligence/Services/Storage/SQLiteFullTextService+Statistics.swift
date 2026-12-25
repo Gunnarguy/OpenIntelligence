@@ -105,7 +105,7 @@ extension SQLiteFullTextService {
         ensureInitialized()
         guard let db = database else { return 0 }
 
-        let sql = "SELECT COALESCE(SUM(LENGTH(content)), 0) FROM fts_content WHERE document_id IN (SELECT document_id FROM document_meta WHERE container_id = ?)"
+        let sql = "SELECT COALESCE(SUM(character_count), 0) FROM document_meta WHERE container_id = ?"
         var statement: OpaquePointer?
 
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
@@ -505,19 +505,18 @@ extension SQLiteFullTextService {
             SELECT term, doc as doc_freq, cnt as total_count
             FROM documents_vocab
             ORDER BY cnt DESC
-            LIMIT ?
         """
 
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return [] }
         defer { sqlite3_finalize(statement) }
 
-        sqlite3_bind_int(statement, 1, Int32(limit))
-
         var results: [TermFrequency] = []
-        while sqlite3_step(statement) == SQLITE_ROW {
+        while results.count < limit, sqlite3_step(statement) == SQLITE_ROW {
             guard let termPtr = sqlite3_column_text(statement, 0) else { continue }
             let term = String(cString: termPtr)
+            // The single letters that text without spaces is held as (`KeywordText`) are not words.
+            if term.unicodeScalars.count == 1, KeywordText.isUnspaced(term) { continue }
             let docFreq = Int(sqlite3_column_int(statement, 1))
             let totalCount = Int(sqlite3_column_int(statement, 2))
 
@@ -594,7 +593,7 @@ extension SQLiteFullTextService {
             if sqlite3_step(statement) == SQLITE_ROW {
                 for index in 0..<slices.count {
                     guard let pointer = sqlite3_column_text(statement, Int32(index)) else { continue }
-                    let text = String(cString: pointer)
+                    let text = KeywordText.piece(String(cString: pointer))
                     read += text.count
                     texts.append((document, text))
                 }
@@ -832,7 +831,7 @@ extension SQLiteFullTextService {
             var uniqueWords = 0
 
             if let contentPtr = sqlite3_column_text(statement, 3) {
-                let content = String(cString: contentPtr)
+                let content = KeywordText.original(String(cString: contentPtr))
                 let wordArray = content.split(whereSeparator: { $0.isWhitespace || $0.isNewline })
                 if !wordArray.isEmpty {
                     let totalCharsInWords = wordArray.reduce(0) { $0 + $1.count }
@@ -901,19 +900,27 @@ extension SQLiteFullTextService {
         ensureInitialized()
 
         let startTime = CFAbsoluteTimeGetCurrent()
+        // What is written goes to the log beside the file first, so the file's size is read after it is folded in.
+        checkpoint()
         let sizeBefore = (try? FileManager.default.attributesOfItem(atPath: databasePath.path)[.size] as? Int64) ?? 0
 
         // Run FTS5 optimize
-        execute(sql: "INSERT INTO documents(documents) VALUES('optimize')")
+        let merged = execute(sql: "INSERT INTO documents(documents) VALUES('optimize')")
 
         // Run VACUUM
-        execute(sql: "VACUUM")
+        let rewritten = execute(sql: "VACUUM")
+        checkpoint()
 
         let sizeAfter = (try? FileManager.default.attributesOfItem(atPath: databasePath.path)[.size] as? Int64) ?? 0
         let elapsed = (CFAbsoluteTimeGetCurrent() - startTime) * 1000
 
-        let freedBytes = sizeBefore - sizeAfter
+        let freedBytes = max(0, sizeBefore - sizeAfter)
 
+        // Through 5.9 this said it had worked whatever the two steps did, on a full disk too (found 2026-12-24).
+        guard merged, rewritten else {
+            Log.error("[SQLiteFTS5] Optimize failed (index \(merged), file \(rewritten))", category: .vectorDB)
+            return (false, freedBytes, elapsed)
+        }
         Log.info("[SQLiteFTS5] Optimized: freed \(freedBytes) bytes in \(String(format: "%.1f", elapsed))ms", category: .vectorDB)
 
         return (true, freedBytes, elapsed)
@@ -954,7 +961,9 @@ extension SQLiteFullTextService {
         var results: [String] = []
         while sqlite3_step(statement) == SQLITE_ROW {
             if let msgPtr = sqlite3_column_text(statement, 0) {
-                results.append(String(cString: msgPtr))
+                // SQLite answers "ok"; the rebuild log looks for "OK" and showed a healthy file as a warning.
+                let message = String(cString: msgPtr)
+                results.append(message == "ok" ? "OK" : message)
             }
         }
 
@@ -996,7 +1005,7 @@ extension SQLiteFullTextService {
 
         if sqlite3_step(statement) == SQLITE_ROW {
             if let contentPtr = sqlite3_column_text(statement, 0) {
-                return String(cString: contentPtr)
+                return KeywordText.original(String(cString: contentPtr))
             }
         }
 
@@ -1054,7 +1063,7 @@ extension SQLiteFullTextService {
 
         if sqlite3_step(statement) == SQLITE_ROW {
             if let contentPtr = sqlite3_column_text(statement, 0) {
-                let content = String(cString: contentPtr)
+                let content = KeywordText.original(String(cString: contentPtr))
                 if content.count <= maxLength {
                     return content
                 }

@@ -239,7 +239,7 @@ extension UnifiedMetricsBar {
     func pipelineDetail(_ level: PipelineOptimizationLevel) -> String {
         switch level {
         case .full: return "All features enabled"
-        case .balanced: return "Smart optimization"
+        case .balanced: return "Some steps lighter"
         case .efficient: return "Power saving"
         case .minimal: return "Essential only"
         }

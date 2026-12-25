@@ -169,16 +169,16 @@ nonisolated enum VerificationOutcome: Equatable, Sendable {
         let failed = failedChecks(in: gatingDecision)
         let unchecked = uncheckedChecks(in: gatingDecision)
         guard !failed.isEmpty || !unchecked.isEmpty else {
-            return "Some parts of this answer are well-supported by your documents, but not all claims could be verified."
+            return "Your documents support some of this answer, but not every claim could be verified."
         }
         var parts: [String] = []
         if !checked.isEmpty { parts.append("\(supported) of \(claims.count) claims are supported by your documents.") }
         if !failed.isEmpty {
             let checks = failed.count == 1 ? "One check of the whole answer" : "\(failed.count) checks of the whole answer"
-            parts.append("\(checks) did not pass: " + failed.joined(separator: "; ") + ".")
+            parts.append("\(checks) didn't pass: " + failed.joined(separator: "; ") + ".")
         }
         if !unchecked.isEmpty {
-            let checks = unchecked.count == 1 ? "One check could not run" : "\(unchecked.count) checks could not run"
+            let checks = unchecked.count == 1 ? "One check couldn't run" : "\(unchecked.count) checks couldn't run"
             parts.append("\(checks): " + unchecked.joined(separator: "; ") + ".")
         }
         let unsupported = claims.filter { $0.verificationVerdict == .unsupported }.map { "\u{201C}\(quoted($0.claim))\u{201D}" }
@@ -203,8 +203,8 @@ nonisolated enum VerificationOutcome: Equatable, Sendable {
     /// Each gate's name as `VerificationGate` writes it, and what its failure means in plain words.
     private static let plainCheckNames: [(gate: String, plain: String)] = [
         ("Gate A", "the passages found match the question only weakly"),
-        ("Gate B", "some sentences could not be found in the passages"),
-        ("Gate C", "a number in the answer is not in the passages"),
+        ("Gate B", "some sentences couldn't be found in the passages"),
+        ("Gate C", "a number in the answer isn't in the passages"),
         ("Gate D", "the passages contradict each other"),
         ("Gate E", "the answer as a whole reads far from its passages"),
         ("Gate F", "an abbreviation is spelled out differently from the passages"),

@@ -112,7 +112,7 @@ struct GlossaryView: View {
     /// this line says which way it is set and where it is.
     private var intro: some View {
         VStack(alignment: .leading, spacing: DSSpacing.sm) {
-            Text("Every word this app puts on screen, explained twice. Plain first, and the mechanism underneath if you want it.")
+            Text("The words this app puts on screen, each explained twice. The plain version comes first, with the technical one underneath.")
                 .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
             Label(

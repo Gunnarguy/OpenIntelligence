@@ -42,7 +42,8 @@ struct EntityBindingCase: Sendable {
     var expected: [String] { values[entity] ?? [] }
     var wrong: [String] { values.filter { $0.key != entity }.flatMap(\.value) }
 
-    /// The twelve, from the guide's "Quality modes" list (`SampleDocumentManager`, "RAG Technical Architecture").
+    /// The twelve, from the "Quality modes" list the guide had until 2026-12-24 (`EntityBindingTests.guideModesPassage`),
+    /// which the run puts back into the guide it imports.
     static let all: [EntityBindingCase] = {
         let modes = ["Standard", "Deep Think", "Maximum"]
         let attributes:
@@ -134,6 +135,28 @@ struct EntityBindingEvaluationTests {
                 description: "the app's own model service is off here: run a copy patched by scripts/sim_model_copy.py")
         }
 
+        // The three guides as the app writes them, under the names it gives them, with the modes' section these
+        // questions were written from: the app's own no longer gives every mode a value for each attribute.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("EntityBindingGuides", isDirectory: true)
+        try? FileManager.default.removeItem(at: folder)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var files: [URL] = []
+        var swapped = 0
+        for (name, current) in SampleDocumentManager.shared.sampleBodiesByName {
+            var body = current
+            if let start = body.range(of: "### 8. Generate and verify"), let end = body.range(of: "## Seeing the work") {
+                body.replaceSubrange(start.lowerBound..<end.lowerBound, with: EntityBindingTests.guideModesPassage)
+                swapped += 1
+            }
+            let url = folder.appendingPathComponent(name.replacingOccurrences(of: " ", with: "-") + ".md")
+            try body.write(to: url, atomically: true, encoding: .utf8)
+            files.append(url)
+        }
+        // Before the library and the plan are touched: without the section the questions ask what no file says.
+        guard swapped == 1 else {
+            throw EntityBindingSetupError(description: "the guide's modes section was not found, or found \(swapped) times")
+        }
+
         // A library of its own, on a plan that allows it, as `AnswerQualityEvaluationTests` makes one.
         let tierKey = "entitlement.activeTier"
         let plan = UserDefaults(suiteName: "EntityBindingEvaluation.plan") ?? .standard
@@ -161,16 +184,6 @@ struct EntityBindingEvaluationTests {
         }
         let library = try created.get()
 
-        // The three guides as the app writes them, under the names it gives them.
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("EntityBindingGuides", isDirectory: true)
-        try? FileManager.default.removeItem(at: folder)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        var files: [URL] = []
-        for (name, body) in SampleDocumentManager.shared.sampleBodiesByName {
-            let url = folder.appendingPathComponent(name.replacingOccurrences(of: " ", with: "-") + ".md")
-            try body.write(to: url, atomically: true, encoding: .utf8)
-            files.append(url)
-        }
         let imported = await engine.ingestDocuments(files, context: .onboarding, containerId: library.id)
         print("[EntityBinding] imported \(imported.successCount) of \(files.count) guides; mode=\(modeName) runs=\(runs)")
         #expect(imported.successCount == 3)

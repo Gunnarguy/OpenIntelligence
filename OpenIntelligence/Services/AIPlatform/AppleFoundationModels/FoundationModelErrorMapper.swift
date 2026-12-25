@@ -51,6 +51,23 @@ struct FoundationModelErrorMapper {
         return .other
     }
 
+    /// Whether Apple's model refused the text for its language, in either error taxonomy.
+    static func isUnsupportedLanguage(_ error: Error) -> Bool {
+        if let generation = error as? LanguageModelSession.GenerationError,
+            case .unsupportedLanguageOrLocale = generation
+        {
+            return true
+        }
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, macOS 27.0, *), let modern = error as? LanguageModelError,
+            case .unsupportedLanguageOrLocale = modern
+        {
+            return true
+        }
+        #endif
+        return false
+    }
+
     /// Map the iOS 27 Foundation Models error types, which replaced `GenerationError` wholesale.
     ///
     /// Returns `nil` when the error is none of them, so the caller falls through to its existing
@@ -141,7 +158,7 @@ struct FoundationModelErrorMapper {
         if let systemError = error as? SystemLanguageModel.Error {
             Log.error("[FM] SystemLanguageModel.Error: \(systemError)", category: .llm)
             return .throwError(LLMError.generationFailed(
-                "Apple Intelligence models are not currently available. Ensure Apple Intelligence is enabled in Settings."
+                "Apple Intelligence isn't available right now. Check that it's turned on in Settings."
             ))
         }
 
@@ -208,9 +225,7 @@ struct FoundationModelErrorMapper {
         case let .unsupportedLanguageOrLocale(context):
             Log.warning("[FM] Unsupported language: \(context.languageCode.identifier)", category: .llm)
             if isStructured {
-                return .throwError(LLMError.generationFailed(
-                    "Apple Intelligence does not support the current language/locale for structured generation."
-                ))
+                return .throwError(LLMError.generationFailed(ModelErrorClassifier.structuredLanguageMessage))
             }
             return .setFlags(guardrailViolation: false, unsupportedLanguage: true)
 
@@ -226,7 +241,7 @@ struct FoundationModelErrorMapper {
         case let .unsupportedCapability(context):
             Log.error("[FM] Unsupported capability: \(context.debugDescription)", category: .llm)
             return .throwError(LLMError.generationFailed(
-                "This request needs a capability Apple Intelligence does not offer on this device."
+                "This request needs a capability Apple Intelligence doesn't offer on this device."
             ))
 
         case let .unsupportedTranscriptContent(context):
@@ -235,7 +250,7 @@ struct FoundationModelErrorMapper {
                 category: .llm
             )
             return .throwError(LLMError.generationFailed(
-                "Part of this conversation cannot be processed by Apple Intelligence."
+                "Apple Intelligence can't process part of this conversation."
             ))
 
         case let .timeout(context):
@@ -266,7 +281,7 @@ struct FoundationModelErrorMapper {
                 return .throwError(LLMError.generationFailed(ModelErrorClassifier.structuredGuardrailMessage))
             case let .unsupportedLanguageOrLocale(context):
                 Log.warning("[FM] Structured unsupported language/locale: \(context)", category: .llm)
-                return .throwError(LLMError.generationFailed("Apple Intelligence does not support the current language/locale for structured generation."))
+                return .throwError(LLMError.generationFailed(ModelErrorClassifier.structuredLanguageMessage))
             case let .rateLimited(context):
                 Log.warning("[FM] Structured generation rate limited: \(context)", category: .llm)
                 return .throwError(LLMError.rateLimited("Apple Intelligence is temporarily rate-limited. Please wait a moment and try again."))
@@ -275,7 +290,7 @@ struct FoundationModelErrorMapper {
                 return .throwError(LLMError.generationFailed("Apple Intelligence declined the structured answer request."))
             case let .assetsUnavailable(context):
                 Log.error("[FM] Structured generation assets unavailable: \(context)", category: .llm)
-                return .throwError(LLMError.generationFailed("Apple Intelligence models are not currently available."))
+                return .throwError(LLMError.generationFailed("Apple Intelligence isn't available right now."))
             case let .decodingFailure(context):
                 Log.error("[FM] Structured generation decoding failure: \(context)", category: .llm)
                 return .throwError(LLMError.generationFailed("Failed to decode the structured response."))
@@ -325,7 +340,7 @@ struct FoundationModelErrorMapper {
             case let .assetsUnavailable(context):
                 Log.error("[FM] Model assets unavailable: \(context)", category: .llm)
                 return .throwError(LLMError.generationFailed(
-                    "Apple Intelligence models are not currently available. Ensure Apple Intelligence is enabled in Settings."
+                    "Apple Intelligence isn't available right now. Check that it's turned on in Settings."
                 ))
             case let .decodingFailure(context):
                 Log.error("[FM] Decoding failure: \(context)", category: .llm)

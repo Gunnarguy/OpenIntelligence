@@ -210,6 +210,27 @@ struct SearchTip: View {
     }
 }
 
+/// A keyword-search snippet as it reads on screen. The index wraps each matched word in `<b>` and `</b>`
+/// (`SQLiteFullTextService.search`), and `Text` draws a String's tags as typed, so through 5.9 people read the tags
+/// themselves; the matched words are bold here instead (2026-12-24).
+nonisolated enum SearchSnippet {
+    static func attributed(_ snippet: String) -> AttributedString {
+        var shown = AttributedString()
+        var rest = Substring(snippet)
+        while let open = rest.range(of: "<b>"),
+            let close = rest.range(of: "</b>", range: open.upperBound..<rest.endIndex)
+        {
+            shown.append(AttributedString(String(rest[rest.startIndex..<open.lowerBound])))
+            var match = AttributedString(String(rest[open.upperBound..<close.lowerBound]))
+            match.inlinePresentationIntent = .stronglyEmphasized
+            shown.append(match)
+            rest = rest[close.upperBound...]
+        }
+        shown.append(AttributedString(String(rest)))
+        return shown
+    }
+}
+
 struct SearchResultRow: View {
     let result: FTS5SearchResult
     let documentName: String
@@ -229,7 +250,7 @@ struct SearchResultRow: View {
             }
 
             if let snippet = result.snippet, !snippet.isEmpty {
-                Text(snippet)
+                Text(SearchSnippet.attributed(snippet))
                     .font(.caption)
                     .foregroundStyle(DSColors.secondaryText)
                     .lineLimit(3)

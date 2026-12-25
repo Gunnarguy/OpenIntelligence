@@ -205,10 +205,10 @@ enum DomainIsolationService {
         // terms are the author's own, in one voice, in one document the user
         // deliberately imported.
         //
-        // Device evidence 2026-08-03: a query about cleaning a laparoscope was
+        // Device evidence 2026-08-03: a query about cleaning a device was
         // blocked with "mixed evidence across incompatible domains: IN VITRO vs
-        // IN VIVO" when all three chunks were `[S1/S2/S3: Autoclavable
-        // Laparoscopes IFU.pdf]`. A surgical IFU naturally uses both phrases. The
+        // IN VIVO" when all three chunks were from the same manual.
+        // A device manual naturally uses both phrases. The
         // answer was discarded and the user got raw chunk text instead.
         //
         // Only the mixing clause is relaxed. Query mismatch, top-chunk mismatch,

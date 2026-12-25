@@ -3,8 +3,10 @@
 //  OpenIntelligence
 //
 //  Image Playground integration for generating concept illustrations
-//  from document content. Uses Apple's on-device image generation
-//  to create visual representations of RAG query results.
+//  from an answer. On version 26 Apple's model makes the picture on
+//  the device. On version 27 it makes it in Private Cloud Compute
+//  (WWDC26, session 375), so Illustrate follows the same choice and
+//  asks for the same consent as an answer written there (5.9.1).
 //
 
 import Combine
@@ -70,6 +72,8 @@ final class ImagePlaygroundService: ObservableObject {
     @Published var imagePlaygroundConcepts: [String] = []
     /// Source text for .extracted() — lets Apple's model pick the best visual interpretation
     @Published var imagePlaygroundSourceText: String?
+    /// Why the last tap on Illustrate opened nothing, shown as an alert by `ImagePlaygroundSheetModifier` (5.9.1).
+    @Published var notice: IllustrateGate.Notice?
 
     private init() {}
 
@@ -84,14 +88,19 @@ final class ImagePlaygroundService: ObservableObject {
 
     // MARK: - Availability
 
-    /// Check if Image Playground is available on this device
+    /// Whether this device can make an image now, as Apple's sheet reports it: false without Apple Intelligence. Through
+    /// 5.9 it was true on every device (2026-12-24). Kept for 30 seconds, because every answer on screen asks.
     var isAvailable: Bool {
         #if canImport(ImagePlayground)
-        return true
+        if let lastCheck, Date().timeIntervalSince(lastCheck.at) < 30 { return lastCheck.available }
+        let available = ImagePlaygroundViewController.isAvailable
+        lastCheck = (available, Date())
+        return available
         #else
         return false
         #endif
     }
+    private var lastCheck: (available: Bool, at: Date)?
 
     // MARK: - Document Context → Image Concepts
 
@@ -800,8 +809,46 @@ final class ImagePlaygroundService: ObservableObject {
 
     // MARK: - Interactive Sheet
 
-    /// Present the Image Playground sheet with pre-filled concepts
-    func presentPlayground(withConcepts concepts: [String], sourceText: String? = nil) {
+    /// Whether Illustrate may open Apple's sheet for this text now, asking first when it has to (5.9.1). Every path that
+    /// opens the sheet passes here before it reads the text.
+    private func mayMakePicture(from text: String) async -> Bool {
+        let engine = RAGService.activePresentedInstance
+        let store = engine?.registeredSettingsStore
+        let gate = IllustrateGate.decide(
+            runsInPrivateCloudCompute: IllustrateGate.systemUsesPrivateCloudCompute,
+            picksOnDevice: SavedAnswerRoute.picksOnDevice(store: store),
+            staysOnDevice: SavedAnswerRoute.staysOnDevice(store: store))
+        switch gate {
+        case .open:
+            return true
+        case .refused(let reason):
+            Log.info("[ImagePlayground] Not opened: \(reason)", category: .pipeline)
+            DSHaptics.warning()
+            notice = reason.notice
+            return false
+        case .needsConsent:
+            // The app's own engine shows the consent sheet. Without it nobody can be asked, so nothing opens.
+            guard let engine else {
+                Log.info("[ImagePlayground] Not opened: the app has no engine yet", category: .pipeline)
+                DSHaptics.warning()
+                notice = .notReady
+                return false
+            }
+            engine.refreshCloudConsentFromDefaults()
+            let asks = (engine.cloudConsent[.applePCC] ?? .notDetermined) == .notDetermined
+            let allowed = await engine.allowsPrivateCloudCompute(for: IllustrateGate.record(for: text))
+            // Never can only come from an answer's sheet this waited behind: a picture's own Not Now saves nothing.
+            let setToNever = !allowed && engine.cloudConsent[.applePCC] == .denied
+            // Neither Apple's sheet nor the alert can open while the consent sheet is still closing.
+            if asks, allowed || setToNever { try? await Task.sleep(for: .milliseconds(700)) }
+            if setToNever { notice = IllustrateGate.Refusal.neverAllowed.notice }
+            return allowed
+        }
+    }
+
+    /// Present the Image Playground sheet with pre-filled concepts. Private since 5.9.1, so nothing opens it without
+    /// `mayMakePicture`.
+    private func presentPlayground(withConcepts concepts: [String], sourceText: String? = nil) {
         imagePlaygroundConcepts = concepts
         imagePlaygroundSourceText = sourceText
         showImagePlayground = true
@@ -812,15 +859,22 @@ final class ImagePlaygroundService: ObservableObject {
     /// Present Image Playground from RAG response context.
     /// Dynamically scales concept count (2-8) based on response complexity.
     /// All concepts are components of ONE cohesive scene, not competing scenes.
-    func presentPlaygroundFromResponse(_ response: String) {
+    ///
+    /// They come from the same opening characters the sheet is given and the consent sheet counts (5.9.1). Through 5.9
+    /// they were picked from the answer's first 1,500, so a name past the 1,000 sent could still go.
+    /// - Returns: the work, so a test can wait for it.
+    @discardableResult
+    func presentPlaygroundFromResponse(_ response: String) -> Task<Void, Never> {
         Task { @MainActor in
-            let count = conceptCountForResponse(response)
-            emit("Illustrate", detail: "Analyzing response for \(count) scene components (\(response.count) chars)")
-            let concepts = await extractConceptsWithLLM(from: response, maxConcepts: count)
+            guard await mayMakePicture(from: response) else { return }
+            let source = IllustrateGate.source(of: response)
+            let count = conceptCountForResponse(source)
+            emit("Illustrate", detail: "Analyzing response for \(count) scene components (\(source.count) chars)")
+            let concepts = await extractConceptsWithLLM(from: source, maxConcepts: count)
             Log.info("[ImagePlayground] Presenting \(concepts.count) scene components: \(concepts)", category: .pipeline)
             emit("Presenting Image Playground", detail: "\(concepts.count) components: \(concepts.joined(separator: ", "))")
             // Pass the full source text so the sheet can use .extracted() for deep semantic rendering
-            presentPlayground(withConcepts: concepts, sourceText: response)
+            presentPlayground(withConcepts: concepts, sourceText: source)
         }
     }
 
@@ -835,8 +889,13 @@ final class ImagePlaygroundService: ObservableObject {
     /// Generate an image from a request (uses interactive sheet internally)
     /// Returns a result indicating the sheet was presented for user interaction
     func generateImage(from request: ImageGenerationRequest) async -> ImageGenerationResult {
-        let concepts = await extractConceptsWithLLM(from: request.prompt)
-        presentPlayground(withConcepts: concepts, sourceText: request.prompt)
+        guard await mayMakePicture(from: request.prompt) else {
+            return ImageGenerationResult(
+                imageURL: nil, prompt: request.prompt, wasGenerated: false, error: notice?.message)
+        }
+        let source = IllustrateGate.source(of: request.prompt)
+        let concepts = await extractConceptsWithLLM(from: source)
+        presentPlayground(withConcepts: concepts, sourceText: source)
         return ImageGenerationResult(
             imageURL: nil,
             prompt: request.prompt,
@@ -846,22 +905,134 @@ final class ImagePlaygroundService: ObservableObject {
     }
 }
 
+// MARK: - Where the picture is made
+
+/// Whether Illustrate may open Apple's sheet (5.9.1, 2026-12-24).
+///
+/// Apple moved Image Playground's model to Private Cloud Compute in version 27 (WWDC26, session 375: "All of this runs on
+/// Private Cloud Compute"). On 26 it ran on the device (Apple's notice of June 11, 2026 on `ImageCreator`). Through 5.9
+/// Illustrate handed the sheet an answer's text whatever the person had chosen, On-Device and Never included.
+enum IllustrateGate: Equatable {
+    /// The picture is made on this device, so there's nothing to ask.
+    case open
+    /// The picture is made in Private Cloud Compute, by the same consent as an answer written there.
+    case needsConsent
+    /// The person keeps answers on this device, and this system can't make the picture there.
+    case refused(Refusal)
+
+    enum Refusal: String, Identifiable {
+        case onDevicePicked
+        case neverAllowed
+
+        var id: String { rawValue }
+
+        var notice: Notice { Notice(title: title, message: message) }
+
+        /// The choice that stopped it. "Illustrate can't run on this device" blamed the device for a setting.
+        var title: String {
+            switch self {
+            case .onDevicePicked: return "Illustrate can't run with On-Device picked"
+            case .neverAllowed: return "Illustrate can't run with Private Cloud Compute on Never"
+            }
+        }
+
+        /// What the alert says: where the picture would be made, which choice stopped it, and where to change it.
+        var message: String {
+            let place = "Image Playground makes pictures on Apple's servers, in Private Cloud Compute."
+            switch self {
+            case .onDevicePicked:
+                return place
+                    + " You picked On-Device, so nothing was sent. To make a picture, pick Hybrid with the model button in the chat."
+            case .neverAllowed:
+                return place
+                    + " Its permission is set to Never, so nothing was sent. To make a picture, change that in Settings."
+            }
+        }
+    }
+
+    /// What the alert says when a tap on Illustrate opened nothing.
+    struct Notice: Equatable {
+        let title: String
+        let message: String
+
+        /// The app has no engine to ask the person with, as in the first moments after launch.
+        static let notReady = Notice(
+            title: "Illustrate isn't ready yet",
+            message: "The app is still starting, so nothing was opened or sent. Try again in a moment.")
+    }
+
+    /// The name the consent sheet and the transmission record show for the model.
+    static let modelName = CloudTransmissionRecord.pictureModelName
+
+    /// How much of an answer the sheet is given.
+    static let sourceLimit = 1000
+
+    /// The part of an answer a picture is made from: what the sheet is given, and what its phrases are picked from.
+    static func source(of answer: String) -> String { String(answer.prefix(sourceLimit)) }
+
+    static var systemUsesPrivateCloudCompute: Bool {
+        if #available(iOS 27.0, macOS 27.0, visionOS 27.0, *) { return true }
+        return false
+    }
+
+    static func decide(runsInPrivateCloudCompute: Bool, picksOnDevice: Bool, staysOnDevice: Bool) -> IllustrateGate {
+        guard runsInPrivateCloudCompute else { return .open }
+        if picksOnDevice { return .refused(.onDevicePicked) }
+        return staysOnDevice ? .refused(.neverAllowed) : .needsConsent
+    }
+
+    /// What the consent sheet shows and what is kept: the answer's opening text, cut as the sheet gets it.
+    static func record(for text: String) -> CloudTransmissionRecord {
+        let sent = source(of: text)
+        return CloudTransmissionRecord(
+            provider: .applePCC,
+            modelName: modelName,
+            promptPreview: String(sent.replacingOccurrences(of: "\n", with: " ").prefix(160)),
+            promptCharacterCount: sent.count,
+            contextChunkCount: 0,
+            contextHashes: [],
+            estimatedBytes: sent.utf8.count)
+    }
+}
+
 // MARK: - SwiftUI Image Playground Integration
 
 /// View modifier that adds Image Playground sheet support
 struct ImagePlaygroundSheetModifier: ViewModifier {
     @ObservedObject var service: ImagePlaygroundService
 
+    #if canImport(ImagePlayground)
+    /// The styles Apple makes itself, which are the ones the sheet may offer (5.9.1). `.externalProvider` sends the text
+    /// to another company's service, and the consent sheet promises Apple's servers only. It has to be left out on 27 too:
+    /// with no list named, the sheet's own holds it (read from `imagePlaygroundAllowedGenerationStyles` on macOS 27.2,
+    /// 2026-12-24), though Apple's session 375 calls it opt-in. Emoji isn't in the list, because it returns no picture
+    /// file.
+    static var appleStyles: [ImagePlaygroundStyle] {
+        let onDevice: [ImagePlaygroundStyle] = [.animation, .illustration, .sketch]
+        if #available(iOS 27.0, macOS 27.0, visionOS 27.0, *) { return [.any] + onDevice }
+        return onDevice
+    }
+    #endif
+
     func body(content: Content) -> some View {
         #if canImport(ImagePlayground)
-        if #available(iOS 26.0, macOS 26.0, *) {
-            content
-                .imagePlaygroundSheet(
-                    isPresented: $service.showImagePlayground,
-                    concepts: buildConcepts()
-                ) { url in
-                    service.handlePlaygroundResult(url)
+        if #available(iOS 27.0, macOS 27.0, visionOS 27.0, *) {
+            // `.any` is the style the sheet opens on by itself in 27.
+            sheet(over: content)
+                .imagePlaygroundGenerationStyle(.any, in: Self.appleStyles)
+                .alert(
+                    service.notice?.title ?? "Illustrate",
+                    isPresented: Binding(
+                        get: { service.notice != nil }, set: { if !$0 { service.notice = nil } }),
+                    presenting: service.notice
+                ) { _ in
+                    Button("OK", role: .cancel) {}
+                } message: { notice in
+                    Text(notice.message)
                 }
+        } else if #available(iOS 26.0, macOS 26.0, *) {
+            sheet(over: content)
+                .imagePlaygroundGenerationStyle(.animation, in: Self.appleStyles)
         } else {
             content
         }
@@ -872,13 +1043,24 @@ struct ImagePlaygroundSheetModifier: ViewModifier {
 
     #if canImport(ImagePlayground)
     @available(iOS 26.0, macOS 26.0, *)
+    private func sheet(over content: Content) -> some View {
+        content
+            .imagePlaygroundSheet(
+                isPresented: $service.showImagePlayground,
+                concepts: buildConcepts()
+            ) { url in
+                service.handlePlaygroundResult(url)
+            }
+    }
+
+    @available(iOS 26.0, macOS 26.0, *)
     private func buildConcepts() -> [ImagePlaygroundConcept] {
         var concepts: [ImagePlaygroundConcept] = []
 
         if let source = service.imagePlaygroundSourceText, !source.isEmpty {
             // Let Apple's out-of-process UI framework handle text NLP parsing natively.
             // Capped at 1000 characters to provide deep semantic context without overloading the framework.
-            let contextString = String(source.prefix(1000))
+            let contextString = IllustrateGate.source(of: source)
             concepts.append(.extracted(from: contextString))
         }
 

@@ -55,6 +55,7 @@ struct IngestDocumentIntent: AppIntent {
         let journal = VerificationJournal.Span("intent.IngestDocumentIntent")
         defer { journal.end() }
         do {
+            try await IntentSupport.refuseIfPlanIsFull(adding: file)
             let stored: URL
             do {
                 if let fileURL = file.fileURL {
@@ -63,7 +64,7 @@ struct IngestDocumentIntent: AppIntent {
                     stored = try IntentSupport.store(file.data, preferredFileName: file.filename)
                 }
             } catch {
-                throw OIIntentError("The file could not be added: \(error.localizedDescription)")
+                throw OIIntentError("The file couldn't be added: \(error.localizedDescription)")
             }
 
             // Queue via RAGService to handle large files gracefully on the MainActor
@@ -116,6 +117,7 @@ struct IngestURLIntent: AppIntent {
         let journal = VerificationJournal.Span("intent.IngestURLIntent")
         defer { journal.end() }
         do {
+            try await IntentSupport.refuseIfPlanIsFull()
             let stored: URL
             let title: String
             do {
@@ -124,7 +126,7 @@ struct IngestURLIntent: AppIntent {
                 title = fetched.title ?? stored.lastPathComponent
             } catch {
                 Log.warning("[Shortcuts] Ingest Webpage failed: \(error.localizedDescription)", category: .ingestion)
-                throw OIIntentError("The page could not be saved. \(error.localizedDescription)")
+                throw OIIntentError("The page couldn't be saved. \(error.localizedDescription)")
             }
 
             await MainActor.run {

@@ -23,6 +23,14 @@ import PDFKit
     import FoundationModels
 #endif
 
+extension CloudTransmissionRecord {
+    /// The model name a request for a picture carries (Illustrate, 5.9.1). An answer's names Apple's language model.
+    static let pictureModelName = "Image Playground"
+
+    /// Whether the consent sheet asks about one picture and not about an answer.
+    var isPicture: Bool { modelName == Self.pictureModelName }
+}
+
 extension RAGService {
     // MARK: - Cloud Consent
 
@@ -135,18 +143,27 @@ extension RAGService {
     ///
     /// Checked before each question and when the app comes to the front; a no-op while a working service is in place
     /// and the person's or a ready device's model is selected.
+    ///
+    /// - Parameter startWaitingOverviews: false before a question, which starts them after its answer. Started first,
+    ///   an overview took the model and the question waited behind it (2026-12-24).
+    /// - Returns: whether the model became ready here, so that overviews can have been waiting for it.
     @MainActor
-    func reconnectAppleModelIfNowAvailable() async {
+    @discardableResult
+    func reconnectAppleModelIfNowAvailable(startWaitingOverviews: Bool = true) async -> Bool {
         let quotesOnlyByDefault = settingsStore?.quotesOnlyOnlyBecauseModelWasNotReady ?? false
-        guard !llmService.isAvailable || quotesOnlyByDefault else { return }
+        guard !llmService.isAvailable || quotesOnlyByDefault else { return false }
         #if canImport(FoundationModels)
-            guard #available(iOS 26.0, *), AppleFoundationLLMService().isAvailable else { return }
+            guard #available(iOS 26.0, *), AppleFoundationLLMService().isAvailable else { return false }
+            // Before anything is published: the views it redraws read this status.
+            Self.forgetDeviceCapabilities()
             if quotesOnlyByDefault, let settingsStore {
                 settingsStore.useAppleIntelligenceNowThatItIsReady()
                 Log.info("[RAGService] Apple's model became ready; Quotes only, picked at launch, lifted", category: .initialization)
                 VerificationJournal.record("model.quotesOnlyLifted", [:])
             }
-            guard !llmService.isAvailable else { return }
+            // The overviews that waited for the model start now, not at the next return to the app (2026-12-24).
+            defer { if startWaitingOverviews { runDeferredEnrichmentsIfNeeded() } }
+            guard !llmService.isAvailable else { return true }
             if settingsStore != nil {
                 await rebuildLLMServicesFromSettings()
             } else if let service = Self.instantiateService(for: "apple_intelligence", entitlementStore: entitlementStore) {
@@ -154,9 +171,12 @@ extension RAGService {
                 primary.toolHandler = self
                 updateLLMService(primary, fallbacks: _fallbackServices)
             }
-            guard llmService.isAvailable else { return }
+            guard llmService.isAvailable else { return true }
             Log.info("[RAGService] Apple's model became available after launch; connected", category: .initialization)
             VerificationJournal.record("model.reconnected", ["model": llmService.modelName])
+            return true
+        #else
+            return false
         #endif
     }
 
@@ -216,7 +236,9 @@ extension RAGService {
             await recordTransmission(record, grant: "remembered")
             continuation?.resume(returning: .allowAndRemember)
         case .deny:
-            setCloudConsentState(.denied, for: provider)
+            // Not Now under a picture is about that picture. Saved as Never, it also kept every later answer off Private
+            // Cloud Compute, which its sheet doesn't say (5.9.1, review of 2026-12-24).
+            if !record.isPicture { setCloudConsentState(.denied, for: provider) }
             TelemetryCenter.emit(
                 .system,
                 severity: .warning,
@@ -245,6 +267,21 @@ extension RAGService {
         consentRequestWentUnseen = true
         VerificationJournal.record(
             "consent.refused", ["reason": "unseen", "relay": "\(asksThroughRelay)", "background": "\(Self.appIsInBackground)"])
+        CloudConsentRelay.shared.withdraw(id)
+        continuation?.resume(returning: .deny)
+    }
+
+    /// The question that asked was stopped: its sheet closes and nothing is remembered. Through 5.9 the sheet stayed up
+    /// for a question already over, and Don't Allow there turned Private Cloud Compute off for later ones (found
+    /// 2026-12-24).
+    @MainActor
+    func dropCloudConsentRequest(_ id: UUID) {
+        guard pendingCloudConsent?.id == id else { return }
+        let continuation = pendingConsentContinuation
+        pendingConsentContinuation = nil
+        pendingCloudConsent = nil
+        VerificationJournal.record(
+            "consent.refused", ["reason": "stopped", "relay": "\(asksThroughRelay)", "background": "\(Self.appIsInBackground)"])
         CloudConsentRelay.shared.withdraw(id)
         continuation?.resume(returning: .deny)
     }
@@ -303,24 +340,26 @@ extension RAGService {
         }
     }
 
-    func getLaunchArgumentValue(for key: String) -> String? {
-        let args = ProcessInfo.processInfo.arguments
-        let prefix = "--\(key)="
-        if let arg = args.first(where: { $0.hasPrefix(prefix) }) {
-            return String(arg.dropFirst(prefix.count))
-        }
-        let fullKey = "--\(key)"
-        if let idx = args.firstIndex(of: fullKey) {
-            let nextIdx = args.index(after: idx)
-            if nextIdx < args.endIndex {
-                let val = args[nextIdx]
-                if !val.hasPrefix("--") {
-                    return val
+    #if DEBUG
+        func getLaunchArgumentValue(for key: String) -> String? {
+            let args = ProcessInfo.processInfo.arguments
+            let prefix = "--\(key)="
+            if let arg = args.first(where: { $0.hasPrefix(prefix) }) {
+                return String(arg.dropFirst(prefix.count))
+            }
+            let fullKey = "--\(key)"
+            if let idx = args.firstIndex(of: fullKey) {
+                let nextIdx = args.index(after: idx)
+                if nextIdx < args.endIndex {
+                    let val = args[nextIdx]
+                    if !val.hasPrefix("--") {
+                        return val
+                    }
                 }
             }
+            return nil
         }
-        return nil
-    }
+    #endif
 
     // MARK: - Universal Pipeline Tracing
 

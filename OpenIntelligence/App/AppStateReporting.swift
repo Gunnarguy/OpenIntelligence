@@ -27,10 +27,27 @@ enum AppStateReporting {
     /// The chat's mode setting, which is the mode its question runs in; the begin call does not
     /// carry it.
     static func answerBegan() {
+        answersBegan.append(Date())
         report(answerDomain, answerLabel(storedMode: UserDefaults.standard.string(forKey: "ragQualityMode")))
     }
 
-    static func answerEnded() { report(answerDomain, nil) }
+    static func answerEnded() {
+        if !answersBegan.isEmpty { answersBegan.removeFirst() }
+        report(answerDomain, nil)
+    }
+
+    /// When each answer still being written began, one for each window that is answering.
+    private static var answersBegan: [Date] = []
+
+    /// Whether an answer is being written, for the Mac's wait before it quits (`OpenIntelligenceMacAppDelegate`).
+    static var answerIsRunning: Bool { answerIsRunning(began: answersBegan, now: Date()) }
+
+    /// One that began longer ago than this no longer counts, so an end that never came can't keep the app open.
+    nonisolated static let longestAnswer: TimeInterval = 15 * 60
+
+    nonisolated static func answerIsRunning(began: [Date], now: Date) -> Bool {
+        began.contains { now.timeIntervalSince($0) < longestAnswer }
+    }
 
     /// "Standard", "Deep Think" or "Maximum"; a legacy stored value maps as the app maps it.
     static func answerLabel(storedMode: String?) -> String {

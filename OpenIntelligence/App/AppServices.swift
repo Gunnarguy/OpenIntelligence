@@ -12,6 +12,7 @@
 //  document's passages. An iPad with two windows did the same.
 //
 
+import Combine
 import Foundation
 
 @MainActor
@@ -25,6 +26,13 @@ final class AppServices {
     let settingsStore: SettingsStore
     let modelResolutionService: ModelResolutionService
     let screenshotMode: ScreenshotMode
+    /// The introduction's steps. The Mac's Settings window had a copy of its own through 5.9, so Replay Introduction
+    /// there opened nothing (2026-12-24).
+    let onboardingStore = OnboardingStateStore()
+    private var observations: Set<AnyCancellable> = []
+    #if os(macOS)
+        private var keepAwake: NSObjectProtocol?
+    #endif
 
     private init() {
         #if DEBUG
@@ -57,5 +65,67 @@ final class AppServices {
         self.ragService = ragService
         settingsStore = SettingsStore(ragService: ragService)
         modelResolutionService = ModelResolutionService(ragService: ragService, settingsStore: settingsStore)
+        observeSwitches()
+        #if os(macOS)
+            // Keep the Mac from idle-sleeping or App Nap slowing an import, as `reembedDocuments` does for a rebuild
+            // (2026-12-24). iPhone and iPad keep the screen on (`ContentView`).
+            ragService.$isProcessing
+                .removeDuplicates()
+                .sink { [weak self] isWorking in self?.keepMacAwake(isWorking) }
+                .store(in: &observations)
+        #endif
+    }
+
+    /// What two switches in Settings undo when they are turned off. Here and not in the main window's view, which is
+    /// gone when only the Mac's Settings window is open (2026-12-24).
+    private func observeSwitches() {
+        // Off removes what the app gave Spotlight and Siri; on lists the libraries again (5.7).
+        settingsStore.$enableSpotlightIndexing
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { isOn in SpotlightIndexService.shared.indexingSwitched(on: isOn) }
+            .store(in: &observations)
+        settingsStore.$enableBackgroundMaintenance
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { isOn in if !isOn { BackgroundTaskService.shared.cancelMaintenance() } }
+            .store(in: &observations)
+    }
+
+    #if os(macOS)
+        private func keepMacAwake(_ isWorking: Bool) {
+            if isWorking, keepAwake == nil {
+                keepAwake = ProcessInfo.processInfo.beginActivity(
+                    options: [.userInitiated, .idleSystemSleepDisabled], reason: "Working on your documents")
+            } else if !isWorking, let held = keepAwake {
+                ProcessInfo.processInfo.endActivity(held)
+                keepAwake = nil
+            }
+        }
+    #endif
+}
+
+extension RAGService {
+    /// Whether an import on this device keeps the libraries from being read again after an iCloud change. The two screens
+    /// that do so counted every unfinished row through 5.9, so an import left paused, or another device's import shown
+    /// here, kept changes from arriving until the app was reopened (2026-12-24).
+    @MainActor
+    var importHoldsBackReload: Bool {
+        Self.holdsBackReload(ingestionItems, nothingInHand: ingestionTask == nil && !ingestionPausedByPerson)
+    }
+
+    /// - Parameter nothingInHand: no import has run and paused since the app opened. One paused at the person's word may
+    ///   have passages in memory that a reload would drop; one found paused at launch has none.
+    nonisolated static func holdsBackReload(
+        _ items: [IngestionItem], nothingInHand: Bool, device: String = WorkspaceSyncService.currentDeviceID()
+    ) -> Bool {
+        items.contains { item in
+            guard !item.stage.isTerminal, !isAnotherDevicesItem(item, device: device) else { return false }
+            if item.stage == .paused { return !nothingInHand }
+            // Waiting for a library that only the reload can bring.
+            return !(item.stage == .queued && item.detail == waitingForLibraryDetail)
+        }
     }
 }

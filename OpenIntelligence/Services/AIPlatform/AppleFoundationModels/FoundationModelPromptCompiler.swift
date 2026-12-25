@@ -15,17 +15,21 @@ struct FoundationModelPromptCompiler: Sendable {
     
     // MARK: - Language Detection Fix
 
-    /// Sanitize text to prevent false language detection by Apple Foundation Models.
+    /// The text without accents and web addresses, only for resending a prompt Apple's model refused as an
+    /// unsupported language.
     ///
     /// Apple's language detector can misidentify English text as Polish or other languages
     /// when certain character patterns are present (especially Polish diacritics like ł, ą, ę, ó, etc.
-    /// or sequences that resemble them). This function normalizes such characters.
+    /// or sequences that resemble them, and web addresses). Until 2026-12-24 every prompt went through this first,
+    /// so the model read "ano" where the document says "año" and could only quote that.
     static func sanitizeForLanguageDetection(_ text: String) -> String {
         // Common problematic characters that trigger false Polish detection:
         // - URLs with encoded characters
         // - Special Unicode characters
         // - Technical symbols that resemble diacritics
-        var sanitized = text
+        var sanitized = text.replacingOccurrences(
+            of: #"https?://[^\s\]\)]+|www\.[^\s\]\)]+"#, with: "[URL]",
+            options: [.regularExpression, .caseInsensitive])
 
         // Replace Polish-like diacritics with ASCII equivalents
         let replacements: [(String, String)] = [
@@ -82,16 +86,15 @@ struct FoundationModelPromptCompiler: Sendable {
         return systemPrompt ?? defaultInstructions
     }
 
-    /// Construct augmented prompt with RAG context and sanitization.
+    /// Construct augmented prompt with RAG context. The text goes in as the document has it.
     static func compilePrompt(prompt: String, context: String?, systemPrompt: String?, disableTools: Bool) -> String {
-        let sanitizedPrompt = sanitizeForLanguageDetection(prompt)
-        let sanitizedContext = context.map { sanitizeForLanguageDetection($0) }
+        let prompt = prompt.precomposedStringWithCanonicalMapping
 
-        if let context = sanitizedContext, !context.isEmpty {
-            Log.debug("RAG mode: context=\(context.count) chars, prompt=\(sanitizedPrompt.prefix(50))...", category: .llm)
+        if let context = context?.precomposedStringWithCanonicalMapping, !context.isEmpty {
+            Log.debug("RAG mode: context=\(context.count) chars, prompt=\(prompt.prefix(50))...", category: .llm)
 
             // Estimate if we're approaching context window limit (4096 tokens, ~1.4 chars/token for Apple FM)
-            let totalInputLength = context.count + sanitizedPrompt.count + 200 // Buffer for instructions
+            let totalInputLength = context.count + prompt.count + 200 // Buffer for instructions
             let estimatedInputTokens = max(
                 1,
                 Int(ceil(Double(totalInputLength) / 1.4))
@@ -108,7 +111,7 @@ struct FoundationModelPromptCompiler: Sendable {
                 CONTEXT:
                 \(context)
 
-                QUESTION: \(sanitizedPrompt)
+                QUESTION: \(prompt)
 
                 Answer using EXACT values from the context. Merge overlapping excerpts — NEVER repeat the same sentence frame.
                 """
@@ -122,24 +125,24 @@ struct FoundationModelPromptCompiler: Sendable {
                 EXCERPTS:
                 \(context)
 
-                QUESTION: \(sanitizedPrompt)
+                QUESTION: \(prompt)
                 """
             }
         } else {
-            Log.debug("General chat mode: prompt=\(sanitizedPrompt.prefix(50))...", category: .llm)
+            Log.debug("General chat mode: prompt=\(prompt.prefix(50))...", category: .llm)
 
             // Handle short queries that may confuse language detection
             // Per Apple's documentation, the language detector needs sufficient text
-            let wordCount = sanitizedPrompt.split(separator: " ").count
+            let wordCount = prompt.split(separator: " ").count
 
             if wordCount <= 2 {
                 // Very short queries (1-2 words) - add explicit English context
-                return "Please explain the following topic clearly and concisely: \(sanitizedPrompt)"
-            } else if wordCount <= 5, !sanitizedPrompt.contains(" the "), !sanitizedPrompt.contains(" is ") {
+                return "Please explain the following topic clearly and concisely: \(prompt)"
+            } else if wordCount <= 5, !prompt.contains(" the "), !prompt.contains(" is ") {
                 // Short queries without clear English markers
-                return "Answer the following clearly and concisely: \(sanitizedPrompt)"
+                return "Answer the following clearly and concisely: \(prompt)"
             } else {
-                return sanitizedPrompt
+                return prompt
             }
         }
     }

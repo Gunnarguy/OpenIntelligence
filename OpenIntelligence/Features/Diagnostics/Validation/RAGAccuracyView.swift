@@ -52,7 +52,7 @@ struct RAGAccuracyView: View {
             } header: {
                 Text("Quick Tests")
             } footer: {
-                Text("Tests 3 critical embedding pairs in ~100ms. Run on startup to verify pipeline health.")
+                Text("Tests 3 critical embedding pairs in ~100ms. Runs only when you tap it.")
             }
 
             // Embedding Sanity (detailed)
@@ -375,9 +375,9 @@ struct RAGAccuracyView: View {
         VStack(alignment: .leading, spacing: DSSpacing.sm) {
             explanationItem("Embedding Sanity", "Verifies \"dog\" ≈ \"canine\" and \"pizza\" ≠ \"democracy\". If this fails, semantic search is broken.")
             explanationItem("Recall@K", "% of queries where the correct document appears in top K results. Target: >60%")
-            explanationItem("MRR", "Mean Reciprocal Rank — how high correct answers rank. Target: >0.70")
+            explanationItem("MRR", "Mean Reciprocal Rank: how high correct answers rank. Target: >0.70")
             explanationItem("F1 Score", "Token overlap between generated and expected answers. Target: >50%")
-            explanationItem("Built-in Corpus", "The default benchmark suite is aligned to the curated sample workspace imported by SampleDocumentManager.")
+            explanationItem("Built-in Corpus", "The built-in questions are about the app's three sample guides.")
         }
     }
 

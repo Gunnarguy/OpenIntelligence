@@ -261,6 +261,8 @@ actor SpecificationExtractor {
         guard let (bestCandidate, bestScore) = relevantCandidates.first else {
             return .failure(.noKeywordMatch)
         }
+        // The model reads the whole passage and answers "30-35 psi"; through 5.9 this gave "35 psi" (2026-12-24).
+        guard !bestCandidate.isCutNumber else { return .failure(.noKeywordMatch) }
 
         // Log top candidates for debugging
         for (candidate, score) in relevantCandidates.prefix(3) {
@@ -310,7 +312,16 @@ actor SpecificationExtractor {
                 // NO PRIMARY ENTITY in query - fall back to category-based disambiguation
                 else if queryEntities.primaryEntities.isEmpty {
                     let topCategories = Set(topCandidates.map { $0.0.category })
-                    if topCategories.count == 1 {
+                    // Only amounts on one line: on lines of their own, `extractedValueAnswersQuestion` reads each label.
+                    let sameLine = topCandidates.filter {
+                        $0.0.line == bestCandidate.line && $0.0.chunk.chunk.id == bestCandidate.chunk.chunk.id
+                    }
+                    if Self.isTieBetweenAmounts(sameLine.map { (value: $0.0.value, score: $0.1) }) {
+                        // "Eagle: 5 kg | Falcon: 7 kg" scores the same for either pump, and through 5.9 the first was
+                        // given whichever was asked about (2026-12-24). The model reads the row and answers.
+                        Log.debug("[ExtractiveQA] Ambiguous: \(uniqueValues.count) amounts of one unit tie", category: .retrieval)
+                        return .failure(.ambiguousMultiple(candidates: Array(uniqueValues)))
+                    } else if topCategories.count == 1 {
                         // Same category — likely variants of the same spec, pick the best
                         Log.debug("[ExtractiveQA] Same-category candidates (\(topCategories.first ?? "")): picking best", category: .retrieval)
                     } else {
@@ -396,6 +407,47 @@ actor SpecificationExtractor {
         let matchedKeywords: [String]
         let isInTable: Bool
         let isInList: Bool
+        /// The value starts inside a longer one: "8 in" out of "3/8 in", "35 psi" out of "30-35 psi".
+        let isCutNumber: Bool
+        /// The line the value is on.
+        let line: String
+    }
+
+    /// Whether the best score is shared by different amounts of the same unit. "5.8 qt" beside "5.5 L" is one amount
+    /// said twice and no tie.
+    static func isTieBetweenAmounts(_ candidates: [(value: String, score: Float)]) -> Bool {
+        guard let best = candidates.map(\.score).max() else { return false }
+        var amounts: [String: Set<String>] = [:]
+        for candidate in candidates where candidate.score >= best - 0.001 {
+            let text = candidate.value.lowercased()
+            let unit = text.filter { !$0.isNumber && !$0.isWhitespace && $0 != "." && $0 != "," }
+            amounts[unit, default: []].insert(text.filter { $0.isNumber || $0 == "." })
+        }
+        return amounts.contains { !$0.key.isEmpty && $0.value.count > 1 }
+    }
+
+    /// Whether the text just before a value makes it part of a longer number, a range or a negative one. A number that
+    /// ends the line above, or a code before the value ("M12 110 Nm", "5W-30 5.8 qt"), doesn't.
+    static func startsInsideNumber(_ before: String, value: String = "") -> Bool {
+        let inside =
+            #"(?:\d[.,/]|\d\h|\d\h?[-\u2013\u2014]\s?|\d\s(?:to|a|bis|\u00E0)\s|(?:^|[\s(:=|])[-\u2212\u2013])\z"#
+        guard before.range(of: inside, options: [.regularExpression, .caseInsensitive]) != nil else { return false }
+
+        let code = #"[A-Za-z][A-Za-z0-9/-]*\d\h(?:[-\u2013\u2014]\s?)?\z"#
+        if before.range(of: code, options: .regularExpression) != nil { return false }
+
+        // "Model 2019 - 35 psi": a larger number named as a model's, or a year far above the value, doesn't start its
+        // range. Any other larger one can: "3000 - 2500 psi" is a falling range.
+        let larger = #"(?<![\d.,])\d{4,}(?=\s[-\u2013\u2014]\s?\z)"#
+        guard let number = before.range(of: larger, options: .regularExpression),
+            let amount = value.range(of: #"^\d+(?:\.\d{1,2})?(?![\d.,])"#, options: .regularExpression),
+            let left = Double(before[number]), let right = Double(value[amount]), left > right
+        else { return true }
+        let name = #"\b(?:model|type|series|no|nr)\b[.:#]?\s*\z"#
+        let isNamed =
+            before[..<number.lowerBound].range(of: name, options: [.regularExpression, .caseInsensitive]) != nil
+        let isYear = (1900...2099).contains(left) && left > right * 10
+        return !isNamed && !isYear
     }
 
     /// Find all specification values in a chunk, with metadata for scoring
@@ -453,7 +505,11 @@ actor SpecificationExtractor {
                     keywordProximity: nearestKeywordDistance,
                     matchedKeywords: matchedKeywords,
                     isInTable: isTable,
-                    isInList: isList
+                    isInList: isList,
+                    isCutNumber: (spec.category == "Measurement" || spec.category == "Percentage")
+                        && Self.startsInsideNumber(
+                            String(content[..<spec.range.lowerBound].suffix(24)), value: spec.value),
+                    line: String(content[content.lineRange(for: spec.range)])
                 ))
             }
         }
@@ -813,7 +869,8 @@ actor SpecificationExtractor {
 
         guard !normalizedValue.isEmpty else { return true }
         if normalizedValue == normalizedLabel { return true }
-        if isStateLabel(value) { return true }
+        // With its row number too: "3 Flashing green" is the next row's light, not a meaning.
+        if isStateLabel(value) || isStateLabel(normalizeStateLabel(value)) { return true }
         if isNoisyStateMappingValue(value) { return true }
 
         return false
@@ -859,8 +916,11 @@ actor SpecificationExtractor {
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
+        // The headings a light table can hold in a library an older version imported (today's import writes another row
+        // form, which the readers below take): "Color of Light", "PLAUD Status" or the page's own. A row with a third column is left to the readers below, which take one cell. A semicolon with
+        // the next row's heading after it is part of the meaning.
         if let rowRegex = try? NSRegularExpression(
-            pattern: #"Row\s+\d+:\s*(?:Row\s+\d+\s*\|\s*)?Color of Light=([^;]+);\s*PLAUD Status=([^\r\n]+?)(?=\s+Row\s+\d+:|$)"#,
+            pattern: #"Row\s+\d+:\s*(?:Row\s+\d+\s*\|\s*)?(?:Color of Light|Indicator Light)[^\w=;|]*=([^;]+);\s*[^=;|]*Status[^=;|]*=((?:(?!;(?:(?!\sRow\s+\d+:)[^=;|])+=)[^\r\n])+?)(?=\s+Row\s+\d+:|$)"#,
             options: [.caseInsensitive]
         ) {
             let nsContent = flattened as NSString
@@ -1212,7 +1272,9 @@ actor SpecificationExtractor {
         let labelLines = Array(normalizedLines[(labelHeaderIndex + 1)..<valueHeaderIndex])
         let valueLines = Array(normalizedLines[(valueHeaderIndex + 1)...].prefix(32))
         let labels = collapseStateColumnItems(labelLines, preferStateLabels: true)
-        let values = collapseStateColumnItems(valueLines, preferStateLabels: false)
+        // A table that goes on from the page before starts at a later row: "4 Flashing red".
+        let firstRow = labelLines.first.flatMap { Int($0.prefix(4).prefix(while: \.isNumber)) } ?? 1
+        let values = collapseStateColumnItems(valueLines, preferStateLabels: false, firstRow: firstRow)
         let pairCount = min(labels.count, values.count)
 
         guard pairCount >= 3 else { return [] }
@@ -1222,7 +1284,7 @@ actor SpecificationExtractor {
         }
     }
 
-    private func collapseStateColumnItems(_ lines: [String], preferStateLabels: Bool) -> [String] {
+    private func collapseStateColumnItems(_ lines: [String], preferStateLabels: Bool, firstRow: Int = 1) -> [String] {
         var items: [String] = []
         var current = ""
 
@@ -1259,8 +1321,17 @@ actor SpecificationExtractor {
             items.append(current)
         }
 
-        return items
-            .map { cleanupStateMappingValue($0) }
+        // In a column of meanings a leading number is the row's only when the rows count up from 1, or from the number
+        // the column of lights starts at.
+        let start = [firstRow, 1].first { first in
+            items.count >= 3 && (0..<3).allSatisfy { items[$0].hasPrefix("\(first + $0) ") }
+        }
+        return items.enumerated()
+            .map { index, item in
+                let isRow = start.map { item.hasPrefix("\($0 + index) ") } ?? false
+                let isRowNumber = preferStateLabels || isRow
+                return cleanupStateMappingValue(item, droppingRowNumber: isRowNumber)
+            }
             .filter { !$0.isEmpty }
     }
 
@@ -1279,18 +1350,22 @@ actor SpecificationExtractor {
     }
 
     private func normalizeStateLabel(_ label: String) -> String {
-        cleanupStateMappingValue(label)
+        cleanupStateMappingValue(label, droppingRowNumber: true)
             .replacingOccurrences(of: #"\s*\(([^)]*)$"#, with: " ($1", options: .regularExpression)
     }
 
-    private func cleanupStateMappingValue(_ rawValue: String) -> String {
-        rawValue
+    /// `droppingRowNumber` is for a light's name. Through 5.9 it was done to its meaning as well, so "30 minutes of
+    /// battery left" became "minutes of battery left" (2026-12-24).
+    private func cleanupStateMappingValue(_ rawValue: String, droppingRowNumber: Bool = false) -> String {
+        let text = rawValue
             .replacingOccurrences(of: #"\bROW\s+\d+\s*:\s*"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"\bCell\s+r\d+c\d+\s*\[[^\]]+\]\s*[|:]\s*"#, with: "", options: [.regularExpression, .caseInsensitive])
             .replacingOccurrences(of: #"\bCell\s+r\d+c\d+\b\s*"#, with: "", options: [.regularExpression, .caseInsensitive])
             .replacingOccurrences(of: #"\[(?:Color of Light|PLAUD Status)\]\s*[|:]\s*"#, with: "", options: [.regularExpression, .caseInsensitive])
             .replacingOccurrences(of: #"^\(\d+\s*"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"^\d+\s+"#, with: "", options: .regularExpression)
+        let named = droppingRowNumber
+            ? text.replacingOccurrences(of: #"^\d+\s+"#, with: "", options: .regularExpression) : text
+        return named
             .replacingOccurrences(of: #"\bsecs?\)"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"^[\.\|:;-]+\s*"#, with: "", options: .regularExpression)
             .replacingOccurrences(of: #"^[|\-:]+\s*"#, with: "", options: .regularExpression)

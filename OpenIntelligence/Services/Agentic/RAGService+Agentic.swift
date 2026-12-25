@@ -129,7 +129,8 @@ extension RAGService {
                 } catch {
                     guard ModelErrorClassifier.kind(of: error) == .rateLimited, attempt < backoffSeconds.count
                     else { throw error }
-                    let waited = await RAGService.waitWhileAppIsInBackground()
+                    // Only a Chat answer waits for the app; a Siri or Shortcuts one backs off and then fails.
+                    let waited = RAGService.answerAskedInChat ? await RAGService.waitWhileAppIsInBackground() : 0
                     if waited < 1 {
                         try? await Task.sleep(for: .seconds(backoffSeconds[attempt]))
                     }
@@ -159,6 +160,8 @@ extension RAGService {
         temperature: Float? = nil,
         qualityMode: RAGQualityMode = .deepThink,
         sourceChunks: [RetrievedChunk] = [],
+        // The list the answer's citations open, when it is not `sourceChunks` in its own order.
+        citationOrder: [RetrievedChunk]? = nil,
         forceOnDevice: Bool = false
     ) async throws -> LLMResponse {
         try Task.checkCancellation()
@@ -202,7 +205,6 @@ extension RAGService {
         config.allowPrivateCloudCompute = userRouting.allowPrivateCloudCompute
 
         let networkAvailable = NetworkMonitor.shared.isConnected
-        let pccSuppressed = await MainActor.run { self.isPCCSuppressedForDeepThink() }
         let isAppleFM = llmService is AppleFoundationLLMService
         // `forceOnDevice` is for callers whose prompts are deliberately built to
         // a local budget. The reasoning-chain sessions are the case that matters:
@@ -223,8 +225,7 @@ extension RAGService {
         // `.onDevice`, and the existing `.onDevice` branch below both keeps
         // execution local and trims the context to the local budget.
         let budgetPin = forceOnDevice && !userRouting.explicitlyPrefersPCC
-        if !isAppleFM || !networkAvailable || pccSuppressed
-            || userRouting.requiresOnDevice || budgetPin
+        if !isAppleFM || !networkAvailable || userRouting.requiresOnDevice || budgetPin
         {
             config.allowPrivateCloudCompute = false
             config.executionContext = .onDeviceOnly
@@ -295,8 +296,10 @@ extension RAGService {
                     chunks: sourceChunks,
                     maximumCharacters: maximumCloudCharacters
                 )
-                routedContext = renderCloudEvidenceEnvelope(envelope)
-                // In the envelope's order, which its [S1], [S2] ... labels number (5.7).
+                // Labelled by each passage's place in the caller's list, which the prompt's labels and the answer's
+                // citations use too (2026-12-24: the envelope numbered its own order, so [S1] named two passages).
+                routedContext = renderCloudEvidenceEnvelope(envelope, labelledBy: citationOrder ?? sourceChunks)
+                // In the envelope's order.
                 routedSourceChunks = Self.passages(sourceChunks, inTheOrderOf: envelope)
             }
             // What the step carries to Private Cloud Compute (5.8 journal): sizes only. Through 5.7 a step with rendered
@@ -381,8 +384,9 @@ extension RAGService {
         // (5.8, `AgenticAnswerWritingMeter`). Inside a run the chat's stream is bound only for the calls that write the
         // final answer (`LLMStreamingContext.answerHandler`).
         AgenticAnswerWritingMeter.current?.record(
-            text: response.text, tokensPerSecond: response.tokensPerSecond,
-            streamedToChat: LLMStreamingContext.handler != nil)
+            text: Self.removingStopNote(response.text), tokensPerSecond: response.tokensPerSecond,
+            streamedToChat: LLMStreamingContext.handler != nil, timeToFirstToken: response.timeToFirstToken,
+            receipt: response.executionReceipt)
         return response
     }
 }

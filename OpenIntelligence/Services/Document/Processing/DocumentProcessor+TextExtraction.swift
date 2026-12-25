@@ -44,6 +44,12 @@ extension DocumentProcessor {
         }
     }
 
+    /// A web page's text, on the concurrent pool: the patterns that find it can take long on a large page (2026-12-24).
+    @concurrent
+    private nonisolated static func readableTextOffMainActor(fromHTML html: String) async -> (title: String?, text: String) {
+        WebPageFetchService.readableText(fromHTML: html)
+    }
+
     /// Extract text with page information for semantic chunking
     func extractTextWithPageInfo(from url: URL, type: DocumentType) async throws -> (text: String, pageInfo: PageInfo) {
         let text: String
@@ -76,7 +82,7 @@ extension DocumentProcessor {
         // tags and undecoded entities included, so a search for its words met "&amp;" and "<td>".
         case .html:
             let html = try extractTextFromCode(url: url)
-            let readable = WebPageFetchService.readableText(fromHTML: html)
+            let readable = await Self.readableTextOffMainActor(fromHTML: html)
             let pageText = [readable.title, readable.text].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
             text = pageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? html : pageText
             pageInfo = PageInfo(totalPages: 1, ocrPagesUsed: 0, pageNumbers: [1])
@@ -356,8 +362,24 @@ extension DocumentProcessor {
             return (existingElements, false)
         }
 
-        let preservedElements = existingElements.filter { $0.elementType != "table" }
+        let preservedElements = existingElements.filter {
+            $0.elementType != "table" || !Self.isHeld($0, by: promotedTables)
+        }
         return (preservedElements + promotedTables, true)
+    }
+
+    /// Whether at least three in five of a table's words are in the tables read in its place. A page can hold two tables,
+    /// and a better reading of one is no copy of the other (2026-12-24).
+    private nonisolated static func isHeld(
+        _ table: StructuredElementWrapper, by winners: [StructuredElementWrapper]
+    ) -> Bool {
+        func words(_ element: StructuredElementWrapper) -> Set<String> {
+            let text = element.tableData.map { $0.rows.flatMap { $0 }.joined(separator: " ") } ?? element.text
+            return Set(wordsForTableCheck(text))
+        }
+        let own = words(table)
+        let read = winners.reduce(into: Set<String>()) { $0.formUnion(words($1)) }
+        return Double(own.intersection(read).count) >= Double(own.count) * 0.6
     }
 
     private nonisolated func promotedLayoutTableElements(
@@ -540,6 +562,7 @@ extension DocumentProcessor {
 
             guard normalizedRows.count >= 2 else { continue }
             guard tableQualityScore(rows: normalizedRows) >= 0.42 else { continue }
+            guard !elements.contains(where: { $0.tableData?.rows == normalizedRows }) else { continue }
 
             let tableData = TableData(
                 pageNumber: pageNumber,
@@ -583,12 +606,10 @@ extension DocumentProcessor {
         }
 
         for figure in rescue.content.figures {
+            // Only what the page prints: this text becomes a passage, and the figure's class is the detector's word.
             var figureParts: [String] = []
             if let caption = figure.caption?.trimmingCharacters(in: .whitespacesAndNewlines), !caption.isEmpty {
                 figureParts.append(caption)
-            }
-            if let classification = figure.classification?.trimmingCharacters(in: .whitespacesAndNewlines), !classification.isEmpty {
-                figureParts.append("Figure: \(classification)")
             }
             if let description = figure.description?.trimmingCharacters(in: .whitespacesAndNewlines), !description.isEmpty {
                 figureParts.append(description)
@@ -683,8 +704,13 @@ extension DocumentProcessor {
             let rescueBestScore = rescueTables.compactMap(\.tableData).map(tableQualityScore).max() ?? 0
             let existingBestScore = existingTables.compactMap(\.tableData).map(tableQualityScore).max() ?? 0
 
-            if existingTables.isEmpty || rescueBestScore > existingBestScore + 0.08 || existingBestScore < 0.42 {
-                mergedElements.removeAll { $0.elementType == "table" }
+            // Better readings replace a page's tables only when the rescue read at least as many of them, however weak
+            // the first ones are: a weakly read table is still the only copy of its numbers (2026-12-24).
+            let readsBetter = rescueBestScore > existingBestScore + 0.08 || existingBestScore < 0.42
+            if existingTables.isEmpty || (readsBetter && rescueTables.count >= existingTables.count) {
+                // A table no rescued one holds stays, however badly it was read: the page has more than one. One without
+                // a word in it counts as held.
+                mergedElements.removeAll { $0.elementType == "table" && Self.isHeld($0, by: rescueTables) }
                 mergedElements.append(contentsOf: rescueTables)
                 didPromote = true
             }
@@ -881,7 +907,8 @@ extension DocumentProcessor {
             return (cells[0], cells.dropFirst().joined(separator: " | "))
         }
 
-        let separators = [" - ", " – ", " — ", ": "]
+        // The colon first: "Temperature: 20 - 25 C" was split at the dash, and its value was "25 C" (2026-12-24).
+        let separators = [": ", " - ", " – ", " — "]
         for separator in separators {
             let parts = trimmed.components(separatedBy: separator)
             guard parts.count >= 2 else { continue }
@@ -971,7 +998,8 @@ extension DocumentProcessor {
 
         return TableData(
             pageNumber: pageNumber,
-            rows: rows,
+            // The header is the first row too, which `dataRows` leaves out; without it the first pair was left out.
+            rows: [[firstHeader, secondHeader]] + rows,
             headerRow: [firstHeader, secondHeader],
             caption: caption,
             detectedEntities: []
@@ -1102,7 +1130,18 @@ extension DocumentProcessor {
             return (existingElements, false)
         }
 
+        // Only a table that was read badly is rebuilt, and only from its own words. Through 5.9 a page with no such table
+        // was given one, its upper lines paired with its lower ones: beside a paper's real Table 2, a second table held
+        // other rows' numbers (2026-12-24).
+        // A light table has headings of its own to be known by, so it is built where no table was found as well.
         let candidateTables = existingElements.filter(looksLikeParallelKeyValueTableCandidate)
+        let isIndicatorTable = recoveredElement.extractionSource == "indicator_state_recovery"
+        guard
+            candidateTables.isEmpty
+                ? isIndicatorTable : Self.tableWords(candidateTables, areMostlyIn: recoveredElement)
+        else {
+            return (existingElements, false)
+        }
         let bestExistingScore = candidateTables.compactMap { element in
             element.qualityScore ?? element.tableData.map(tableQualityScore)
         }.max() ?? 0
@@ -1115,8 +1154,7 @@ extension DocumentProcessor {
                 || looksLikeMispairedIndicatorStateTable(tableData)
         }
 
-        guard candidateTables.isEmpty
-                || recoveredScore > bestExistingScore + 0.05
+        guard recoveredScore > bestExistingScore + 0.05
                 || (existingTablesLookDegraded && recoveredScore >= bestExistingScore - 0.02)
                 || bestExistingScore < 0.76
         else {
@@ -1125,6 +1163,18 @@ extension DocumentProcessor {
 
         let preserved = existingElements.filter { !looksLikeParallelKeyValueTableCandidate($0) }
         return (preserved + [recoveredElement], true)
+    }
+
+    /// Whether at least three in five of the words in `tables` are also in `rebuilt`.
+    private nonisolated static func tableWords(
+        _ tables: [StructuredElementWrapper], areMostlyIn rebuilt: StructuredElementWrapper
+    ) -> Bool {
+        func words(_ text: String) -> Set<String> {
+            Set(text.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty })
+        }
+        let own = tables.reduce(into: Set<String>()) { $0.formUnion(words($1.text)) }
+        guard !own.isEmpty else { return false }
+        return Double(own.intersection(words(rebuilt.text)).count) >= Double(own.count) * 0.6
     }
 
     private nonisolated func recoveredParallelKeyValueTableElement(from pageText: String, pageNumber: Int) -> StructuredElementWrapper? {
@@ -1177,6 +1227,14 @@ extension DocumentProcessor {
         let sectionEndIndex = normalizedLines[(statusHeaderIndex + 1)...].firstIndex(where: isDocumentSectionHeadingLine(_:))
             ?? normalizedLines.endIndex
 
+        // The page's own headings. Through 5.9 every light table was headed "PLAUD Status", one product's name for it. A
+        // line of more than five words that holds "status" is a sentence, not a heading.
+        let statusHeading = normalizedLines[statusHeaderIndex]
+        let headings = [
+            normalizedLines[labelHeaderIndex],
+            statusHeading.split(whereSeparator: \.isWhitespace).count <= 5 ? statusHeading : "Status",
+        ]
+
         let stateItems = extractIndicatorStateLabels(from: Array(normalizedLines[(labelHeaderIndex + 1)..<statusHeaderIndex]))
         var statusRecovery = extractIndicatorStatusItems(from: Array(normalizedLines[(statusHeaderIndex + 1)..<sectionEndIndex]))
 
@@ -1190,6 +1248,7 @@ extension DocumentProcessor {
                 return buildRecoveredIndicatorStateTable(
                     stateItems: recoveredStates,
                     statusItems: statusRecovery.statusItems,
+                    headings: headings,
                     pageNumber: pageNumber
                 )
             }
@@ -1198,6 +1257,7 @@ extension DocumentProcessor {
         return buildRecoveredIndicatorStateTable(
             stateItems: stateItems,
             statusItems: statusRecovery.statusItems,
+            headings: headings,
             pageNumber: pageNumber
         )
     }
@@ -1205,6 +1265,7 @@ extension DocumentProcessor {
     private nonisolated func buildRecoveredIndicatorStateTable(
         stateItems: [String],
         statusItems: [String],
+        headings: [String],
         pageNumber: Int
     ) -> TableData? {
         guard stateItems.count >= 5, statusItems.count >= 5 else { return nil }
@@ -1219,8 +1280,8 @@ extension DocumentProcessor {
 
         return TableData(
             pageNumber: pageNumber,
-            rows: rows,
-            headerRow: ["Color of Light", "PLAUD Status"],
+            rows: [headings] + rows,
+            headerRow: headings,
             caption: "Indicator Light",
             detectedEntities: []
         )
@@ -1253,7 +1314,7 @@ extension DocumentProcessor {
 
         return TableData(
             pageNumber: pageNumber,
-            rows: rows,
+            rows: (normalizedHeaderRow.map { [$0] } ?? []) + rows,
             headerRow: normalizedHeaderRow,
             caption: normalizedHeaderRow?.joined(separator: " / "),
             detectedEntities: []

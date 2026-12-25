@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import NaturalLanguage
 
 /// Shared query understanding state for a single question.
 struct QueryProfile: Sendable {
@@ -101,16 +102,21 @@ final class QueryProfileService {
         )
     }
 
+    /// Chinese, Japanese and the other scripts written without spaces are counted by Apple's own word breaks: split on
+    /// spaces, a whole question was one word, and so a trivial one (2026-12-24).
     nonisolated static func wordCount(of text: String) -> Int {
-        text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+        let spaced = text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+        guard VerificationGateService.usesUnspacedScript(text) else { return spaced }
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.string = text
+        return max(spaced, tokenizer.tokens(for: text.startIndex..<text.endIndex).count)
     }
 
     nonisolated static func isTrivialQuery(_ query: String) -> Bool {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return true }
 
-        let tokenCount = trimmed.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
-        if tokenCount <= 1 {
+        if wordCount(of: trimmed) <= 1 {
             return true
         }
 

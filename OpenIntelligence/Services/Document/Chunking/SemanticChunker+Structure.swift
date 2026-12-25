@@ -235,7 +235,8 @@ nonisolated extension SemanticChunker {
             // Pass 1: Try explicit patterns (markdown, numbered, ALL CAPS)
             for (pattern, level) in leveledPatterns {
                 if let regex = try? NSRegularExpression(pattern: pattern, options: [.anchorsMatchLines]),
-                   let _ = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) {
+                   let _ = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+                   !(pattern.hasPrefix(#"^\d"#) && Self.isNumberedDataLine(trimmed)) {
                     if let lineRange = text.range(of: line, range: currentIndex..<text.endIndex) {
                         // Clean up the title (remove # markers, normalize spacing)
                         var cleanTitle = trimmed
@@ -322,14 +323,32 @@ nonisolated extension SemanticChunker {
         return sections
     }
 
+    /// Whether a line that starts with a number is a measurement, a long identifier or an entry of a reference list, not
+    /// a numbered heading: "0.05 indicates a", "0.34 ± 0.1 g/g", "65 KDa", "187341 Included in" and "17. Landes SD,
+    /// London AS. Self-reported" each became a section's name (2026-12-24).
+    static func isNumberedDataLine(_ line: String) -> Bool {
+        let patterns = [
+            // A fraction of one. "0.1 General" is how some standards number their introduction, so it stays.
+            #"^0\.(?:\d{2,}|\d\.?\s+[^\p{Lu}])"#,
+            // A sign or a unit after the number.
+            #"^\d+(?:\.\d+)?\s*[±%°×<>=]"#,
+            #"^\d+(?:\.\d+)?\s+(?:mm|cm|km|m|[µμn]m|mg|g|kg|[µμn]g|mcg|m[lL]|d[lL]|[µμ][lL]|[kK]?Da|CFU|IU|[kMG]?Hz|psi|k?Pa|rpm)(?=$|[\s/,.;)·])"#,
+            // More digits than a section number has.
+            #"^\d{5,}\b"#,
+            // Two authors, each a surname and initials.
+            #"^\d+\.?\s+\p{Lu}[\p{L}'’\-]+\s+\p{Lu}{1,3},\s+\p{Lu}[\p{L}'’\-]+\s+\p{Lu}{1,3}[.,]"#,
+        ]
+        return patterns.contains { line.range(of: $0, options: .regularExpression) != nil }
+    }
+
     /// Build hierarchical section path for a given position in text
     /// Returns path like ["Chapter 5", "5.3 Fluids", "Engine Oil"] based on preceding headers
     func buildSectionPath(
         at position: String.Index,
         sections: [DetectedSection]
     ) -> [String] {
-        // Find all sections that precede this position
-        let precedingSections = sections.filter { $0.range.lowerBound < position }
+        // Find all sections that start at or before this position, as the title lookup does
+        let precedingSections = sections.filter { $0.range.lowerBound <= position }
         guard !precedingSections.isEmpty else { return [] }
 
         // Build path by keeping track of current hierarchy

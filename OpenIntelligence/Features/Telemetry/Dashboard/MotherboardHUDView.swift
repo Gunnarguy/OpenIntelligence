@@ -577,6 +577,34 @@ nonisolated enum XRayPlacement {
 
 // MARK: - Full-Screen X-Ray Overlay
 
+#if canImport(UIKit)
+    /// Says which window the X-Ray is drawn in: with two app windows side by side both are active, and the first one's
+    /// place moved the other's outline off the chip (2026-12-24).
+    private struct XRayWindowReader: UIViewRepresentable {
+        let windowChanged: (UIWindow?) -> Void
+
+        func makeUIView(context: Context) -> ReaderView {
+            let view = ReaderView()
+            view.isUserInteractionEnabled = false
+            view.windowChanged = windowChanged
+            return view
+        }
+
+        func updateUIView(_ view: ReaderView, context: Context) {
+            view.windowChanged = windowChanged
+        }
+
+        final class ReaderView: UIView {
+            var windowChanged: ((UIWindow?) -> Void)?
+
+            override func didMoveToWindow() {
+                super.didMoveToWindow()
+                windowChanged?(window)
+            }
+        }
+    }
+#endif
+
 /// Transparent overlay with one thin outline where the chip (or its logic board) is, and one for the Taptic Engine.
 /// Its colour follows whichever of the CPU, GPU and Neural Engine is busiest.
 struct HardwareXRayOverlay: View {
@@ -592,6 +620,14 @@ struct HardwareXRayOverlay: View {
     /// `body` gave SwiftUI no dependency to invalidate on, so nothing re-rendered the overlay when the device turned.
     /// The size change lands after the rotation settles, which is when UIKit's coordinate spaces are correct.
     @State private var frames = XRayFrames()
+
+    #if canImport(UIKit)
+        /// The window this overlay is in (`XRayWindowReader`), in a box so that setting it draws nothing again.
+        private final class OwnWindow {
+            weak var window: UIWindow?
+        }
+        @State private var ownWindow = OwnWindow()
+    #endif
 
     var showDeviceInfo: Bool = false
     var showSidebar: Bool = false
@@ -682,7 +718,7 @@ struct HardwareXRayOverlay: View {
     /// moved from window coordinates into this view's, using the view's frame in the window.
     private func overlayRect(for normalized: CGRect, overlayFrame: CGRect) -> CGRect {
         #if canImport(UIKit)
-            if let window = Self.mainWindow(), let screen = window.windowScene?.screen {
+            if let window = ownWindow.window ?? Self.mainWindow(), let screen = window.windowScene?.screen {
                 let fixed = screen.fixedCoordinateSpace
                 let fixedSize = fixed.bounds.size
                 let inFixed = CGRect(
@@ -763,6 +799,15 @@ struct HardwareXRayOverlay: View {
                     Color.clear
                         .frame(width: 1, height: 1)
                         #if canImport(UIKit)
+                            .background(
+                                XRayWindowReader { window in
+                                    ownWindow.window = window
+                                    guard window != nil else { return }
+                                    let overlayFrame = geometry.frame(in: .global)
+                                    Task { @MainActor in refreshFrames(overlayFrame: overlayFrame) }
+                                }
+                                .allowsHitTesting(false)
+                            )
                             .onAppear { FloatingLegendWindowManager.shared.ensureVisible(settings: settings) }
                         #endif
 
@@ -775,8 +820,11 @@ struct HardwareXRayOverlay: View {
                             .allowsHitTesting(false)
                     }
                 }
-                .onChange(of: busyComponent) { _, busy in
+                .onChange(of: busyComponent) { previous, busy in
                     if let busy { lastBusyComponent = busy }
+                    // A window moved without a change of size reports nothing, so the outline is placed again as it
+                    // comes back from idle, where it isn't drawn.
+                    if previous == nil, busy != nil { refreshFrames(overlayFrame: geometry.frame(in: .global)) }
                 }
                 // The Taptic Engine outline and its label fade in and out rather than appearing in one frame.
                 .animation(.easeOut(duration: 0.25), value: telemetry.hapticIntensity > 0.01)
@@ -788,7 +836,12 @@ struct HardwareXRayOverlay: View {
                 .onChange(of: geometry.size) { _, _ in
                     let overlayFrame = geometry.frame(in: .global)
                     refreshFrames(overlayFrame: overlayFrame)
-                    Task { @MainActor in refreshFrames(overlayFrame: overlayFrame) }
+                    Task { @MainActor in
+                        refreshFrames(overlayFrame: overlayFrame)
+                        #if canImport(UIKit)
+                            FloatingLegendWindowManager.shared.reassertFrame()
+                        #endif
+                    }
                 }
                 #if canImport(UIKit)
                     // A turn that keeps the size (landscape left to right, a half turn) changes no geometry, so the
@@ -1054,6 +1107,9 @@ private struct SiliconLegend: View {
     let intensity: Double
     let metricsSummary: String
     var activities: [HardwareTelemetryState.ComponentActivity] = []
+    /// Live Metrics. With it off the legend is the chip's name alone: through 5.9 it said "idle" while the chip worked,
+    /// and the iPhone's kept the free memory the switch says it hides (2026-12-24).
+    var showsMetrics = true
 
     /// Set the first time the legend is dragged, so the hint never returns.
     @AppStorage("hudHasBeenDragged") private var hasDraggedLegend: Bool = false
@@ -1092,8 +1148,7 @@ private struct SiliconLegend: View {
         var cells = activities.filter { $0.percentage >= 0 }.map { activity in
             CompactCell(
                 id: activity.name, name: activity.name, color: activity.color, isActive: activity.isActive,
-                // Int(Double) traps on a non-finite value; see the full legend's percentage text.
-                reading: "\(Int(activity.percentage.isFinite ? activity.percentage : 0))%")
+                reading: activity.compactReading)
         }
         if let taptic = activities.first(where: { $0.name == "Taptic" }) {
             cells.removeAll { $0.id == taptic.name }
@@ -1139,14 +1194,16 @@ private struct SiliconLegend: View {
             // A fixed gap, never a Spacer: the legend's floating window takes the legend's size, so a view
             // that grows to the width it is offered grows the window, which offers more, without end. On the
             // owner's iPhone on 2026-11-04 that loop held the main thread until iOS ended the app (0x8BADF00D).
-            Color.clear.frame(width: 3 * scale, height: 1)
-            Image(systemName: "memorychip")
-                .font(.system(size: 6 * scale, weight: .semibold))
-                .foregroundStyle(.green.opacity(0.85))
-            Text(availableRAMText)
-                .font(.system(size: 8 * scale, weight: .regular, design: .monospaced))
-                .monospacedDigit()
-                .foregroundStyle(.white.opacity(0.7))
+            if showsMetrics {
+                Color.clear.frame(width: 3 * scale, height: 1)
+                Image(systemName: "memorychip")
+                    .font(.system(size: 6 * scale, weight: .semibold))
+                    .foregroundStyle(.green.opacity(0.85))
+                Text(availableRAMText)
+                    .font(.system(size: 8 * scale, weight: .regular, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.7))
+            }
         }
         .foregroundStyle(.white)
 
@@ -1173,7 +1230,7 @@ private struct SiliconLegend: View {
                 .font(.system(size: 8 * scale, weight: .regular, design: .monospaced))
                 .foregroundStyle(.white)
                 .lineLimit(1)
-        } else {
+        } else if showsMetrics {
             Text("idle")
                 .font(.system(size: 8 * scale, weight: .regular, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.8))
@@ -1299,7 +1356,7 @@ private struct SiliconLegend: View {
                         .font(.system(size: 8 * scale, weight: .regular, design: .monospaced))
                         .foregroundStyle(.white)
                         .lineLimit(2)
-                } else {
+                } else if showsMetrics {
                     Text("idle")
                         .font(.system(size: 8 * scale, weight: .regular, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.8))
@@ -1423,6 +1480,8 @@ private struct SiliconLegend: View {
     final class FloatingLegendWindowManager: NSObject {
         static let shared = FloatingLegendWindowManager()
         private var window: UIWindow?
+        /// The scene of the app window the legend floats over.
+        private weak var legendScene: UIWindowScene?
         private var cancellables = Set<AnyCancellable>()
         private var isDragging = false
         private var lastContentSize = CGSize(width: 220, height: 140)
@@ -1507,8 +1566,11 @@ private struct SiliconLegend: View {
             hudEnabled && !isWelcomeScreenVisible && !isSomethingPresented && !isSetupCardShown
         }
 
+        /// Looks for a sheet or a menu while the legend is on; there is nothing to step aside with it off.
         private func watchPresentations() {
             presentationTimer?.invalidate()
+            presentationTimer = nil
+            guard hudEnabled else { return }
             presentationTimer = Timer.scheduledTimer(withTimeInterval: StepAside.checkInterval, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.checkPresentations() }
             }
@@ -1524,9 +1586,23 @@ private struct SiliconLegend: View {
             applyVisibility()
         }
 
-        func ensureVisible(settings: SettingsStore) {
+        /// Takes the legend off a window that has closed, so that `ensureVisible` can put it on another.
+        private func release() {
+            presentationTimer?.invalidate()
+            presentationTimer = nil
+            visibilityAnimator?.stopAnimation(true)
+            visibilityAnimator = nil
+            cancellables.removeAll()
+            window?.isHidden = true
+            window = nil
+            legendScene = nil
+            isDragging = false
+            isSomethingPresented = false
+        }
+
+        func ensureVisible(settings: SettingsStore, besides closed: UIWindowScene? = nil) {
             guard window == nil else { return }
-            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.filter { $0 !== closed }
             guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else {
                 return
             }
@@ -1548,6 +1624,7 @@ private struct SiliconLegend: View {
             w.frame = initialFrame(in: scene)
             hudEnabled = settings.showSiliconHUD
             window = w
+            legendScene = scene
             applyVisibility()
             watchPresentations()
 
@@ -1572,6 +1649,8 @@ private struct SiliconLegend: View {
                 .receive(on: RunLoop.main)
                 .sink { [weak self] on in
                     self?.hudEnabled = on
+                    self?.watchPresentations()
+                    if on { self?.checkPresentations() }
                     self?.applyVisibility()
                 }
                 .store(in: &cancellables)
@@ -1582,6 +1661,18 @@ private struct SiliconLegend: View {
             NotificationCenter.default.publisher(for: UIScene.didActivateNotification)
                 .receive(on: RunLoop.main)
                 .sink { [weak self] _ in self?.reassertFrame() }
+                .store(in: &cancellables)
+
+            // The legend goes with the app window it is on when that closes. Nothing noticed through 5.9, so it was gone
+            // until the app was opened again, with its switch still on (2026-12-24).
+            NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)
+                .receive(on: RunLoop.main)
+                .sink { [weak self, weak settings] notification in
+                    guard let self, let closed = notification.object as? UIWindowScene, closed === self.legendScene
+                    else { return }
+                    self.release()
+                    if let settings { self.ensureVisible(settings: settings, besides: closed) }
+                }
                 .store(in: &cancellables)
 
             // Rotation was not handled at all. The window manages its own frame in screen
@@ -1602,13 +1693,17 @@ private struct SiliconLegend: View {
                 .store(in: &cancellables)
         }
 
-        /// Screen bounds oriented the way the interface currently is.
+        /// The bounds of the app window the legend is on, which on an iPad can be smaller than the screen: held to the
+        /// screen's, a legend parked at its right edge was outside a window made narrower (2026-12-24). The screen's own
+        /// are for a window with no size yet, oriented the way the interface currently is.
         ///
         /// `UIScreen.bounds` does not rotate: it reports the native portrait size in every
         /// orientation. Clamping against it meant that in landscape the legend was held
         /// inside a portrait-width region, and a centre persisted there could be out of
         /// range on the way back. Both call sites below used it.
         private func orientedBounds(in scene: UIWindowScene) -> CGRect {
+            let own = scene.effectiveGeometry.coordinateSpace.bounds
+            if own.width > 0, own.height > 0 { return CGRect(origin: .zero, size: own.size) }
             let b = scene.screen.bounds
             let long = max(b.width, b.height)
             let short = min(b.width, b.height)
@@ -1617,7 +1712,7 @@ private struct SiliconLegend: View {
                 : CGRect(x: 0, y: 0, width: short, height: long)
         }
 
-        private func reassertFrame() {
+        func reassertFrame() {
             guard !isDragging, let w = window, let scene = w.windowScene else { return }
             w.frame = targetFrame(contentSize: lastContentSize, in: scene)
         }
@@ -1697,6 +1792,14 @@ private struct SiliconLegend: View {
         private var telemetry = HardwareTelemetryState.shared
         private let layout = DeviceComponentLayout.current
 
+        /// What the legend lists. The Taptic Engine's switch covers its count here too, not only its outline, and an iPad
+        /// has no Taptic Engine to count for (2026-12-24).
+        private var shownActivities: [HardwareTelemetryState.ComponentActivity] {
+            guard settings.hudShowMetrics else { return [] }
+            let countsTaps = settings.hudShowTaptic && UIDevice.current.userInterfaceIdiom == .phone
+            return telemetry.componentActivities.filter { countsTaps || $0.name != "Taptic" }
+        }
+
         var body: some View {
             ZStack {
                 if settings.showSiliconHUD {
@@ -1706,7 +1809,8 @@ private struct SiliconLegend: View {
                             max(telemetry.cpuIntensity, telemetry.gpuIntensity),
                             max(telemetry.aneIntensity, telemetry.hapticIntensity)),
                         metricsSummary: settings.hudShowMetrics ? telemetry.compactMetricsSummary : "",
-                        activities: settings.hudShowMetrics ? telemetry.componentActivities : []
+                        activities: shownActivities,
+                        showsMetrics: settings.hudShowMetrics
                     )
                     .onGeometryChange(for: CGSize.self) { proxy in
                         proxy.size

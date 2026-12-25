@@ -43,6 +43,11 @@ class EmbeddingService {
         provider.countTokens(text)
     }
 
+    /// Waits until `countTokens` is the model's own count and not an estimate.
+    func waitForTokenizer() async {
+        await provider.waitForTokenizer()
+    }
+
     /// Maximum safe token count for this provider
     var maxSafeTokens: Int { provider.maxSafeTokens }
 
@@ -556,9 +561,9 @@ enum EmbeddingError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .modelUnavailable:
-            return "Embedding model is not available on this device"
+            return "The embedding model isn't available on this device"
         case .emptyInput:
-            return "Cannot generate embedding for empty text"
+            return "Empty text can't be embedded"
         case let .generationFailed(message):
             return "Embedding generation failed: \(message)"
         case .noVectorsReturned:
@@ -603,9 +608,8 @@ enum EmbeddingError: LocalizedError {
 /// copy of the bundled model 88 on the GPU under every compute option (it fails the Neural Engine's
 /// validation at its attention-mask step) and 5 on the CPU; the Core ML copy 116 to 121 on the
 /// Neural Engine and 84 to 104 on the CPU alone, which is what an import in the background may use.
-/// So iPhone and iPad use Core ML. The Mac keeps Core AI, which was not slower there.
-/// A library keeps the embedder it was built with: the two are copies of one model, and moving a
-/// library between them clears and re-embeds it for no change in what is retrieved.
+/// So in 5.7 iPhone and iPad used Core ML, and the Mac kept Core AI, which was not slower there. Since 5.8 every
+/// platform uses Core ML (`preferredSentenceProviderId`), and a library built with the Core AI copy moves to it.
 nonisolated enum EmbeddingProviderDefaults {
     static let coreML = "coreml_sentence_embedding"
     static let coreAI = "coreai_sentence_embedding"

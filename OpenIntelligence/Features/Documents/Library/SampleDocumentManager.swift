@@ -56,8 +56,8 @@ enum SamplePCCCopy {
 
     /// Product Guide, "What makes OpenIntelligence different", point 3.
     static let productGuideBullet: String = compiledIn
-        ? "**It runs on your device, and asks before it ever leaves.** Reading, indexing, searching and answering happen on Apple silicon, and the app works with no connection at all. On iOS, iPadOS and macOS 27, an answer too large for the on-device model, or a Deep Think or Maximum answer from more than one document, can be written on Apple's Private Cloud Compute (every answer, if you pick it in the model picker), but only with your permission: by default a sheet shows you how much would be sent and why, and you approve it. The guide \"Apple Intelligence and Private Cloud Compute\" in this library explains it."
-        : "**It runs on your device.** Reading, indexing, searching and answering all happen on Apple silicon. In this version every answer is produced on-device, and the app works with no connection at all. Support for Apple's Private Cloud Compute is built into the app and arrives with iOS and macOS 27; the guide \"Apple Intelligence and Private Cloud Compute\" in this library explains what that will add."
+        ? "**It runs on your device, and asks before anything leaves it.** Reading, indexing, searching and answering happen on Apple silicon, and the app works with no connection. On iOS, iPadOS and macOS 27, an answer too large for the on-device model, or a Deep Think or Maximum answer from more than one document, can be written on Apple's Private Cloud Compute (every answer, if you pick it in the model picker), but only with your permission. Pictures from Illustrate are made there too, under the same permission. By default a sheet shows you how much would be sent and why, and you approve it. The guide \"Apple Intelligence and Private Cloud Compute\" in this library explains it."
+        : "**It runs on your device.** Reading, indexing, searching and answering all happen on Apple silicon. In this version every answer is written on the device, and the app works with no connection. Support for Apple's Private Cloud Compute is built into the app and arrives with iOS and macOS 27. The guide \"Apple Intelligence and Private Cloud Compute\" in this library explains what that will add."
 
     /// Product Guide, "Reading an answer", metrics bar bullet fragment.
     static let routeFragment: String = compiledIn
@@ -66,28 +66,28 @@ enum SamplePCCCopy {
 
     /// Architecture guide, "Where the work runs", second bullet and the paragraph after it.
     static let architectureStatus: String = compiledIn
-        ? "- **Private Cloud Compute** is Apple's server-side inference on Apple silicon servers, with no data retention and no access for the developer. This build includes it, on iOS, iPadOS and macOS 27. It is used for one step only, writing the answer, and only when the packed evidence will not fit the on-device window, or for a Deep Think or Maximum answer drawn from more than one document, or for every answer when it is picked in the model picker. Measured on an iPhone with the A18 Pro: roughly 86 tokens per second from Private Cloud Compute with 2.2 to 2.5 seconds to first token.\n\nNothing is sent without your permission. By default a consent sheet shows the request that would leave the device and its estimated size, and offers Always Allow or Just Once; after Always Allow, later answers are sent without asking. Pin routing to On-Device in Settings and the sheet never appears. The metrics bar under every answer names the route it actually took."
-        : "- **Private Cloud Compute** is Apple's server-side inference on Apple silicon servers, with no data retention and no access for the developer. Support for it is built into this app and is compiled out of App Store builds by the toolchain those builds use, so nothing escalates today and every answer is produced on this device. It arrives with iOS and macOS 27. On a local build with that toolchain, the same iPhone measured roughly 86 tokens per second from Private Cloud Compute with 2.2 to 2.5 seconds to first token. That measurement is real, and it was taken on a build that is not the one you are running.\n\nWhen Private Cloud Compute is enabled, nothing is sent without asking. A consent sheet shows the request that would leave the device and its estimated size, and offers Always Allow or Just Once. The metrics bar under every answer names the route it actually took."
+        ? "- **Private Cloud Compute** is Apple's server-side inference on Apple silicon servers, with no data retention and no access for the developer. This build includes it, on iOS, iPadOS and macOS 27. It writes the answer when the packed evidence won't fit the on-device window, for a Deep Think or Maximum answer drawn from more than one document, or for every answer when it is picked in the model picker. With it picked, Deep Think's and Maximum's working steps can go there too. Measured on an iPhone with the A18 Pro: roughly 86 tokens per second from Private Cloud Compute with 2.2 to 2.5 seconds to first token.\n\nNothing is sent without your permission. By default a consent sheet shows the request that would leave the device and its estimated size, and offers Always Allow or Just Once. After Always Allow, later answers are sent without asking. Pin routing to On-Device in Settings and the sheet never appears. The metrics bar under every answer names the route it actually took."
+        : "- **Private Cloud Compute** is Apple's server-side inference on Apple silicon servers, with no data retention and no access for the developer. Support for it is built into this app and is compiled out of App Store builds by the toolchain those builds use, so nothing escalates today and every answer is produced on this device. It arrives with iOS and macOS 27. On a local build with that toolchain, the same iPhone measured roughly 86 tokens per second from Private Cloud Compute with 2.2 to 2.5 seconds to first token. That was measured on a build that isn't the one you're running.\n\nWhen Private Cloud Compute is enabled, nothing is sent without asking. A consent sheet shows the request that would leave the device and its estimated size, and offers Always Allow or Just Once. The metrics bar under every answer names the route it actually took."
 
     /// PCC guide, "What stays on the device?" heading line.
     static let staysOnDeviceIntro: String = compiledIn
-        ? "Everything except one optional step:"
+        ? "Everything except the model's writing and, on iOS, iPadOS and macOS 27, pictures from Illustrate. Those leave only when you allow Private Cloud Compute:"
         : "In this version, everything:"
 
     /// PCC guide, the generation line in that list.
     static let staysOnDeviceGeneration: String = compiledIn
-        ? "- answer generation with the on-device Foundation Model, unless you approve one request going to Private Cloud Compute"
+        ? "- answer generation with the on-device Foundation Model, unless you allow Private Cloud Compute"
         : "- answer generation with the on-device Foundation Model"
 
     /// PCC guide, the section that used to be "When does Private Cloud Compute arrive?".
     static let availabilitySection: String = compiledIn
-        ? "## When is Private Cloud Compute used?\n\n**Only when you allow it, and only for the writing step.** On iOS, iPadOS and macOS 27 this build can route a request there when the packed evidence will not fit the on-device model, and for a Deep Think or Maximum answer drawn from more than one document, and for every answer when you pick it in the model picker:\n\n- **Nothing is sent without your permission.** By default a consent sheet appears before anything leaves the device, showing the request that would be sent and its estimated size, with Always Allow and Just Once. After Always Allow, later answers are sent without asking.\n- **You can switch it off.** Pin routing to On-Device in Settings and every answer stays here; the sheet never appears.\n- **Every answer names its route.** Expand the metrics bar to see whether it ran on the device or on Private Cloud Compute.\n- **It is fast.** Measured on an iPhone with the A18 Pro, roughly 86 tokens per second from Private Cloud Compute, against 27 on the device.\n\nOn a system older than 27, every answer is produced on this device and the metrics bar says so."
-        : "## When does Private Cloud Compute arrive?\n\n**Not in this build.** Support is built into the app and is compiled out of App Store builds by the toolchain they use, so every answer today is produced on this device, and the metrics bar under each answer will say so. It arrives with iOS and macOS 27.\n\nWhen it is enabled, this is what changes:\n\n- **Nothing is sent without asking.** A consent sheet appears before anything leaves the device, showing the request that would be sent and its estimated size, with Always Allow and Just Once.\n- **Routing becomes a choice the app can make** for questions that need more than the device can give: complex multi-step reasoning across several files, synthesis that exceeds the on-device token budget, or Deep Think and Maximum runs with heavy context.\n- **Every answer still names its route.** Expand the metrics bar to see whether it ran on the device or on Private Cloud Compute.\n- **It is fast.** Measured on a local build with the iOS 27 toolchain, an iPhone with the A18 Pro received roughly 86 tokens per second from Private Cloud Compute, against 27 on the device."
+        ? "## When is Private Cloud Compute used?\n\n**Only when you allow it.** On iOS, iPadOS and macOS 27 this build can route a request there when the packed evidence won't fit the on-device model, for a Deep Think or Maximum answer drawn from more than one document, and for every answer when you pick it in the model picker. With it picked, Deep Think's and Maximum's working steps can go there too:\n\n- **Nothing is sent without your permission.** By default a consent sheet appears before anything leaves the device, showing the request that would be sent and its estimated size, with Always Allow and Just Once. After Always Allow, later answers are sent without asking.\n- **Illustrate uses it for pictures.** Up to 1,000 characters of the answer and a few words picked from them go to Apple's Image Playground, which makes the picture on Private Cloud Compute, under the same permission.\n- **You can switch it off.** Pin routing to On-Device in Settings, and every answer stays here and the sheet never appears. Illustrate then says why it can't run.\n- **Every answer names its route.** Expand the metrics bar to see whether it ran on the device or on Private Cloud Compute.\n- **Speed.** Measured on an iPhone with the A18 Pro, roughly 86 tokens per second from Private Cloud Compute, against 27 on the device.\n\nOn a system older than 27, every answer and picture is made on this device."
+        : "## When does Private Cloud Compute arrive?\n\n**Not in this build.** Support is built into the app and is compiled out of App Store builds by the toolchain they use, so every answer today is produced on this device, and the metrics bar under each answer will say so. It arrives with iOS and macOS 27.\n\nWhen it is enabled, this is what changes:\n\n- **Nothing is sent without asking.** A consent sheet appears before anything leaves the device, showing the request that would be sent and its estimated size, with Always Allow and Just Once.\n- **Routing becomes a choice the app can make** for questions that need more than the device can give: complex multi-step reasoning across several files, synthesis that exceeds the on-device token budget, or Deep Think and Maximum runs with heavy context.\n- **Every answer still names its route.** Expand the metrics bar to see whether it ran on the device or on Private Cloud Compute.\n- **Speed.** Measured on a local build with the iOS 27 toolchain, an iPhone with the A18 Pro received roughly 86 tokens per second from Private Cloud Compute, against 27 on the device."
 
     /// PCC guide, privacy summary lines two and three.
     static let privacyLines: String = compiledIn
-        ? "- Storage, indexing, retrieval and answer checking are local. The writing step is local unless you approve one request to Private Cloud Compute.\n- Private Cloud Compute is Apple's zero-retention encrypted infrastructure, and it asks first."
-        : "- Storage, indexing, retrieval and answering are local in this version.\n- Private Cloud Compute, when it arrives, is Apple's zero-retention encrypted infrastructure, and it asks first."
+        ? "- Storage, indexing, retrieval and answer checking are local. The writing step is local unless you allow Private Cloud Compute. With it picked in the model picker, Deep Think's and Maximum's working steps can go there too. On iOS, iPadOS and macOS 27, pictures from Illustrate are made there, if you allow it.\n- Private Cloud Compute is run by Apple. Apple says it keeps nothing after the request, and the app asks first unless you chose Always Allow."
+        : "- Storage, indexing, retrieval and answering are local in this version.\n- Private Cloud Compute, when it arrives, is run by Apple. Apple says it keeps nothing after the request, and the app asks first."
 }
 
 /// Handles authoring and importing curated sample documents for a better first-run experience.
@@ -106,16 +106,14 @@ final class SampleDocumentManager {
 
 ## What makes OpenIntelligence different?
 
-OpenIntelligence is a document intelligence app built on Apple's native AI stack, not a wrapper around a cloud chat service.
+OpenIntelligence answers questions from your own documents. It uses Apple's models, and it has no server of its own.
 
-It stands apart in four ways:
+Four things make it different from a general AI chat app:
 
-1. **It answers from your library.** Before it writes a word, the app retrieves the relevant passages from your own files, and the answer is built from those passages.
-2. **It keeps the evidence visible.** Every answer carries source cards, filenames and excerpts, plus a metrics bar that shows how the answer was produced. You can audit it instead of trusting it.
+1. **It answers from your library.** The app finds the relevant passages in your own files first, and writes the answer from those passages.
+2. **It shows the evidence.** Every answer has source cards, filenames and excerpts, and a metrics bar that shows how the answer was produced. You can check the answer against them.
 3. \#(SamplePCCCopy.productGuideBullet)
-4. **It is Apple-native throughout.** Foundation Models for language, Vision for text recognition, Speech for transcription, Core ML and Core AI for embeddings, Core ML for re-ranking, Accelerate and Metal for the vector math. Swift end to end.
-
-The short version: grounded answers, visible evidence, your device, Apple's own AI.
+4. **It uses Apple's frameworks.** Foundation Models for language, Vision for text recognition, Speech for transcription, Core ML for embeddings and re-ranking, Accelerate and Metal for the vector math.
 
 ---
 
@@ -125,11 +123,11 @@ The short version: grounded answers, visible evidence, your device, Apple's own 
 - **Code:** Swift, Python, JavaScript, TypeScript, Java, C, C++, C#, Go, Rust, Ruby, PHP, CSS, SQL, shell scripts, R, Kotlin, Dart, Lua, Perl, TOML, INI and more
 - **Audio:** M4A, AAC, MP3, WAV, AIFF, CAF. Transcribed on the device, up to two hours per file.
 - **Video:** MP4, M4V, MOV. The audio track is transcribed on the device, with the same two-hour limit.
-- **Images:** JPEG, PNG, HEIC, HEIF, TIFF, GIF, BMP, WebP. Text is recognised with Vision.
+- **Images:** JPEG, PNG, HEIC, HEIF, TIFF, GIF, BMP, WebP. Text is recognized with Vision.
 
 **Convert these first:** Pages, Numbers and Keynote files, and the older DOC, XLS and PPT formats. The import review tells you so when you select one, and an iWork file that is imported anyway fails with a clear error rather than adding an empty document to your library. Export to PDF or to the modern Office format and import that.
 
-If a file is messy, scanned, or in a legacy format, exporting it to PDF usually gives the best results.
+If a file is in an older format, or it doesn't import well, export it to PDF and import that.
 
 ---
 
@@ -140,8 +138,8 @@ If a file is messy, scanned, or in a legacy format, exporting it to PDF usually 
 - **In a chat,** the attachment button adds a file to the current library and to the conversation.
 - **Paste.** The Documents screen has a Paste button for a copied file, a web address or text.
 - **From another app on iPhone and iPad,** share a web page or text to OpenIntelligence, or send it files with "Open in".
-- **On the Mac,** you can also drop a file or a whole folder on the app's icon.
-- **Watch a folder (Pro and Lifetime).** In Library Settings, Watch a Folder keeps a library up with a folder: new files in it import by themselves, and a changed file replaces the version it imported. Files you delete from the folder stay in the library, and your originals are never changed. On a Mac it checks every few minutes while the app is open; on iPhone and iPad it checks when you open the app.
+- **On the Mac,** you can also drop a file on the app's icon.
+- **Watch a folder (Pro and Lifetime).** In Library Settings, Watch a Folder keeps a library in step with a folder. New files in it import by themselves, and a changed file replaces the version it imported. Files you delete from the folder stay in the library, and your originals are never changed. On a Mac it checks every few minutes while the app is open. On iPhone and iPad it checks when you open the app.
 
 ---
 
@@ -149,12 +147,12 @@ If a file is messy, scanned, or in a legacy format, exporting it to PDF usually 
 
 An import is a pipeline, and each stage runs on your device:
 
-1. **Parse.** The file is read into text and structure. Pages that carry no usable text layer, such as scans, go through Vision text recognition. Pages laid out in two columns are read column by column rather than straight across.
-2. **Detect the language once.** The document's language is worked out from the text it already contains, and text recognition is told that language rather than being asked to guess it on every page. A wrong guess corrects words against the wrong dictionary, so this matters for accuracy as well as speed.
+1. **Parse.** The file is read into text and structure. Pages with no usable text layer, such as scans, go through Vision text recognition. Pages laid out in two columns are read column by column rather than straight across.
+2. **Detect the language once.** The document's language is worked out from the text it already contains, and text recognition is told that language, so it doesn't guess on every page. A wrong guess corrects words against the wrong dictionary.
 3. **Chunk.** The text is split into passages along headings and natural boundaries, so a citation can point at a readable section.
 4. **Embed and index.** Each passage is embedded by a sentence model that runs on the device and written to the vector index, and the same text goes into a full-text keyword index. Both are searched on every question.
 
-**Large PDFs checkpoint as they go.** A PDF over 10 MB commits its progress page by page. If you quit the app or it is interrupted mid-import, the import resumes from the last page it finished, and the resumed item shows how far it already got. The one action that discards that progress is removing the item from the queue. A text or JSON Lines file over 8 MB is imported the same way, a piece at a time.
+**Large PDFs checkpoint as they go.** A PDF over 10 MB commits its progress page by page. If you quit the app or it is interrupted mid-import, the import resumes from the last page it finished, and the resumed item shows how far it already got. Removing the item from the queue is the one thing that discards that progress. A text or JSON Lines file over 8 MB is imported the same way, a piece at a time.
 
 **Audio and video** are transcribed with the system's on-device speech recognition. The recording never leaves the device.
 
@@ -162,39 +160,39 @@ An import is a pipeline, and each stage runs on your device:
 
 ## How answers stay grounded
 
-OpenIntelligence does not paste a whole document into one giant prompt. For every question it:
+OpenIntelligence doesn't put a whole document into one prompt. For every question it:
 
 1. **Retrieves candidate passages** by meaning (vector similarity) and by exact words (keyword search), then merges the two lists.
-2. **Re-ranks them** with a second, more precise model, and removes near-duplicates so the evidence covers more ground.
+2. **Re-ranks them** with a second model that reads the question and each passage together, and removes near-duplicates so the evidence covers more of the document.
 3. **Packs the best evidence** into the model's context window.
 4. **Generates the answer from that evidence**, not from the model's memory.
-5. **Verifies the answer against the passages** before showing it, and reports how each claim held up.
+5. **Verifies the answer against the passages** as soon as it is written, and reports how each claim held up.
 6. **Shows the sources**, so you can open the passage the answer came from.
 
-This is why the app can answer over a large library without pretending the whole library fits in one prompt.
+A whole library doesn't fit in one prompt, so the model reads only the passages picked for the question.
 
 ---
 
 ## What kinds of questions is the app good at?
 
-It is strongest when the answer should come from a document you can inspect afterwards:
+It works best when the answer is in a document you can open afterwards:
 
 - "What file types does OpenIntelligence read?"
 - "What happens if I quit while a large PDF is importing?"
 - "What did this contract say about termination?"
 - "Which section of this report explains the rollout model?"
-- "Summarise the risks in this proposal and cite the sources."
+- "Summarize the risks in this proposal and cite the sources."
 
-It is weakest on questions your library says nothing about. When the evidence is thin, the answer says so rather than filling the gap from memory.
+It works worst on questions your library says nothing about. If the library is empty or a search finds nothing, the app says so and doesn't answer from the model's own knowledge. A greeting or a question to the app itself, such as "What can you do?", still gets a reply. When the evidence is thin, the answer is meant to say that too.
 
 ---
 
 ## Reading an answer
 
-- **Source cards and citations** open the passage in its document, highlighted, with a line saying whether it was found word for word, found in part, or not found. A PDF opens at its page; any other file shows the text the app read from it. It shows the words are in your document; whether the answer read them correctly is yours to check.
+- **Source cards and citations** open the passage in its document, highlighted, with a line saying whether it was found word for word, found in part, or not found. A PDF opens at its page, and any other file shows the text the app read from it. This shows the words are in your document. Whether the answer read them correctly is yours to check.
 - **The metrics bar** expands to show \#(SamplePCCCopy.routeFragment), the token budget it used against the model's window, the execution steps that ran, and the passages that were retrieved.
-- **Response details** list each claim in the answer with its verification verdict.
-- **The Silicon HUD** is a small floating readout of the work on the CPU, GPU and Neural Engine. The CPU figure is measured from the system; the GPU and Neural Engine figures show the work the app has started, because Apple doesn't report their load. It is off on a new install, is switched on with Telemetry HUD in Settings, General, under Appearance, and can be dragged anywhere. On the iPhones and iPads it has a board layout for, it sits over the place where that silicon physically is; on a Mac, and on a model without a layout, it floats on its own.
+- **Fact Check** under the answer lists each claim with its verification verdict. **Response details** show the first three.
+- **The Silicon HUD** is a small floating readout of the work on the CPU, GPU and Neural Engine. The CPU figure is measured from the system. The GPU and Neural Engine figures show the work the app has started, because Apple doesn't report their load. It is on iPhone and iPad only, is off on a new install, is switched on with Telemetry HUD in Settings, General, under Appearance, and can be dragged anywhere. On the iPhones and iPads it has a board layout for, it sits over the place where that silicon physically is. On a model without a layout, it floats on its own.
 
 ---
 
@@ -203,15 +201,14 @@ It is weakest on questions your library says nothing about. When the evidence is
 ### Free
 - 5 documents
 - 1 library
-- Full grounded question answering
-- All three quality modes, with Maximum limited to three runs a day
+- Questions answered from your documents, with sources
+- All three quality modes, with Maximum limited to three runs a day. A run is counted when its answer arrives.
 
 ### Pro Monthly / Annual
 - Maximum mode with no daily cap
 - Up to 1,000 documents
 - Up to 10 libraries
 - Watched folders that import new files
-- Room for large ongoing research and multi-project work
 
 ### Lifetime
 - Maximum mode with no daily cap
@@ -231,26 +228,26 @@ The model is the same in every plan: Apple Intelligence on your device, Deep Thi
 
 ## Where the work runs
 
-Every stage of OpenIntelligence runs on your device: parsing, text recognition, chunking, embedding, indexing, retrieval, re-ranking, packing, generation and verification.
+Every stage of OpenIntelligence can run on your device: parsing, text recognition, chunking, embedding, indexing, retrieval, re-ranking, packing, generation and verification.
 
-- **Answer generation** uses Apple's on-device Foundation Model through the FoundationModels framework. Measured on an iPhone with the A18 Pro: roughly 27 tokens per second, with 2.2 to 3.2 seconds before the first token appears. The app asks the system for the model's context window every time rather than assuming one, because it differs by device and system version: Apple's technote documents 4,096 tokens, and its developer guide gives 4K to 8K for AFM 3 Core and 8K for AFM 3 Core Advanced, the larger on-device model; the system picks which one a device runs. In November 2026 an iPhone 16 Pro Max on AFM 3 Core reported 4,096 on iOS 27.0.1 and 8,192 on iOS 27.2.1, and an M3 Pro Mac on macOS 27, which runs AFM 3 Core Advanced, reported 8,192.
+- **Answer generation** uses Apple's on-device Foundation Model through the FoundationModels framework. Measured on an iPhone with the A18 Pro: roughly 27 tokens per second, with 2.2 to 3.2 seconds before the first token appears. The app asks the system for the model's context window every time, because it differs by device and system version: Apple's technote documents 4,096 tokens, and its developer guide gives 4K to 8K for AFM 3 Core and 8K for AFM 3 Core Advanced, the larger on-device model. The system picks which one a device runs. In November 2026 an iPhone 16 Pro Max on AFM 3 Core reported 4,096 on iOS 27.0.1 and 8,192 on iOS 27.2.1, and an M3 Pro Mac on macOS 27, which runs AFM 3 Core Advanced, reported 8,192.
 \#(SamplePCCCopy.architectureStatus)
 
 ---
 
 ## Why retrieval matters
 
-Paste an entire manual into a window of 4,096 or 8,192 tokens and three things happen: most of it does not fit, what does fit buries the sentence that matters, and the answer degrades. Retrieval-augmented generation solves this by finding the handful of passages that answer the question and giving the model only those. A precise retriever beats a bigger model for this job.
+A whole manual doesn't fit in a window of 4,096 or 8,192 tokens, and the part that does fit surrounds the sentence you need with text you don't. Retrieval-augmented generation finds the few passages that answer the question and gives the model only those.
 
 ---
 
 ## The pipeline
 
 ### 1. Parse
-Each format has its own reader. Scanned pages go through Vision's document recognition, which on iOS and macOS 26 returns text with its layout, so two-column pages are read column by column. The document's language is detected once from its own text and passed to the recogniser, rather than letting it guess per page.
+Each format has its own reader. Scanned pages go through Vision's document recognition, which on iOS and macOS 26 returns text with its layout, so two-column pages are read column by column. The document's language is detected once from its own text and passed to the recognizer, so it doesn't guess on every page.
 
 ### 2. Chunk
-Text is split into passages along headings and natural boundaries, and every passage remembers the document, page and byte range it came from so a citation can be exact.
+Text is split into passages along headings and natural boundaries, and every passage remembers the document, page and character range it came from so a citation can be exact.
 
 ### 3. Embed
 Each passage becomes a semantic vector using IBM's granite-embedding-small-english-r2 sentence model (all-MiniLM-L6-v2 through 5.7). It runs through Core ML on iPhone, iPad and Mac, and Core ML decides on each device whether the Neural Engine, the GPU or the CPU runs it. Query embeddings use the same model.
@@ -259,36 +256,36 @@ Each passage becomes a semantic vector using IBM's granite-embedding-small-engli
 Vectors live in a memory-mapped file. Similarity search runs through Accelerate's vDSP routines on the CPU. With Compute Profile on Performance or Full Power, a library of 1,000 passages or more is searched with a Metal compute shader on the GPU instead. The keyword index is SQLite FTS5.
 
 ### 5. Hybrid search
-The vector search and the BM25 keyword search run independently on every question and are merged by reciprocal rank fusion, so a passage that only one of them found still gets a fair score. Identifiers, part numbers and exact phrases come through the keyword arm; paraphrases come through the vector arm.
+The vector search and the BM25 keyword search run independently on every question and are merged by reciprocal rank fusion, so a passage that only one of them found still gets a score. Identifiers, part numbers and exact phrases come through the keyword search, and paraphrases come through the vector search.
 
 ### 6. Re-rank and diversify
-The merged candidates are re-scored by a cross-encoder, IBM's granite-embedding-reranker-english-r2 model run through Core ML, which reads the question and each passage together rather than comparing two vectors. Maximal marginal relevance then removes near-duplicates so the evidence covers more of the document instead of repeating one paragraph.
+The merged candidates are re-scored by a cross-encoder, IBM's granite-embedding-reranker-english-r2 model run through Core ML, which reads the question and each passage together instead of comparing two vectors. Maximal marginal relevance then removes near-duplicates, so the evidence doesn't repeat one paragraph.
 
 ### 7. Pack
 The top passages are selected and trimmed to fit the device's window alongside the instructions, the question and room for the answer.
 
 ### 8. Generate and verify
-The answer is generated from the packed evidence. Verification gates then check the answer's claims against the passages, and each claim's verdict is shown in the response details. Every mode runs the gates; the modes differ in how strict the confidence bar is.
+The answer is generated from the packed evidence. Verification gates then check the answer's claims against the passages, and each claim's verdict is shown in Fact Check under the answer. Every mode runs the gates. In Standard, an answer that fails them can be withheld. In Deep Think and Maximum they label the answer.
 
 ---
 
 ## Quality modes
 
-All three modes run the full pipeline above, including cross-encoder re-ranking, duplicate removal and verification. None of them changes where the model runs. What they change is how much evidence is gathered and how hard the app works on it.
+All three modes run the full pipeline above, including cross-encoder re-ranking, duplicate removal and verification. In every mode, searching, ranking and checking happen on the device. What they change is how much evidence is gathered and how hard the app works on it.
 
-- **Standard.** One retrieval pass. 30 candidate passages, a similarity floor of 0.28, no query expansion, and the surrounding passages of each hit included for context. Verification confidence threshold 0.50. Fast, and the right default for lookups and direct questions.
-- **Deep Think.** A multi-step research loop run by an agentic orchestrator. Each step retrieves 35 candidates with a wider similarity floor of 0.25, the question is expanded into up to 8 variants plus a hypothetical answer used as an extra search probe, and retrieved passages are compressed to what bears on the question. Verification threshold 0.60. For synthesis across documents and questions with several parts.
-- **Maximum.** The same loop with the widest net: 50 candidates per step, a similarity floor of 0.20 that lets the re-ranker decide, up to 12 query variants, passages kept in full rather than compressed, and a verification threshold of 0.80. Free plans get three Maximum runs a day; Pro and Lifetime are unlimited.
+- **Standard.** One retrieval pass. 30 candidate passages, a similarity floor of 0.28, no query expansion, and the surrounding passages of each hit included for context. Verification confidence threshold 0.50. The fastest of the three, for lookups and direct questions.
+- **Deep Think.** A multi-step research loop run by an agentic orchestrator. It searches up to 5 phrasings of the question, then Apple's model reads the passages it found over up to 8 sessions, each starting from the findings so far. When part of the question is still uncovered, it can search again. For synthesis across documents and questions with several parts.
+- **Maximum.** The same loop taken further: after a good search, up to 50 sessions read the passages found, and it stops sooner when its findings stop changing. Free has three Maximum runs a day, and Pro and Lifetime have no daily cap.
 
 ---
 
 ## Seeing the work
 
-Two surfaces show what happened, and they are easy to confuse.
+Two places show what happened.
 
-**Under each answer** is the metrics bar. Expand it for the route the query took, the token budget it used against the active window, the execution steps that ran, and the passages it retrieved. Response details list every claim with its verification verdict.
+**Under each answer** is the metrics bar. Expand it for the route the query took, the token budget it used against the active window, the execution steps that ran, and the passages it retrieved. Fact Check lists every claim with its verification verdict, and Response details show the first three.
 
-**The Silicon HUD** is the small floating readout of the work on the CPU, GPU and Neural Engine. The CPU figure is measured from the system; the GPU and Neural Engine figures show the work the app has started, because Apple doesn't report their load. It is off on a new install, is switched on with Telemetry HUD in Settings, General, under Appearance, and can be dragged anywhere. On the iPhones and iPads it has a board layout for, it sits over the place where that silicon physically is; on a Mac, and on a model without a layout, it floats on its own.
+**The Silicon HUD** is the small floating readout of the work on the CPU, GPU and Neural Engine. The CPU figure is measured from the system. The GPU and Neural Engine figures show the work the app has started, because Apple doesn't report their load. It is on iPhone and iPad only, is off on a new install, is switched on with Telemetry HUD in Settings, General, under Appearance, and can be dragged anywhere. On the iPhones and iPads it has a board layout for, it sits over the place where that silicon physically is. On a model without a layout, it floats on its own.
 """#
         ),
         SampleDocumentDescriptor(
@@ -299,9 +296,9 @@ Two surfaces show what happened, and they are easy to confuse.
 
 ## What role does Apple Intelligence play in OpenIntelligence?
 
-OpenIntelligence is built on the FoundationModels framework that ships with iOS and macOS 26, which gives apps direct access to the on-device model behind Apple Intelligence. Around it the app uses Vision for text recognition, Speech for transcription, Core ML and Core AI for embedding, Core ML for re-ranking, and Accelerate and Metal for vector math. There is no third-party AI service anywhere in the pipeline.
+OpenIntelligence is built on the FoundationModels framework that ships with iOS and macOS 26, which gives apps direct access to the on-device model behind Apple Intelligence. Around it the app uses Vision for text recognition, Speech for transcription, Core ML for embeddings and re-ranking, and Accelerate and Metal for vector math. No third-party AI service is used.
 
-This matters because the product runs on Apple's own AI infrastructure, on hardware you already own, rather than on a developer's servers.
+The app has no server of its own.
 
 ---
 
@@ -312,25 +309,25 @@ This matters because the product runs on Apple's own AI infrastructure, on hardw
 - document parsing and text recognition
 - chunking and indexing
 - semantic and keyword retrieval
-- embedding on the Neural Engine or the GPU, and vector math through Accelerate on the CPU, with Metal for a library of 1,000 passages or more when Compute Profile is on Performance or Full Power
+- embedding through Core ML, on the Neural Engine, the GPU or the CPU, and vector math through Accelerate on the CPU, with Metal for a library of 1,000 passages or more when Compute Profile is on Performance or Full Power
 - evidence packing
 \#(SamplePCCCopy.staysOnDeviceGeneration)
 - verification of the answer against the evidence
 
-The app needs no connection to do any of it. On a plane, in a dead zone, in a locked-down office, your library still answers.
+None of this needs a connection, so it works in airplane mode.
 
 ---
 
 ## What is Private Cloud Compute?
 
-Private Cloud Compute is Apple's server-side inference for Apple Intelligence. It runs on Apple silicon servers and is designed so that the request is processed and then gone. Apple's stated properties:
+Private Cloud Compute is Apple's server-side inference for Apple Intelligence. It runs on Apple silicon servers. What Apple says about it:
 
 - No data retention after the request completes
 - End-to-end encryption between the device and the server
 - No access for the developer, and no access for Apple, to your request or its answer
 - Independent verifiability of the server software
 
-For OpenIntelligence it means the same grounded pipeline with more headroom for long, evidence-heavy questions.
+For OpenIntelligence it's the same steps with a larger context window, for long questions with a lot of evidence.
 
 ---
 
@@ -340,20 +337,20 @@ For OpenIntelligence it means the same grounded pipeline with more headroom for 
 
 ## Why this is different from a normal cloud AI product
 
-OpenIntelligence never sends your documents to a developer-operated backend.
+OpenIntelligence doesn't send your documents to a server of its own, because it doesn't have one.
 
 1. Document handling, indexing, retrieval and verification are local.
-2. Model access goes through Apple's FoundationModels framework, on the device.
-3. When Private Cloud Compute is enabled, it is Apple's privacy-preserving infrastructure, consented to per request, and never a third-party API.
-4. Every answer cites passages from your own library.
+2. The model that writes the answers is Apple's, through the FoundationModels framework.
+3. Private Cloud Compute is run by Apple, and the app uses it only with your permission. No third-party API is used.
+4. An answer from your documents cites the passages it used.
 
 ---
 
 ## Privacy summary
 
-- No developer-operated server is involved in any part of the workflow.
+- The app has no server of its own.
 \#(SamplePCCCopy.privacyLines)
-- Your documents are your library, not training data.
+- Your documents aren't used to train a model.
 """#
         ),
     ]
@@ -365,6 +362,28 @@ OpenIntelligence never sends your documents to a developer-operated backend.
     /// document limit leaves out.
     func isGuide(filename: String) -> Bool {
         samples.contains { $0.matchesStoredCopy(filename) }
+    }
+
+    /// The library to open for the guides when none of them is missing, which is when `importSamples` has nothing to do,
+    /// or nil. The same copies count as there: any in a library that wasn't deleted.
+    func libraryWithEveryGuide(in ragService: RAGService) -> UUID? {
+        guard everyGuideIsRecorded(in: ragService) else { return nil }
+        return Self.existingGuideLibrary(
+            storedIn: guideRecords(in: ragService).map(\.containerId),
+            liveLibraries: ragService.containerService.containers.map(\.id))
+    }
+
+    /// Whether `importSamples` would find nothing to import, in a library listed here or in one that isn't yet.
+    func everyGuideIsRecorded(in ragService: RAGService) -> Bool {
+        let guides = guideRecords(in: ragService)
+        return samples.allSatisfy { sample in guides.contains { sample.matchesStoredCopy($0.filename) } }
+    }
+
+    private func guideRecords(in ragService: RAGService) -> [Document] {
+        let deleted = ContainerService.deletedContainerIds()
+        return ragService.documents.filter { document in
+            isGuide(filename: document.filename) && document.containerId.map { !deleted.contains($0) } ?? true
+        }
     }
 
     /// Each sample's text by the name it is listed under. A test reads it to check that the

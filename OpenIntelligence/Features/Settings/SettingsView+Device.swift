@@ -58,23 +58,6 @@ extension SettingsView {
         }
     }
 
-    @ViewBuilder
-    private func contextInfoPill(icon: String, label: String, value: String) -> some View {
-        HStack(spacing: DSSpacing.xs) {
-            Image(systemName: icon)
-                .font(.caption2)
-            Text(label)
-                .font(.caption2)
-            Text(value)
-                .font(.caption2.weight(.semibold))
-        }
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, DSSpacing.sm)
-        .padding(.vertical, DSSpacing.xs)
-        .background(Color.secondary.opacity(0.1))
-        .clipShape(Capsule())
-    }
-
     // MARK: - Silicon-Native RAG Engine Section
 
     @ViewBuilder
@@ -108,7 +91,7 @@ extension SettingsView {
                 siliconFeatureRow(
                     icon: "square.grid.3x3.fill",
                     label: "Metal GPU Shaders",
-                    detail: "Threadgroup kernel; SIMD4 for long vectors"
+                    detail: "Threadgroup kernel, SIMD4 for long vectors"
                 )
                 siliconFeatureRow(
                     icon: "text.line.first.and.arrowtriangle.forward",
@@ -118,7 +101,7 @@ extension SettingsView {
                 siliconFeatureRow(
                     icon: "lock.fill",
                     label: "Library Isolation",
-                    detail: "In the app, the active library; Siri and Shortcuts name theirs"
+                    detail: "In the app, the active library. Siri and Shortcuts name theirs"
                 )
             }
 
@@ -199,7 +182,7 @@ extension SettingsView {
             // pushed the section past one screen on an iPhone 16 Pro Max (the owner, 2026-11-10).
             FoldedDetails(title: "More detail") {
             // 5.8 review: depth and pacing are read at each use; only the embedding model's chips wait for it to load.
-            Text("Depth and pacing apply at once; the embedding model's chips change with the next import and for searching from the next launch, as does Full Power's prediction-speed loading.")
+            Text("Depth and pacing apply at once. The embedding model's chips change with the next import and for searching from the next launch, as does Full Power's prediction-speed loading.")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
 
@@ -219,7 +202,7 @@ extension SettingsView {
 
                 Text(
                     settings.showTechnicalDetails
-                        ? "Each PDF page is analysed first: the engine raises OCR detail, structure recovery and visual analysis when a page is garbled, table-heavy, columnar, image-heavy or small-text risky, and stays lighter on clean text-native pages; Full Power reads every page it recognises at full detail. A standalone image gets one fixed reading."
+                        ? "Each PDF page is analyzed first: the engine raises OCR detail, structure recovery and visual analysis when a page is garbled, table-heavy, columnar, image-heavy or small-text risky, and stays lighter on clean text-native pages. Full Power reads every page it recognizes at full detail. A standalone image gets one fixed reading."
                         : "A PDF page gets a closer reading when it needs one: text that comes out garbled, tables, columns, pictures or small print. A page whose text is already clean gets a lighter one, and an image gets one fixed reading."
                 )
                     .font(.caption)
@@ -235,14 +218,12 @@ extension SettingsView {
                 gpuSettingRow(
                     icon: "cpu",
                     label: "Embedding, searching",
-                    value: EmbeddingProviderDefaults.preferredSentenceProviderId == EmbeddingProviderDefaults.coreAI
-                        ? "Core AI on the GPU (new libraries)" : deviceService.preferredComputeUnitsDescription
+                    value: deviceService.preferredComputeUnitsDescription
                 )
                 gpuSettingRow(
                     icon: "cube.transparent",
                     label: "Embedding, importing",
-                    value: EmbeddingProviderDefaults.preferredSentenceProviderId == EmbeddingProviderDefaults.coreAI
-                        ? "Core AI on the GPU (new libraries)" : deviceService.embeddingComputeUnitsDescription
+                    value: deviceService.embeddingComputeUnitsDescription
                 )
                 gpuSettingRow(
                     icon: "doc.text.image",
@@ -288,8 +269,7 @@ extension SettingsView {
                 gpuSettingRow(
                     icon: "cube.transparent",
                     label: "Embedding",
-                    value: EmbeddingProviderDefaults.preferredSentenceProviderId == EmbeddingProviderDefaults.coreAI
-                        ? "one at a time (Core AI)" : "up to \(deviceService.embeddingConcurrency) at a time"
+                    value: "up to \(deviceService.embeddingConcurrency) at a time"
                 )
             }
             .animation(DSAnimations.fastEase, value: gpuProfile)
@@ -300,6 +280,10 @@ extension SettingsView {
             // warning singled out a profile that imports no differently.
         }
         .onAppear {
+            gpuProfile = DeviceCapabilityService.shared.gpuExecutionProfile
+        }
+        // The import queue's button sets the same profile, and on a Mac both windows can be open.
+        .onChange(of: storedGPUProfile) {
             gpuProfile = DeviceCapabilityService.shared.gpuExecutionProfile
         }
     }
@@ -317,7 +301,7 @@ extension SettingsView {
             let system = noun == "iPad" ? "iPadOS" : "iOS"
             // 5.8 review: a file already being embedded keeps the model it loaded, so "without it" was too strong.
             guard BackgroundTaskService.shared.systemOffersBackgroundGPU else {
-                return "In the background, \(system) doesn't offer this \(noun) the GPU, so an import there doesn't ask for it; a file already being embedded keeps the model it loaded."
+                return "In the background, \(system) doesn't offer this \(noun) the GPU, so an import there doesn't ask for it. A file already being embedded keeps the model it loaded."
             }
             guard !admitting.isEmpty else {
                 return "In the background, no profile asks \(system) to keep the GPU for an import on this \(noun)."

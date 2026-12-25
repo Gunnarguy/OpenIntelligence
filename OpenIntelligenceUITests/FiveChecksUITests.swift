@@ -48,7 +48,7 @@ final class FiveChecksUITests: XCTestCase {
     @MainActor
     private func launch(_ arguments: [String] = []) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments += ["--screenshot", "-showSiliconHUD", "NO"] + arguments
+        app.launchArguments += ["-uiTesting", "YES", "--screenshot", "-showSiliconHUD", "NO"] + arguments
         app.launch()
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         for name in ["Allow", "OK"] where springboard.buttons[name].waitForExistence(timeout: 3) {
@@ -522,7 +522,7 @@ final class FiveChecksUITests: XCTestCase {
         XCTAssertFalse(shown.isEmpty, "the details card shows no fidelity status")
         XCTAssertFalse(app.staticTexts["Source-Locked"].exists, "the details card says Source-Locked")
         XCTAssertTrue(
-            labels(containing: "All claims are fully verified", in: app).isEmpty,
+            labels(containing: "Fact Check supports every claim", in: app).isEmpty,
             "the details card says all claims are verified")
     }
 

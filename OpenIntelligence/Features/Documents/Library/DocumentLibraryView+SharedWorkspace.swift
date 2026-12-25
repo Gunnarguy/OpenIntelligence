@@ -37,7 +37,7 @@ extension DocumentLibraryView {
                     !bootstrapConflict.localOnlyLibraryNames.isEmpty && bootstrapConflict.sharedOnlyLibraryNames.isEmpty
                         ? "These libraries still exist on this device, but they no longer exist in iCloud."
                         : (bootstrapConflict.localOnlyLibraryNames.isEmpty && !bootstrapConflict.sharedOnlyLibraryNames.isEmpty
-                            ? "iCloud has libraries that are not on this device yet."
+                            ? "iCloud has libraries that aren't on this device yet."
                             : "This device currently has \(bootstrapConflict.localLibraryCount) libraries marked iCloud Sync / \(bootstrapConflict.localDocumentCount) docs, and iCloud already has \(bootstrapConflict.sharedLibraryCount) shared librar\(bootstrapConflict.sharedLibraryCount == 1 ? "y" : "ies") / \(bootstrapConflict.sharedDocumentCount) docs.")
                 )
                 .font(.caption)
@@ -143,8 +143,8 @@ extension DocumentLibraryView {
                     !bootstrapConflict.localOnlyLibraryNames.isEmpty && bootstrapConflict.sharedOnlyLibraryNames.isEmpty
                         ? "Restore These to iCloud puts the deleted libraries back into iCloud. Keep Them Local Here removes their iCloud status on this device and leaves them stored locally."
                         : (bootstrapConflict.localOnlyLibraryNames.isEmpty && !bootstrapConflict.sharedOnlyLibraryNames.isEmpty
-                            ? "Add iCloud Libraries Here pulls the libraries listed as only in iCloud onto this device."
-                            : "Sync Both Directions publishes libraries listed as only on this device and pulls in libraries listed as only in iCloud. Use iCloud State Here keeps the iCloud libraries here and demotes unmatched device-only iCloud libraries to Local Only.")
+                            ? "Add iCloud Libraries Here adds the libraries listed as only in iCloud to this device."
+                            : "Sync Both Directions copies the libraries listed as only on this device to iCloud, and adds the ones listed as only in iCloud here. Use iCloud State Here keeps the iCloud libraries here and sets the ones that are only on this device to Local Only.")
                 )
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -202,6 +202,73 @@ extension DocumentLibraryView {
                     .stroke(compactSharedWorkspaceBannerIconColor.opacity(0.16), lineWidth: 1)
             )
         }
+    }
+
+    /// What sync changed on its own, until it is read, and the libraries iCloud has that this device doesn't (5.9.1).
+    @ViewBuilder
+    var syncNoticeCards: some View {
+        if let notice = workspaceSyncService.syncNotice {
+            syncCard(icon: "icloud", title: "iCloud Sync", text: notice) {
+                syncCardButton("OK") { workspaceSyncService.dismissSyncNotice() }
+                    .buttonStyle(.bordered)
+            }
+        }
+
+        let found = workspaceSyncService.librariesToOffer
+        if hasICloudSyncAccess, !hasConfiguredICloudLibraries, !found.isEmpty {
+            let room = entitlementStore.libraryLimit - containerService.countedLibraryCount
+            syncCard(
+                icon: "icloud", title: WorkspaceSyncService.foundTitle(found.count),
+                text: WorkspaceSyncService.foundMessage(found.map(\.name), room: room)
+            ) {
+                HStack(spacing: DSSpacing.sm) {
+                    if room > 0 {
+                        syncCardButton("Add") { addLibrariesFromICloud() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    syncCardButton("Not Now") { workspaceSyncService.declineFoundLibraries() }
+                        .buttonStyle(.bordered)
+                }
+                .disabled(isRefreshingSharedWorkspace)
+            }
+        }
+    }
+
+    private func syncCardButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .frame(maxWidth: .infinity, minHeight: DSSpacing.tapTarget)
+        }
+    }
+
+    /// The look of `sharedWorkspaceBanner`.
+    private func syncCard<Actions: View>(
+        icon: String, title: String, text: String, @ViewBuilder actions: () -> Actions
+    ) -> some View {
+        VStack(alignment: .leading, spacing: DSSpacing.sm) {
+            HStack(spacing: DSSpacing.sm) {
+                Image(systemName: icon)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.accentColor)
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+            }
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            actions()
+        }
+        .padding(DSSpacing.md)
+        .background(
+            RoundedRectangle(cornerRadius: DSCorners.card, style: .continuous)
+                .fill(DSColors.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DSCorners.card, style: .continuous)
+                .stroke(Color.accentColor.opacity(0.16), lineWidth: 1)
+        )
     }
 
     private var shouldShowCompactSharedWorkspaceBanner: Bool {
@@ -288,38 +355,6 @@ extension DocumentLibraryView {
         return .secondary
     }
 
-    private var workspaceSyncHeadline: String {
-        if workspaceSyncService.isUsingSharedWorkspace {
-            return "iCloud Sync is the shared copy for libraries marked iCloud Sync. There is no main device."
-        }
-
-        if hasConfiguredICloudLibraries {
-            if workspaceSyncService.requiresBootstrapDecision {
-                return "Choose whether to combine this device's iCloud libraries with the ones already in iCloud. Local Only libraries are not affected."
-            }
-
-            if workspaceSyncService.syncCompatibilityMessage != nil {
-                return "At least one iCloud library needs the Standard Vector Store before it can sync."
-            }
-
-            if workspaceSyncService.lastErrorMessage != nil {
-                return "This device has iCloud libraries configured, but iCloud Sync is not active yet."
-            }
-
-            return "Preparing your iCloud libraries for sync."
-        }
-
-        return "Local Only means the library stays on this device until you explicitly choose iCloud Sync as the shared copy."
-    }
-
-    private var sharedWorkspaceSummary: String {
-        if hasConfiguredICloudLibraries {
-            return "\(iCloudLibraryCount) iCloud • \(localOnlyLibraryCount) local. Libraries marked iCloud Sync use iCloud as the shared copy. Local Only libraries stay on just this device."
-        }
-
-        return "All libraries are Local Only right now. Turn iCloud Sync on per library when you want it on another device."
-    }
-
     private var sharedWorkspaceModeLabel: String {
         if workspaceSyncService.isUsingSharedWorkspace {
             return "iCloud Sync"
@@ -386,19 +421,6 @@ extension DocumentLibraryView {
         return "Last checked \(relativeDescription)."
     }
 
-    @ViewBuilder
-    private func syncBenefitRow(icon: String, text: String, color: Color) -> some View {
-        HStack(spacing: DSSpacing.xs) {
-            Image(systemName: icon)
-                .font(.caption)
-                .foregroundStyle(color)
-                .frame(width: 16)
-            Text(text)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
     @MainActor
     func resolvePendingBootstrap(_ choice: WorkspaceSyncService.BootstrapChoice) {
         guard hasICloudSyncAccess else {
@@ -412,6 +434,7 @@ extension DocumentLibraryView {
             sharedWorkspaceRefreshMessage = nil
             defer { isRefreshingSharedWorkspace = false }
 
+            let offered = Set(workspaceSyncService.pendingBootstrapConflict?.localOnlyLibraryIDs ?? [])
             _ = await workspaceSyncService.resolvePendingBootstrap(using: choice)
 
             guard workspaceSyncService.isUsingSharedWorkspace else {
@@ -421,9 +444,13 @@ extension DocumentLibraryView {
 
             containerService.reloadFromDisk()
             ragService.reloadWorkspaceData()
+            if choice == .mergeLibraries, let kept = keptLocalMessage(for: offered) {
+                sharedWorkspaceRefreshMessage = kept
+                return
+            }
             sharedWorkspaceRefreshMessage = choice == .mergeLibraries
-                ? "This device's iCloud-marked libraries were shared to iCloud, and iCloud libraries were pulled in here."
-                : "Libraries already in iCloud were added here. Any unmatched iCloud-marked libraries on this device were kept as Local Only."
+                ? "This device's iCloud Sync libraries were shared to iCloud, and iCloud's libraries were added here."
+                : "Libraries already in iCloud were added here. Any iCloud Sync library that's only on this device was set to Local Only."
         }
     }
 
@@ -436,32 +463,6 @@ extension DocumentLibraryView {
 
         Task { @MainActor in
             await performSharedWorkspaceRefresh(isManual: true)
-        }
-    }
-
-    @MainActor
-    private func connectExistingICloudLibraries() {
-        guard hasICloudSyncAccess else {
-            presentPlanSheet(for: .iCloudSync)
-            return
-        }
-
-        Task { @MainActor in
-            guard !isRefreshingSharedWorkspace else { return }
-            isRefreshingSharedWorkspace = true
-            sharedWorkspaceRefreshMessage = nil
-            defer { isRefreshingSharedWorkspace = false }
-
-            _ = await workspaceSyncService.connectExistingICloudLibraries()
-
-            guard workspaceSyncService.isUsingSharedWorkspace else {
-                sharedWorkspaceRefreshMessage = workspaceSyncService.lastErrorMessage ?? workspaceSyncService.statusMessage
-                return
-            }
-
-            containerService.reloadFromDisk()
-            ragService.reloadWorkspaceData()
-            sharedWorkspaceRefreshMessage = "Existing iCloud libraries were connected to this device."
         }
     }
 
@@ -509,8 +510,7 @@ extension DocumentLibraryView {
             return
         }
 
-        let hasActiveIngestion = ragService.ingestionItems.contains { !$0.stage.isTerminal }
-        guard !hasActiveIngestion else {
+        guard !ragService.importHoldsBackReload else {
             if isManual {
                 sharedWorkspaceRefreshMessage = "Finish the current import before reloading iCloud Sync."
             }

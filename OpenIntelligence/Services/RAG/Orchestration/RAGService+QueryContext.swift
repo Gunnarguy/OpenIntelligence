@@ -75,14 +75,14 @@ extension RAGService {
                     category: .retrieval)
                 emitThinkingEvent(
                     .compression, title: "Compression skipped",
-                    detail: "Only \(estimatedFit) chunks fit — ROI negative")
+                    detail: "Only \(contextCandidates.count) passages here, so they aren't shortened")
             } else if compressionLimit > maxCompressionChunks {
                 Log.info(
                     "[RAG] Capping compression from \(compressionLimit) to \(maxCompressionChunks) chunks to preserve LLM rate budget for generation",
                     category: .retrieval)
                 emitThinkingEvent(
                     .compression, title: "Compression capped",
-                    detail: "\(compressionLimit)→\(maxCompressionChunks) chunks — protecting generation budget")
+                    detail: "\(compressionLimit)→\(maxCompressionChunks) chunks, to keep model calls for the answer")
             }
 
             let chunksToCompress =
@@ -166,8 +166,10 @@ extension RAGService {
                 compressionSavings = originalTokens - compressedTokens
 
                 if updatedCandidates.count > 0 {
-                    // Merge: compressed chunks replace front, uncompressed remain at tail
-                    let remaining = Array(contextCandidates.dropFirst(updatedCandidates.count))
+                    // Merge: compressed chunks replace front, uncompressed remain at tail. Counted by what was sent, not
+                    // by what came back, or each passage removed as irrelevant brings another in twice (2026-12-24).
+                    let remaining = Array(
+                        contextCandidates.dropFirst(min(compressionResults.count, chunksToCompress.count)))
                     contextCandidates = updatedCandidates + remaining
                     let lowRelNote = lowRelevanceCount > 0 ? " (\(lowRelevanceCount) fallback)" : ""
                     Log.info(
@@ -201,6 +203,16 @@ extension RAGService {
         }
     }
 
+    /// Each document's graph on its own. `buildDocumentGraph` reads its list as one document, and through 5.9 it was
+    /// given the whole library, so neighbours, sections and "see page 12" led into other documents (found 2026-12-24).
+    nonisolated static func graphEdges(
+        byDocument chunks: [DocumentChunk], using service: GraphIndexService
+    ) -> [UUID: ChunkGraphEdges] {
+        Dictionary(grouping: chunks, by: \.documentId).values.reduce(into: [:]) { edges, document in
+            edges.merge(service.buildDocumentGraph(chunks: document)) { first, _ in first }
+        }
+    }
+
     /// Step 4.9: packs graph neighbors and references around the candidates for multi-hop intents.
     /// Moved unchanged from `queryInternal` on 2026-11-06 (`BenchmarkRuns/2026-11-06-decomposition`).
     func packContextWithGraph(
@@ -224,7 +236,7 @@ extension RAGService {
             let graphPackingStart = Date()
 
             // Build graph edges for document traversal
-            let graphEdges = graphIndexService.buildDocumentGraph(chunks: allChunks)
+            let graphEdges = Self.graphEdges(byDocument: allChunks, using: graphIndexService)
 
             // Build lookup table
             var chunkLookup: [UUID: DocumentChunk] = [:]
@@ -611,8 +623,8 @@ extension RAGService {
     func recordContextAuditSnapshot(
         actualChunksUsed: Int, contextWords: Int, contextSize: Int, selectedName: String, selectedId: UUID,
         selectedContainer: KnowledgeContainer?, question: String, embeddingProviderId: String, selectedDim: Int,
-        qualityModeDisplayName: String, retrievalConfig: RetrievalConfig, auditLenient: Bool, auditDynamicMin: Float,
-        auditTopSim: Float, auditSecondSim: Float, auditAvgTop5: Float, auditAcceptanceOverride: Bool, totalStored: Int,
+        qualityModeDisplayName: String, retrievalConfig: RetrievalConfig, mmrLambdaUsed: Float, auditLenient: Bool,
+        auditDynamicMin: Float, auditTopSim: Float, auditSecondSim: Float, auditAvgTop5: Float, auditAcceptanceOverride: Bool, totalStored: Int,
         auditCandidatesCount: Int, auditRerankedCount: Int, auditFilteredCount: Int, auditDroppedCount: Int,
         auditMMRSelectedCount: Int, auditUniqueDocCount: Int, contextStrategy: String, maxContextChars: Int,
         baseWindowTokens: Int, promptOverheadTokens: Int, questionTokens: Int, reservedOutputTokens: Int,
@@ -680,6 +692,7 @@ extension RAGService {
             chunkingSource: chunkingSource,
             qualityModeName: qualityModeDisplayName,
             retrievalConfig: retrievalConfig,
+            mmrLambdaUsed: mmrLambdaUsed,
             lenientRetrieval: auditLenient,
             dynamicMin: auditDynamicMin,
             topSim: auditTopSim,
@@ -916,7 +929,7 @@ extension RAGService {
                     .context,
                     title: "Hybrid Context",
                     detail:
-                        "\(selectedSummaries.count) summaries + \(topDetailChunks.count) details = comprehensive coverage"
+                        "\(selectedSummaries.count) summaries + \(topDetailChunks.count) details"
                 )
 
                 if Log.pipelineTraceEnabled {
@@ -940,7 +953,7 @@ extension RAGService {
                 emitThinkingEvent(
                     .context,
                     title: "Detail-Only Context",
-                    detail: "Re-ingest documents to enable summary-enhanced retrieval"
+                    detail: "No summaries here. Importing the documents again can add them"
                 )
             }
         }
@@ -1180,7 +1193,7 @@ extension RAGService {
                 category: .retrieval)
             emitThinkingEvent(
                 .compression, title: "Compression skipped",
-                detail: "Procedural query — preserving step ordering")
+                detail: "The question asks for steps, so they stay in order")
         }
 
         if skipCompressionForVocabMismatch {
@@ -1189,7 +1202,7 @@ extension RAGService {
                 category: .retrieval)
             emitThinkingEvent(
                 .compression, title: "Compression skipped",
-                detail: "Vocabulary mismatch — compressor can't judge relevance")
+                detail: "The passages use other words than the question, so nothing is cut")
         }
 
         if skipCompressionForParentExpansion {
@@ -1415,7 +1428,7 @@ extension RAGService {
             emitThinkingEvent(
                 .lostInMiddle,
                 title: "Position reorder",
-                detail: "Attention-optimal placement"
+                detail: "Strongest passages go first and last"
             )
         }
 

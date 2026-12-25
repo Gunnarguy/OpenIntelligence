@@ -29,6 +29,7 @@ final class ReviewPromptService: ObservableObject {
     private let defaults = UserDefaults.standard
     private let countKey = "reviewPrompt.verifiedAnswers"
     private let finishedKey = "reviewPrompt.finishedAnswers"
+    private let countedVersionKey = "reviewPrompt.countedVersion"
     private let lastAskedKey = "reviewPrompt.lastAskedAt"
     private let lastAskedVersionKey = "reviewPrompt.lastAskedVersion"
     nonisolated static let minimumVerifiedAnswers = 1
@@ -39,8 +40,11 @@ final class ReviewPromptService: ObservableObject {
     /// sources it cited, and Fact Check's claims.
     func noteAnswer(gatingDecision: String?, retrievedSourceCount: Int, claims: [StructuredAnswer.Claim] = []) {
         let verified = Self.isVerified(gatingDecision, retrievedSourceCount: retrievedSourceCount, claims: claims)
-        let finished = defaults.integer(forKey: finishedKey) + 1
+        let finished = Self.finishedAnswers(
+            stored: defaults.integer(forKey: finishedKey), countedIn: defaults.string(forKey: countedVersionKey),
+            currentVersion: Self.currentVersion)
         defaults.set(finished, forKey: finishedKey)
+        defaults.set(Self.currentVersion, forKey: countedVersionKey)
         var verifiedCount = defaults.integer(forKey: countKey)
         if verified {
             verifiedCount += 1
@@ -62,6 +66,12 @@ final class ReviewPromptService: ObservableObject {
         defaults.set(Date().timeIntervalSince1970, forKey: lastAskedKey)
         defaults.set(Self.currentVersion, forKey: lastAskedVersionKey)
         wantsPrompt = false
+    }
+
+    /// The finished answers in this version, the one that just finished included. Through 5.9 the count went on across
+    /// versions, so after an update the first answer of any kind could ask, a refusal included (2026-12-24).
+    nonisolated static func finishedAnswers(stored: Int, countedIn: String?, currentVersion: String) -> Int {
+        countedIn == currentVersion ? stored + 1 : 1
     }
 
     /// Pure, so every rule above is pinned by a test. Counts include the answer that just finished.

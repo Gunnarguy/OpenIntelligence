@@ -32,6 +32,8 @@ final class WatchedFolderService: ObservableObject {
 
     /// The queue's items this service put there, so the import panel can stay out of the way.
     private var ownItemIds: Set<UUID> = []
+    /// The items continued since the app opened: a launch counts as one try (`WatchedFolderChanges.continued`).
+    private var continuedItemIds: Set<UUID> = []
 
     /// Whether every import under way came from a watched folder.
     func isOnlyWatchedWork(_ items: [IngestionItem]) -> Bool {
@@ -196,9 +198,17 @@ final class WatchedFolderService: ObservableObject {
         let failed = folder.files.values.filter { seen in
             seen.documentId == nil && !(seen.queueItemId.map(waiting.contains) ?? false)
         }.count
+        // `settle` left the queue paused for this file, unless the person paused it.
+        let paused: Set<UUID> =
+            engine.ingestionPausedByPerson
+            ? [] : Set(engine.ingestionItems.filter { $0.stage == .paused }.map(\.id))
+        let stopped = folder.files.first { _, seen in
+            (seen.tries ?? 0) >= WatchedFolderChanges.maxTries && seen.queueItemId.map(paused.contains) ?? false
+        }
         folder.note = WatchedFolderChanges.note(
             overLimit: changes.overLimit, waitingForDownload: changes.waitingForDownload.count,
-            failed: ownWaiting ? 0 : failed, unreadable: changes.toRead.count - read.count)
+            failed: ownWaiting ? 0 : failed, unreadable: changes.toRead.count - read.count,
+            stopped: stopped.map { ($0.key as NSString).lastPathComponent })
         if !staged.isEmpty {
             Log.info("[WatchedFolders] \(staged.count) file(s) from \(folder.name) queued", category: .ingestion)
         }
@@ -259,9 +269,51 @@ final class WatchedFolderService: ObservableObject {
         // An item in the queue comes back paused for the person to continue, and nobody asked for these. Only when
         // every paused item is one of these, and they didn't pause the queue themselves.
         let ours = Set(folders.flatMap { $0.files.values.compactMap(\.queueItemId) })
-        let paused = engine.ingestionItems.filter { $0.stage == .paused }.map(\.id)
-        if !paused.isEmpty, paused.allSatisfy(ours.contains), !engine.ingestionPausedByPerson {
-            engine.continuePausedIngestionQueue()
+        let paused = engine.ingestionItems.filter { $0.stage == .paused }
+        guard let first = paused.first, paused.allSatisfy({ ours.contains($0.id) }), !engine.ingestionPausedByPerson,
+            countAsContinued(first, engine: engine)
+        else { return }
+        engine.continuePausedIngestionQueue()
+    }
+
+    /// Counts a try of the file the queue starts with, and returns false when it has had them all. Through 5.9 there was
+    /// no limit, so a file that ended the app ended it again soon after every launch (2026-12-24). Saved before the
+    /// import goes on, because that file ends the app before anything after it can be.
+    private func countAsContinued(_ item: IngestionItem, engine: RAGService) -> Bool {
+        guard !continuedItemIds.contains(item.id) else { return true }
+        let processor = engine.documentProcessor
+        let saved = Self.savedBytes(
+            in: processor.checkpointDirectoryURL(for: processor.computeDocumentFingerprint(at: item.url)))
+        for index in folders.indices {
+            guard let entry = folders[index].files.first(where: { $0.value.queueItemId == item.id }) else { continue }
+            guard
+                let next = WatchedFolderChanges.continued(
+                    entry.value, savedProgress: item.progress ?? 0, savedBytes: saved)
+            else {
+                Log.warning(
+                    "[WatchedFolders] An import that didn't finish in \(WatchedFolderChanges.maxTries) more tries stays paused",
+                    category: .ingestion)
+                return false
+            }
+            folders[index].files[entry.key] = next
+            WatchedFolderStore.save(folders)
+            break
+        }
+        continuedItemIds.insert(item.id)
+        return true
+    }
+
+    /// The bytes of finished work in an import's checkpoint folder: the pages read and the passages embedded, which the
+    /// next run reads back. A restarted item's progress leaves them out: it is 0 for a PDF of 10 MB or less, and for a
+    /// larger file it moves only as each batch of pages or part goes in.
+    nonisolated static func savedBytes(in folder: URL) -> Int64 {
+        let files =
+            (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        return files.reduce(0) { total, file in
+            let name = file.lastPathComponent
+            guard name.hasPrefix("page_") || name.hasPrefix("embeddings-") || name == TextPieceVectors.fileName
+            else { return total }
+            return total + Int64((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
         }
     }
 

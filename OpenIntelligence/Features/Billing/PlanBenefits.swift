@@ -65,4 +65,30 @@ enum PlanBenefits {
     private static func count(_ limit: Int) -> String {
         limit == .max ? "Unlimited" : limit.formatted()
     }
+
+    /// Under the table: what no plan gates.
+    static let inEveryPlan =
+        "Apple Intelligence, Deep Think and Private Cloud Compute are in every plan, on devices that can run them."
+}
+
+/// What this device can't do on any plan, said at the top of the plans screen before anyone pays (5.9.1, 2026-12-24).
+/// Through 5.9 the screen sold Maximum with no daily cap on a device where neither Maximum nor a written answer can run.
+enum PlanDeviceNotice {
+    /// Nil while Apple's model can run.
+    static func text(for reason: AppleIntelligenceUnavailability?, isAvailable: Bool) -> String? {
+        guard !isAvailable else { return nil }
+        let without = "questions come back as excerpts from your documents, and Deep Think and Maximum can't run"
+        switch reason {
+        case .deviceNotEligible:
+            return
+                "This device can't run Apple Intelligence, so no plan adds written answers here. On every plan \(without). Written answers need \(AppleIntelligenceCopy.supportedDevices). On this device a paid plan adds room for more documents, libraries and conversations, and watched folders."
+        case .notEnabled:
+            return
+                "Apple Intelligence is turned off. Until it's on, \(without), on every plan. Turn it on in Settings > Apple Intelligence & Siri."
+        case .modelNotReady:
+            return "Apple Intelligence is still downloading its model. Until it finishes, \(without), on every plan."
+        case .unknown, nil:
+            return "Apple Intelligence isn't available right now. Until it is, \(without), on every plan."
+        }
+    }
 }

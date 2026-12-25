@@ -76,7 +76,8 @@ nonisolated struct ResponsivenessJudgment: Sendable, Equatable {
 #endif
 
 nonisolated enum AnswerResponsivenessJudge {
-    /// Longest answer text the judge reads. The on-device window is 4,096 tokens on iPhone; this is about 1,100.
+    /// Longest answer text the judge reads. The on-device window is 8,192 tokens, and 4,096 on an iPhone
+    /// before iOS 27.2.1; this is about 1,100.
     static let answerCharacterLimit = 4_000
 
     static let instructions = """

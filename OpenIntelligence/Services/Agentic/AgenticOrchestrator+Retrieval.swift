@@ -333,15 +333,36 @@ extension AgenticOrchestrator {
         return outcome
     }
 
+    /// Writes a final answer, and once more when the model stopped partway, as Deep Think's write-up does. When the
+    /// second one stops too, the longer of the two stands, with its note that it stopped early.
+    func writingAgainIfCutOff(
+        _ ragService: RAGService, _ write: () async throws -> LLMResponse
+    ) async throws -> LLMResponse {
+        let first = try await write()
+        guard first.streamCutOff else { return first }
+        Log.warning("[Agentic] The write-up was cut off after \(first.text.count) chars; writing it again", category: .llm)
+        await ragService.waitBeforeModelCallWhileInBackground("the write-up again", onDevice: true)
+        do {
+            let second = try await write()
+            return second.streamCutOff && second.text.count < first.text.count ? first : second
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return first
+        }
+    }
+
     /// Direct synthesis when retrieval confidence is high - comprehensive answer
     /// Uses the SAME formatting and consent flow as Standard mode
     /// CRITICAL: Respects 4096 token limit for Apple Foundation Models
+    /// `sources` is the list the prompt's [S#] labels number, which is what a citation in the answer opens (2026-12-24:
+    /// the callers returned the passages in the order they were gathered, so a citation could open another passage).
     func executeDirectSynthesis(
         query: String,
         searchResults: String,
         chunks: [RetrievedChunk],
         ragService: RAGService
-    ) async throws -> ThinkingStep {
+    ) async throws -> (step: ThinkingStep, sources: [RetrievedChunk]) {
         let __spSynthesisDirect = PipelineSignposts.synthesis.beginInterval("SynthesisDirect")
         defer { PipelineSignposts.synthesis.endInterval("SynthesisDirect", __spSynthesisDirect) }
         let startTime = Date()
@@ -400,20 +421,23 @@ extension AgenticOrchestrator {
         // - Cloud transmission recording
         // - Proper execution context routing
         // Use conservative maxTokens to fit in 4096 window
-        let response = try await LLMStreamingContext.$handler.withValue(LLMStreamingContext.answerHandler) {
-            try await ragService.generateWithProperConsent(
-                prompt: query,
-                context: context,
-                systemPrompt: systemPrompt,
-                maxTokens: outputReserve,  // Conservative to stay within 4096 total
-                disableTools: true,
-                // Citations resolve positionally, so the model must be handed the same ordered subset
-                // that was rendered into the prompt.
-                sourceChunks: sourceChunks
-            )
+        await ragService.waitBeforeModelCallWhileInBackground("the write-up")
+        let response = try await writingAgainIfCutOff(ragService) {
+            try await LLMStreamingContext.$handler.withValue(LLMStreamingContext.answerHandler) {
+                try await ragService.generateWithProperConsent(
+                    prompt: query,
+                    context: context,
+                    systemPrompt: systemPrompt,
+                    maxTokens: outputReserve,  // Conservative to stay within 4096 total
+                    disableTools: true,
+                    // Citations resolve positionally, so the model must be handed the same ordered subset
+                    // that was rendered into the prompt.
+                    sourceChunks: sourceChunks
+                )
+            }
         }
 
-        return ThinkingStep(
+        let step = ThinkingStep(
             id: UUID(),
             type: .synthesizing,
             input: query,
@@ -422,6 +446,7 @@ extension AgenticOrchestrator {
             duration: Date().timeIntervalSince(startTime),
             timestamp: startTime
         )
+        return (step, sourceChunks.isEmpty ? chunks : sourceChunks)
     }
 
     /// Comprehensive synthesis with full chunk context - like Standard mode
@@ -497,31 +522,6 @@ extension AgenticOrchestrator {
         )
     }
 
-    /// Truncate text at a sentence boundary, preferring to keep complete sentences
-    private func truncateAtSentence(_ text: String, maxChars: Int) -> String {
-        guard text.count > maxChars else { return text }
-
-        let truncated = String(text.prefix(maxChars))
-
-        // Find last sentence-ending punctuation
-        let sentenceEnders: [Character] = [".", "!", "?"]
-        if let lastSentenceEnd = truncated.lastIndex(where: { sentenceEnders.contains($0) }) {
-            let endIndex = truncated.index(after: lastSentenceEnd)
-            let result = String(truncated[..<endIndex])
-            // Only use sentence boundary if we keep at least 60% of the truncated text
-            if result.count >= maxChars * 6 / 10 {
-                return result
-            }
-        }
-
-        // Fall back to word boundary
-        if let lastSpace = truncated.lastIndex(of: " ") {
-            return String(truncated[..<lastSpace]) + "…"
-        }
-
-        return truncated + "…"
-    }
-
     /// Decomposed pipeline for genuinely multi-faceted questions
     func executeDecomposedPipeline(
         query: String,
@@ -557,8 +557,30 @@ extension AgenticOrchestrator {
             )
             subQueries = plannedSubQueries
         } else {
-            planningStep = try await executePlanningStep(query: query, ragService: ragService)
-            subQueries = parseSubQueries(from: planningStep.output)
+            // Without a plan the question itself is the one search (2026-12-24: a failed plan ended the whole answer).
+            let planned: ThinkingStep?
+            do {
+                planned = try await executePlanningStep(query: query, ragService: ragService)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                Log.warning(
+                    "[Agentic] The planning call failed (\(type(of: error))); searching for the question as asked",
+                    category: .llm)
+                planned = nil
+            }
+            planningStep =
+                planned
+                ?? ThinkingStep(
+                    id: UUID(),
+                    type: .planning,
+                    input: query,
+                    output: query,
+                    tokensUsed: 0,
+                    duration: 0,
+                    timestamp: Date()
+                )
+            subQueries = planned.map { parseSubQueries(from: $0.output) } ?? [query]
         }
 
         steps.append(planningStep)
@@ -566,8 +588,6 @@ extension AgenticOrchestrator {
         await onStep?(planningStep)
 
         // Execute sub-queries
-        var searchResults: [(query: String, result: String)] = [(query, initialSearchOutput)]
-
         for subQuery in subQueries.prefix(config.maxSteps - 2) {
 
             guard totalTokens < config.maxTotalTokens else { break }
@@ -575,11 +595,11 @@ extension AgenticOrchestrator {
             let (searchStep, chunks) = try await executeSearchStepWithChunks(
                 subQuery: subQuery,
                 ragService: ragService,
+                gathered: allRetrievedChunks,
                 onDetailedEvent: detailedForwarder
             )
             steps.append(searchStep)
             totalTokens += searchStep.tokensUsed
-            searchResults.append((subQuery, searchStep.output))
 
             for chunk in chunks {
                 if !allRetrievedChunks.contains(where: { $0.chunk.id == chunk.chunk.id }) {
@@ -591,7 +611,6 @@ extension AgenticOrchestrator {
         }
 
         // Final synthesis
-        _ = compressSearchResults(searchResults)  // Compressed for potential future use
         let synthesisStep = try await executeSynthesisStep(
             query: query,
             steps: steps,
@@ -647,32 +666,29 @@ extension AgenticOrchestrator {
         )
     }
 
-    private func executeSearchStep(subQuery: String, ragService: RAGService) async throws -> ThinkingStep {
-        let startTime = Date()
-
-        // Use the RAG pipeline to search documents
-        let searchResult = try await ragService.searchDocuments(
-            query: subQuery,
-            topK: 12,
-            minSimilarity: RetrievalPolicyService.agenticMinSimilarity(for: qualityMode, stage: .focusedSubquery)
-        )
-
-        return ThinkingStep(
-            id: UUID(),
-            type: .searching,
-            input: subQuery,
-            output: searchResult,
-            tokensUsed: searchResult.split(separator: " ").count,
-            duration: Date().timeIntervalSince(startTime),
-            timestamp: startTime
-        )
+    /// Each passage's number in the list a caller keeps: its place there, or the next one when it is added at the end.
+    nonisolated static func passageLabels(for chunks: [RetrievedChunk], addedTo gathered: [RetrievedChunk]) -> [Int] {
+        var place: [UUID: Int] = [:]
+        for (index, chunk) in gathered.enumerated() where place[chunk.chunk.id] == nil {
+            place[chunk.chunk.id] = index + 1
+        }
+        var last = gathered.count
+        return chunks.map { chunk in
+            if let known = place[chunk.chunk.id] { return known }
+            last += 1
+            place[chunk.chunk.id] = last
+            return last
+        }
     }
 
     /// Search step using the FULL Standard pipeline (HyDE, re-ranking, MMR) - not just basic search
+    /// - Parameter gathered: what the caller already holds; the text numbers its passages by their place in that list
+    ///   with the new ones added at its end (2026-12-24: every search numbered from 1, so a later [1] named two passages)
     /// - Parameter onDetailedEvent: Optional callback to emit verbose thinking events (for ThinkingView)
     func executeSearchStepWithChunks(
         subQuery: String,
         ragService: RAGService,
+        gathered: [RetrievedChunk] = [],
         onDetailedEvent: (@Sendable (ThinkingEvent.Kind, String, String) async -> Void)? = nil
     ) async throws -> (ThinkingStep, [RetrievedChunk]) {
         let startTime = Date()
@@ -696,9 +712,11 @@ extension AgenticOrchestrator {
             ? "No relevant information found for: \(subQuery)"
             : "Found \(chunks.count) relevant chunks (re-ranked by relevance):\n\n"
 
+        let labels = Self.passageLabels(for: chunks, addedTo: gathered)
         for (index, retrieved) in chunks.prefix(10).enumerated() {
-
-            searchResult += "[\(index + 1)] From \(retrieved.sourceDocument)"
+            // "[S1]", as the prompts that read this ask for and the answer's clean-up keeps: a bare "[1]" copied into an
+            // answer came off as a paper's own reference number (2026-12-24).
+            searchResult += "[S\(labels[index])] From \(retrieved.sourceDocument)"
             if let page = retrieved.pageNumber {
                 searchResult += " (Page \(page))"
             }
@@ -1437,12 +1455,22 @@ extension AgenticOrchestrator {
             \(contextText.prefix(2000))
             """
 
-        let response = try await ragService.generateWithFreshSession(
-            prompt: entityPrompt,
-            maxTokens: 200
-        )
-
-        var entities = parseEntityList(from: response.text)
+        // A refused or unreadable reply falls back to the terms in the passages (2026-12-24: it ended the whole answer).
+        var entities: [String] = []
+        var entityTokens = 0
+        do {
+            let response = try await ragService.generateWithFreshSession(
+                prompt: entityPrompt,
+                maxTokens: 200
+            )
+            entities = parseEntityList(from: response.text)
+            entityTokens = response.tokensGenerated
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            Log.warning(
+                "[Agentic] The entity call failed (\(type(of: error))); using terms from the passages", category: .llm)
+        }
         entities = entities.filter { $0.count >= 3 }
         entities = Array(entities.prefix(3))
 
@@ -1485,7 +1513,7 @@ extension AgenticOrchestrator {
             type: .expanding,
             input: query,
             output: output,
-            tokensUsed: response.tokensGenerated,
+            tokensUsed: entityTokens,
             duration: Date().timeIntervalSince(startTime),
             timestamp: startTime
         )
@@ -1530,73 +1558,6 @@ extension AgenticOrchestrator {
         }
 
         return Array(candidates.prefix(3))
-    }
-
-    private func executeAnalysisStep(
-        query: String,
-        searchResults: String,
-        ragService: RAGService
-    ) async throws -> ThinkingStep {
-        let startTime = Date()
-
-        let analysisPrompt = """
-            Analyze these search results to answer the original question.
-
-            Original Question: \(query)
-
-            Search Results:
-            \(searchResults)
-
-            Provide a comprehensive answer based on the evidence. Rate your confidence (0.0-1.0) at the end.
-            Format: [Answer text] CONFIDENCE: [0.X]
-            """
-
-        let response = try await ragService.generateWithFreshSession(
-            prompt: analysisPrompt,
-            maxTokens: 700
-        )
-
-        return ThinkingStep(
-            id: UUID(),
-            type: .analyzing,
-            input: "Analyzing \(searchResults.prefix(50))...",
-            output: response.text,
-            tokensUsed: response.tokensGenerated,
-            duration: Date().timeIntervalSince(startTime),
-            timestamp: startTime
-        )
-    }
-
-    private func executeRefinementStep(
-        query: String,
-        currentAnswer: String,
-        ragService: RAGService
-    ) async throws -> ThinkingStep {
-        let startTime = Date()
-
-        let refinementPrompt = """
-            The current answer may be incomplete or uncertain. Search for additional evidence to strengthen it.
-
-            Question: \(query)
-            Current Answer: \(currentAnswer.prefix(500))
-
-            What additional information would make this answer more complete? Provide refined answer with updated confidence.
-            """
-
-        let response = try await ragService.generateWithFreshSession(
-            prompt: refinementPrompt,
-            maxTokens: 512
-        )
-
-        return ThinkingStep(
-            id: UUID(),
-            type: .refining,
-            input: "Refining answer...",
-            output: response.text,
-            tokensUsed: response.tokensGenerated,
-            duration: Date().timeIntervalSince(startTime),
-            timestamp: startTime
-        )
     }
 
     private func executeSynthesisStep(
@@ -1682,33 +1643,6 @@ extension AgenticOrchestrator {
             }
             return nil
         }
-    }
-
-    private func compressSearchResults(_ results: [(query: String, result: String)]) -> String {
-        // Compress to fit within context window
-        let maxPerResult = 800
-        return results.map { pair in
-            let truncated = String(pair.result.prefix(maxPerResult))
-            return "[\(pair.query)]\n\(truncated)"
-        }.joined(separator: "\n\n---\n\n")
-    }
-
-    private func extractConfidence(from text: String) -> Float {
-        // Look for CONFIDENCE: 0.X pattern
-        if let range = text.range(of: #"CONFIDENCE:\s*(0?\.\d+|1\.0)"#, options: .regularExpression) {
-            let confidenceStr = text[range].replacingOccurrences(of: "CONFIDENCE:", with: "").trimmingCharacters(
-                in: .whitespaces)
-            return Float(confidenceStr) ?? 0.5
-        }
-        return 0.5  // Default confidence if not specified
-    }
-
-    private func countSources(in searchResult: String) -> Int {
-        // Count citation patterns like [1], [Doc: X], etc.
-        let pattern = #"\[(?:Doc:|Source:|\d+)"#
-        let regex = try? NSRegularExpression(pattern: pattern)
-        return regex?.numberOfMatches(in: searchResult, range: NSRange(searchResult.startIndex..., in: searchResult))
-            ?? 0
     }
 
 }

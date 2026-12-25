@@ -448,6 +448,22 @@ nonisolated enum NumericValueExtractor {
     /// lookahead keeps "30,1200" from being read as "30,120" and "0".
     private static let numberPattern = try! NSRegularExpression(
         pattern: #"\d{1,3}(?:,\d{3})+(?!\d)(?:\.\d+)?|\d+(?:\.\d+)?"#)
+    /// A number with a decimal comma: "2,5", "0,75", "1.234,56". Not part of a row of fields ("Widget,2,5").
+    private static let decimalCommaPattern = try! NSRegularExpression(
+        pattern: #"(?<![\d.,\p{L}])(?:\d{1,3}(?:\.\d{3})+|\d+),\d{1,2}(?![\d.,])"#)
+    /// A decimal comma that can be nothing else: "1.234,56", "0,75", or a number with a currency or a unit beside it.
+    /// "sections 3,4" and "refs 12,13" are lists.
+    private static let clearDecimalCommaPattern: NSRegularExpression = {
+        let currency = #"(?:[€$£]|EUR|USD|GBP|CHF|SEK|NOK|DKK|PLN|CZK)"#
+        let unit =
+            #"(?:[%‰°€$£]|(?i:EUR|euros?|USD|GBP|CHF|kr|zł|Kč|mio|mrd|mil[lj]\p{L}*|[mµcdk]?g|[mµcd]?l|[mµnck]?m|m[²³]|mmHg|[mµ]?mol|kW|kWh|bar|h|min|prozent|procent|liter|litres?|litros?|litri|gramm|grad|stunden|minuten|tage|wochen|monate|jahre|heures?|horas?|años|anni|meter|metros?|mètres?)(?![\p{L}\d]))"#
+        let start = #"(?<![\d.,\p{L}])"#
+        let end = #"(?![.,]?\d)"#
+        let number = start + #"(?:\d{1,3}(?:\.\d{3})+|\d+),\d{1,2}"# + end
+        let clear = start + #"(?:\d{1,3}(?:\.\d{3})+,\d{1,2}|0,\d{2})"# + end
+        return try! NSRegularExpression(
+            pattern: clear + "|" + number + #"\s?"# + unit + #"|(?<!\p{L})"# + currency + #"\s?"# + number)
+    }()
     private static let citationPattern = try! NSRegularExpression(
         pattern: #"\[\^?[A-Za-z]{0,3}\d+(?:\s*[,;]\s*\^?[A-Za-z]{0,3}\d+)*\]"#)
     private static let listMarkerPattern = try! NSRegularExpression(
@@ -488,6 +504,12 @@ nonisolated enum NumericValueExtractor {
         return result
     }
 
+    /// Whether a text writes its decimals with a comma: one of its numbers can be read no other way.
+    static func writesDecimalComma(_ text: String) -> Bool {
+        text.contains(",")
+            && clearDecimalCommaPattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
     private static func compact(_ text: String) -> String {
         String(text.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
     }
@@ -500,6 +522,7 @@ nonisolated enum NumericValueExtractor {
         // For each mention, the run it came from, and whether it is the second reading of a comma
         // list, which never takes part in a range.
         var origin: [(run: Int, alternate: Bool)] = []
+        let readsDecimalCommas = forEvidence && writesDecimalComma(text)
 
         for (index, rawRun) in runs.enumerated() {
             let run = trimmed(rawRun)
@@ -572,6 +595,21 @@ nonisolated enum NumericValueExtractor {
                                 identifier: nil, precedingWord: nil, attachedSuffix: nil, attachedPrefix: nil))
                         origin.append((index, true))
                     }
+                }
+            }
+
+            // A passage that writes a decimal comma ("2,5 mg", "1.234,56 EUR") is read that way too, so an answer that
+            // says 2.5 finds its value (2026-12-24).
+            if readsDecimalCommas {
+                for match in decimalCommaPattern.matches(in: run, range: NSRange(location: 0, length: nsRun.length)) {
+                    let written = nsRun.substring(with: match.range)
+                    let digits = written.replacingOccurrences(of: ".", with: "").replacingOccurrences(of: ",", with: ".")
+                    guard let value = Double(digits) else { continue }
+                    result.mentions.append(
+                        Mention(
+                            digits: digits, base: value, scale: nil, scaleIsSuffix: false, identifier: nil,
+                            precedingWord: nil, attachedSuffix: nil, attachedPrefix: nil))
+                    origin.append((index, true))
                 }
             }
         }

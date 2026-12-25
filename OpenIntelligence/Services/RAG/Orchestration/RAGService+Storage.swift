@@ -26,7 +26,7 @@ import PDFKit
 extension RAGService {
     // MARK: - Document Persistence
 
-    private var documentsStorageURL: URL {
+    var documentsStorageURL: URL {
         AppSupportPaths.documentsMetadataURL()
     }
 
@@ -35,7 +35,10 @@ extension RAGService {
         Task { @MainActor [weak self] in
             guard let self, let loadedDocuments else { return }
             // Records of libraries deleted on this device are left out before the list is applied (5.8).
-            self.applyLoadedDocuments(self.removeRecordsOfDeletedLibraries(from: loadedDocuments))
+            let known = self.removeRecordsOfDeletedLibraries(from: loadedDocuments)
+            self.applyLoadedDocuments(known)
+            // What a sync pass added after the last reload is noted before a save here takes it for this device's own.
+            _ = self.keywordIndexIsOwed(for: known)
             // An update changes every cached search's key, as does a document another device added or
             // removed, so cached searches no question can reach are deleted at launch too (5.7).
             await Self.deleteUnreachableCachedSearches(
@@ -44,6 +47,8 @@ extension RAGService {
             await self.removeDocumentsLeftPending()
             // Queued imports of libraries deleted on this device (5.8).
             self.purgeQueueItemsOfDeletedLibraries()
+            // The words 5.9 and earlier kept of libraries deleted on this device (2026-12-24).
+            await ContainerVocabularyService.shared.sweep(deletedLibraries: ContainerService.deletedContainerIds())
         }
     }
 
@@ -143,6 +148,7 @@ extension RAGService {
                 await FullTextStorageService.shared.delete(for: document.id)
                 SpotlightIndexService.shared.deindexDocument(id: document.id, containerId: document.containerId)
                 await EntityIndexService.shared.removeDocument(document.id)
+                await GazetteerService.shared.removeTerms(source: document.id.uuidString)
                 if let library = document.containerId {
                     await SuggestedQuestionsService.shared.removeQuestions(for: document.id, in: library)
                 }
@@ -164,7 +170,7 @@ extension RAGService {
 
         do {
             let data = try WorkspaceSyncService.coordinatedReadData(from: documentsStorageURL)
-            return try JSONDecoder().decode([Document].self, from: data)
+            return try listedDocuments(in: data)
         } catch {
             Log.error(
                 " [RAGService] Failed to load documents metadata: \(error.localizedDescription); the documents in memory are kept")
@@ -180,12 +186,20 @@ extension RAGService {
                 Log.info("  [RAGService] No existing documents metadata found")
                 return []
             }
-            return try JSONDecoder().decode([Document].self, from: data)
+            return try listedDocuments(in: data)
         } catch {
             Log.error(
                 " [RAGService] Failed to load documents metadata: \(error.localizedDescription); the documents in memory are kept")
             return nil
         }
+    }
+
+    /// The documents in a saved list. One with entries that cannot be read gives the ones that can, and is kept
+    /// (`UnreadableList`). One with none that can be read is a failed read, so nothing on screen changes.
+    private func listedDocuments(in data: Data) throws -> [Document] {
+        let listed = try UnreadableList.entries(Document.self, in: data, of: documentsStorageURL)
+        if listed.isEmpty { return try JSONDecoder().decode([Document].self, from: data) }
+        return listed
     }
 
     /// What `LibraryIntelligenceCache.sweep` keeps for these documents: for each library that
@@ -228,6 +242,19 @@ extension RAGService {
                 HandedOutItems.keepOnly(documents: documentIds)
             }
         }
+        // And the Atlas's profiles on disk, which name documents and quote them (2026-12-24): those of a library that has
+        // lost a document on another device, and of one that is gone. At launch nothing was listed yet, so none has.
+        let firstLibrary = containerService.containers.first?.id
+        let gone = documents.filter { !documentIds.contains($0.id) }
+        for library in Set(gone.compactMap { $0.containerId ?? firstLibrary }) {
+            ProjectionCache.shared.invalidate(forContainer: library)
+        }
+        #if !OPENINTELLIGENCE_ENGINE_SDK
+            let libraries = Set(containerService.containers.map(\.id))
+            Task.detached(priority: .utility) {
+                LibraryVisualizationEngine.sweepStoredProfiles(keeping: libraries)
+            }
+        #endif
         hasAppliedLoadedDocuments = true
         // A document whose removal is waiting out its undo seconds stays out of the list (5.7): it is still on
         // disk until the removal runs, and a reload in those seconds would otherwise show it again. The
@@ -343,7 +370,10 @@ extension RAGService {
         }
         let snapshotMs = Date().timeIntervalSince(snapshotStarted) * 1000
 
-        if !FileManager.default.fileExists(atPath: AppSupportPaths.ingestionQueueURL().path), ingestionTask == nil {
+        // Failed files stay on screen until they are dismissed, whatever the saved queue holds.
+        if !FileManager.default.fileExists(atPath: AppSupportPaths.ingestionQueueURL().path), ingestionTask == nil,
+            !ingestionItems.contains(where: { $0.stage == .failed })
+        {
             clearRuntimeIngestionQueueState()
         }
         Task {
@@ -377,20 +407,15 @@ extension RAGService {
             ["call": "\(callNumber)", "readMs": String(format: "%.0f", readMs),
                 "mainMs": String(format: "%.0f", mainMs), "documents": "\(loadedDocuments.count)"])
 
-        let fingerprint = localIndexSyncFingerprint(for: loadedDocuments)
-        guard fingerprint != lastLocalIndexSyncFingerprint else {
-            return
-        }
+        guard keywordIndexIsOwed(for: loadedDocuments) else { return }
 
-        lastLocalIndexSyncFingerprint = fingerprint
+        // One pass at a time. What came during one stays owed, and the next reload finds it.
+        guard !isRebuildingLocalIndexes else { return }
+        isRebuildingLocalIndexes = true
         Task { [weak self] in
             guard let self else { return }
-            let succeeded = await self.rebuildLocalSearchIndexesFromCanonicalState(documents: loadedDocuments)
-            if !succeeded {
-                await MainActor.run {
-                    self.lastLocalIndexSyncFingerprint = nil
-                }
-            }
+            _ = await self.rebuildLocalSearchIndexesFromCanonicalState(documents: loadedDocuments, onlyOwed: true)
+            await MainActor.run { self.isRebuildingLocalIndexes = false }
         }
     }
 
@@ -408,16 +433,25 @@ extension RAGService {
     /// store holds and the document list does not, using the store's own calls
     /// (`SQLiteFullTextService` is not changed). It does nothing while an import is queued or running,
     /// whose text is stored before its record, and nothing when the list read from disk is empty or
-    /// could not be read; the next launch looks again. The file shrinks only when Optimize Database
+    /// could not be read; the next launch looks again. The text of a large import that stopped part-way
+    /// stays too, because the import goes on after it. The file shrinks only when Optimize Database
     /// runs.
     @MainActor
     func removeTextOfUnfinishedImports() async {
         guard !Self.unfinishedImportTextChecked else { return }
         guard ingestionTask == nil, !ingestionItems.contains(where: { !$0.stage.isTerminal }) else { return }
         Self.unfinishedImportTextChecked = true
-        guard let listed = loadDocumentsSnapshotFromDisk(), !listed.isEmpty else { return }
-        let known = Set(listed.map(\.id)).union(documents.map(\.id))
+        // What is stored is read first. An import that began since is still running, which stops this (one from Chat has
+        // no row in the queue), or it has ended and is listed.
         let stored = await SQLiteFullTextService.shared.getAllDocumentIds()
+        guard ingestionModeHolders.isEmpty else { return }
+        guard let listed = loadDocumentsSnapshotFromDisk(), !listed.isEmpty else { return }
+        // A document missing from the list because the list could not be read is not an unfinished import.
+        guard !UnreadableList.isKept(documentsStorageURL) else { return }
+        // Through 5.9 the text of a large import's first pages went here while its passages in an iCloud library stayed,
+        // so the import went on without that text (2026-12-24).
+        let known = Set(listed.map(\.id)).union(documents.map(\.id))
+            .union(documentProcessor.unfinishedImportDocumentIds())
         let removed = await Self.removeStoredText(of: stored, notIn: known, using: SQLiteFullTextService.shared)
         if removed > 0 {
             Log.info(
@@ -475,13 +509,54 @@ extension RAGService {
         return leftOver.count
     }
 
+    /// Documents that were imported while their record couldn't be written, a full disk say. They are listed in memory
+    /// only, so trying the file again has to write the record: through round one it said "Already imported" and the
+    /// document was gone at the next launch (2026-12-24).
+    @MainActor static var documentsNotRecorded: Set<UUID> = []
+
+    /// What an import does once its record is saved, for documents whose record is saved only now: through round one
+    /// trying the file again saved the record alone, so the document never got an overview or tags (2026-12-24).
+    @MainActor
+    private func finishImports(of documents: [Document]) async {
+        for document in documents where !isAppGuide(document) {
+            guard let library = document.containerId, containerService.containers.contains(where: { $0.id == library })
+            else { continue }
+            if document.processingMetadata != nil {
+                // Its names, which `addDocument` keeps once the record is saved.
+                if let passages = try? await dbForContainer(library).chunks(forDocument: document.id), !passages.isEmpty {
+                    await keepNames(in: passages.map(\.content).joined(separator: " "), of: document.id)
+                }
+                Self.deferEnrichment(of: document.id, in: library)
+            } else if let stored = try? await dbForContainer(library).count(), stored == document.totalChunks {
+                // A file read in pieces gets its overview and tags from `deferEnrichmentMissedByFilesReadInPieces` (5.9.1).
+                stampEmbeddingFingerprintIfAbsent(for: library)
+            }
+            autoTuneRetrievalConfigIfNeeded(for: library)
+            refreshIntelligence(for: library, force: true)
+            documentProcessor.cleanCheckpoints(for: document.fileURL)
+        }
+        runDeferredEnrichmentsIfNeeded()
+    }
+
+    /// Whether a document's id is recorded as deleted. One that is never comes back into the list.
+    nonisolated static func isRecordedAsDeleted(_ id: UUID) -> Bool {
+        let url = AppSupportPaths.baseDir().appendingPathComponent("deleted_documents.json")
+        guard let data = try? Data(contentsOf: url), let ids = try? JSONDecoder().decode([String].self, from: data)
+        else { return false }
+        return ids.contains(id.uuidString)
+    }
+
     /// - Parameter droppingLocally: documents to leave out of this device's list though nothing recorded them as
     ///   deleted (5.8, `removeRecordsOfDeletedLibraries`). Without it the merge below keeps a document on disk that is
     ///   not in memory and not recorded as deleted, so they would stay.
-    func saveDocumentsToDisk(droppingLocally dropped: Set<UUID> = []) async {
+    /// - Returns: false when the list could not be written, so an import can say so instead of reading Complete.
+    @discardableResult
+    func saveDocumentsToDisk(droppingLocally dropped: Set<UUID> = []) async -> Bool {
         let snapshot = await MainActor.run {
-            let fp = self.localIndexSyncFingerprint(for: self.documents)
-            self.lastLocalIndexSyncFingerprint = fp
+            // This device's own imports write their rows themselves, so its list needs no pass.
+            if self.lastLocalIndexSyncFingerprint != nil {
+                self.lastLocalIndexSyncFingerprint = self.localIndexSyncFingerprint(for: self.documents)
+            }
             return self.documents
         }
 
@@ -518,6 +593,7 @@ extension RAGService {
         // and on the owner's iPhone on 2026-11-16 a sync write that waited on the main thread got the app killed
         // in the background (0x8BADF00D, scene-update watchdog, 10 s).
         let documentsURL = documentsStorageURL
+        var saved = false
         do {
             try await Task.detached(priority: .userInitiated) {
             try WorkspaceSyncService.coordinatedMergeData(at: documentsURL) { existing in
@@ -525,7 +601,7 @@ extension RAGService {
 
                 if let existing {
                     let snapshotIDs = Set(liveSnapshot.map(\.id))
-                    let onDisk = (try? JSONDecoder().decode([Document].self, from: existing)) ?? []
+                    let onDisk = try UnreadableList.entries(Document.self, in: existing, of: documentsURL)
                     let unknownToThisProcess = onDisk.filter {
                         !snapshotIDs.contains($0.id) && !tombstoned.contains($0.id.uuidString) && !dropped.contains($0.id)
                     }
@@ -544,6 +620,10 @@ extension RAGService {
                 return try encoder.encode(result)
             }
             }.value
+            saved = true
+            let recordedNow = liveSnapshot.filter { Self.documentsNotRecorded.contains($0.id) }
+            Self.documentsNotRecorded.subtract(recordedNow.map(\.id))
+            if !recordedNow.isEmpty { await finishImports(of: recordedNow) }
             Log.debug(" [RAGService] Saved \(snapshot.count) documents metadata")
         } catch {
             Log.error("[RAGService] Failed to save documents metadata: \(error.localizedDescription)")
@@ -552,6 +632,7 @@ extension RAGService {
         // Every cached search's key names the documents (`queryCacheKey`), so after a save that changed
         // them none of the cached searches can be found again, and they are deleted (5.7).
         await Self.deleteUnreachableCachedSearches(documents: snapshot.map { (id: $0.id, passages: $0.totalChunks) })
+        return saved
     }
 
     @MainActor
@@ -600,7 +681,10 @@ extension RAGService {
         }
     }
 
-    func computeDocumentHash(for url: URL) throws -> String {
+    /// A file's SHA-256, read off the main thread: a recording can be gigabytes. A read that fails throws, so what was
+    /// read before it is never taken for the whole file.
+    @concurrent
+    static func computeDocumentHash(for url: URL) async throws -> String {
         let fileHandle = try FileHandle(forReadingFrom: url)
         defer {
             try? fileHandle.close()
@@ -609,8 +693,8 @@ extension RAGService {
         var hasher = SHA256()
         let chunkSize = 1024 * 1024
 
-        while autoreleasepool(invoking: {
-            let nextChunk = try? fileHandle.read(upToCount: chunkSize)
+        while try autoreleasepool(invoking: {
+            let nextChunk = try fileHandle.read(upToCount: chunkSize)
             guard let nextChunk, !nextChunk.isEmpty else {
                 return false
             }
@@ -619,7 +703,7 @@ extension RAGService {
             return true
         }) {}
 
-        return hexString(from: hasher.finalize())
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     // MARK: - Vector DB Access
@@ -685,7 +769,7 @@ extension RAGService {
             switch self {
             case .containerNotFound(let id):
                 return
-                    "The library this import was addressed to (\(id.uuidString.prefix(8))…) no longer exists. Nothing was written; re-import into an existing library."
+                    "The library this import was addressed to (\(id.uuidString.prefix(8))…) no longer exists. Nothing was written. Re-import into an existing library."
             }
         }
     }
@@ -733,11 +817,11 @@ extension RAGService {
     }
 
     /// The most passages the Atlas and the other library maps read at once. Their analysis and
-    /// their projections run on the main thread and take time in proportion to this, and through
-    /// 5.6 they read every passage: on a library of 63,000 passages the Atlas held the main thread
-    /// for more than ten seconds and iOS ended the app (watchdog `0x8BADF00D`, 2026-10-10, in the
-    /// middle of an import). A sample this size puts a share within about 1.3 points of the
-    /// library's (95%, at a share of one half).
+    /// their projections take time in proportion to this. Since 5.7 those run off the main thread,
+    /// and building the scene still runs on it. Through 5.6 all of it did, over every passage: on a
+    /// library of 63,000 passages the Atlas held the main thread for more than ten seconds and iOS
+    /// ended the app (watchdog `0x8BADF00D`, 2026-10-10, in the middle of an import). A sample this
+    /// size puts a share within about 1.3 points of the library's (95%, at a share of one half).
     nonisolated static let visualizationPassageLimit = 6_000
 
     /// Which of `count` passages a map reads when it reads at most `limit`: all of them when they
@@ -789,8 +873,8 @@ extension RAGService {
     /// How many passages each library gives the All Libraries map (5.7), in the order given. When every passage fits in
     /// `visualizationPassageLimit`, each library gives all of its own. Otherwise each first gets up to 300 (fewer when
     /// 300 each would pass the limit), so a small library still shows, and the rest of the limit is shared in
-    /// proportion to what each has left. The total never passes the limit, because the map's analysis and projection
-    /// run on the main thread (see `visualizationPassageLimit`), and no library gives more than it has.
+    /// proportion to what each has left. The total never passes the limit, because the map's analysis, projection and
+    /// scene all grow with it (see `visualizationPassageLimit`), and no library gives more than it has.
     nonisolated static func atlasShares(passages: [Int]) -> [Int] {
         let counts = passages.map { max($0, 0) }
         let limit = visualizationPassageLimit
@@ -1465,7 +1549,7 @@ extension RAGService {
                     // iCloud brought its vectors (`storedVectorsAlreadyMatchLiveModel`, 5.8).
                     if await self.storedVectorsAlreadyMatchLiveModel(for: container, service: service) {
                         await MainActor.run {
-                            var updated = container
+                            var updated = self.libraryAsSavedNow(container)
                             updated.embeddingFingerprint = liveFingerprint
                             self.containerService.updateContainer(updated)
                             EmbeddingModelRecord.record(service.modelRevision, for: container.id)
@@ -1478,7 +1562,7 @@ extension RAGService {
                         category: .embedding
                     )
                     await MainActor.run {
-                        var updated = container
+                        var updated = self.libraryAsSavedNow(container)
                         updated.embeddingFingerprint = liveFingerprint
                         self.containerService.updateContainer(updated)
                         EmbeddingModelRecord.record(service.modelRevision, for: container.id)
@@ -1544,7 +1628,7 @@ extension RAGService {
                 await MainActor.run {
                     let hasDocs = !self.documentsForContainer(container.id).isEmpty
                     if hasDocs, alreadyLive {
-                        var updated = container
+                        var updated = self.libraryAsSavedNow(container)
                         updated.embeddingFingerprint = liveFingerprint
                         self.containerService.updateContainer(updated)
                         EmbeddingModelRecord.record(service.modelRevision, for: container.id)
@@ -1562,7 +1646,7 @@ extension RAGService {
                             "index.rebuildRequested",
                             ["library": VerificationJournal.anon(container.id), "reason": "noFingerprint"])
                     }
-                    var updated = container
+                    var updated = self.libraryAsSavedNow(container)
                     updated.embeddingFingerprint = liveFingerprint
                     self.containerService.updateContainer(updated)
                     // Since 5.8 a library with no fingerprint was embedded by an older model (MiniLM-L6-v2 at best),
@@ -1593,7 +1677,7 @@ extension RAGService {
             )
 
             await MainActor.run {
-                var updated = container
+                var updated = self.libraryAsSavedNow(container)
                 updated.embeddingProviderId = actualProviderId
                 updated.embeddingDim = actualDimension
                 updated.embeddingFingerprint = liveFingerprint
@@ -1642,6 +1726,13 @@ extension RAGService {
         return await MainActor.run {
             self.settingsStore?.enableContentTagging ?? true
         }
+    }
+
+    /// The library's record as it is saved now, for a write that follows a wait: written whole, the copy read before the
+    /// wait took back a setting saved meanwhile (found 2026-12-24).
+    @MainActor
+    private func libraryAsSavedNow(_ container: KnowledgeContainer) -> KnowledgeContainer {
+        containerService.containers.first { $0.id == container.id } ?? container
     }
 
     func translationTargetLanguage(for container: KnowledgeContainer?) -> Locale.Language? {

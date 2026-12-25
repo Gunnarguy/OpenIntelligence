@@ -144,14 +144,12 @@ struct ContentBreakdownView: View {
 }
 
 struct RetrievalFlowView: View {
-    let hotChunks: [HotChunk]
-    let coldZones: Int
-    let totalChunks: Int
+    let profile: LibraryProfile
 
     var body: some View {
         VStack(alignment: .leading, spacing: DSSpacing.lg) {
             // Hot chunks list
-            ForEach(hotChunks) { chunk in
+            ForEach(profile.hotChunks) { chunk in
                 HStack(spacing: DSSpacing.md) {
                     ZStack {
                         Circle()
@@ -196,7 +194,7 @@ struct RetrievalFlowView: View {
             // Coverage summary
             HStack(spacing: DSSpacing.xl) {
                 VStack(spacing: DSSpacing.xs) {
-                    Text("\(hotChunks.reduce(0) { $0 + $1.retrievalCount })")
+                    Text(profile.retrievalCount.formatted())
                         .font(.title2)
                         .fontWeight(.bold)
                         .foregroundStyle(DSColors.readable(.orange))
@@ -206,7 +204,7 @@ struct RetrievalFlowView: View {
                 }
 
                 VStack(spacing: DSSpacing.xs) {
-                    Text("\(totalChunks - coldZones)")
+                    Text(profile.usedText)
                         .font(.title2)
                         .fontWeight(.bold)
                         .foregroundStyle(DSColors.readable(.green))
@@ -216,7 +214,7 @@ struct RetrievalFlowView: View {
                 }
 
                 VStack(spacing: DSSpacing.xs) {
-                    Text("\(coldZones)")
+                    Text(profile.unusedText)
                         .font(.title2)
                         .fontWeight(.bold)
                         .foregroundStyle(.secondary)
@@ -289,13 +287,15 @@ struct LibraryTimelineView: View {
 
                         Spacer()
 
-                        VStack(alignment: .trailing, spacing: DSSpacing.xxs) {
-                            Text(String(format: "%.0f%%", addition.integrationScore * 100))
-                                .font(.caption)
-                                .foregroundStyle(DSColors.readable(addition.integrationScore > 0.6 ? .green : .orange))
-                            Text("fit")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                        if let fit = addition.integrationScore {
+                            VStack(alignment: .trailing, spacing: DSSpacing.xxs) {
+                                Text(String(format: "%.0f%%", fit * 100))
+                                    .font(.caption)
+                                    .foregroundStyle(DSColors.readable(fit > 0.6 ? .green : .orange))
+                                Text("fit")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                     .padding(DSSpacing.lg)

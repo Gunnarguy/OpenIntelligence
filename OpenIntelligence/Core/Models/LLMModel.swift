@@ -107,7 +107,7 @@ enum SamplingStrategy: String, CaseIterable, Sendable, Codable, Identifiable {
         case .topK:
             return "Picks at random from a shortlist of the most likely next words. A longer shortlist reads more naturally and varies more. A shorter one stays closer to the wording in your documents."
         case .topP:
-            return "Uses a shortlist that resizes itself: short where the model is confident, longer where it is not. A reasonable choice when you are not sure which of the other two you want."
+            return "Uses a shortlist that resizes itself: short where the model is confident, longer where it isn't. A reasonable choice when you aren't sure which of the other two you want."
         }
     }
 }

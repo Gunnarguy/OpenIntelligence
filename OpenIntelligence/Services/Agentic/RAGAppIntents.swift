@@ -28,9 +28,10 @@ private struct DocumentImportStatusSnapshot: Sendable {
 /// The chat counts each Maximum answer through `EntitlementStore.consumeMaximumModeUseIfNeeded`.
 /// An action has no entitlement store of its own, so this reads the plan from where the app stores
 /// it and uses the same counter (`MaximumModeQuotaStore` on the standard defaults). The allowance
-/// is checked before the question and counted only after an answer came back, so a question that
-/// fails does not spend one. The app's own remaining-runs display is refreshed the next time the
-/// app recalculates it, not at once.
+/// is checked before the question and counted only after Maximum has written the answer
+/// (`QuotaPolicy.countsAsMaximumRun`, the chat's own rule), so a question that fails, is stopped,
+/// ends in Standard or needed no model does not spend one.
+/// The app's own remaining-runs display is refreshed the next time the app recalculates it, not at once.
 @available(iOS 26.0, macOS 26.0, *)
 enum ShortcutsPlanGate {
     private static var isMetered: Bool { EntitlementStore.currentEffectiveTier() == .free }
@@ -46,11 +47,15 @@ enum ShortcutsPlanGate {
         }
     }
 
-    /// Counts one Maximum answer.
+    /// Counts an answer that has come back, when Maximum wrote it. Through 5.9 every answer to a Maximum question
+    /// counted, including one Standard finished and one copied from a document with no model to run.
+    /// `store` and `metered` are set only by tests.
     @MainActor
-    static func countMaximumAnswer() {
-        guard isMetered else { return }
-        _ = MaximumModeQuotaStore().consumeIfAllowed(limit: QuotaPolicy.freeMaximumModeDailyLimit)
+    static func countMaximumAnswer(
+        _ answer: ResponseMetadata, store: MaximumModeQuotaStore? = nil, metered: Bool? = nil
+    ) {
+        guard metered ?? isMetered, QuotaPolicy.countsAsMaximumRun(answer) else { return }
+        _ = (store ?? MaximumModeQuotaStore()).consumeIfAllowed(limit: QuotaPolicy.freeMaximumModeDailyLimit)
     }
 }
 
@@ -70,6 +75,8 @@ nonisolated final class AskControl: @unchecked Sendable {
     private var handlers: [@Sendable () -> Void] = []
     /// Set by `finish()`, after which nothing moves the bar.
     private var isFinished = false
+    /// Set by `begin(_:)`: what the action is doing, which no status of the engine's takes the place of.
+    private var doing: String?
     /// The action's own progress (`ProgressReportingIntent`), nil when it reports none.
     let progress: Progress?
     /// Brings the app forward when the question needs the Private Cloud Compute consent sheet
@@ -104,11 +111,19 @@ nonisolated final class AskControl: @unchecked Sendable {
         if alreadyStopped { handler() }
     }
 
+    /// Says what the action is doing. The system's card for a running action shows it: through 5.9 the card read
+    /// "5% completed" and nothing else, so a tap that had started a summary looked like an import. Called inside the
+    /// long-running task, where Apple's own example sets it (`LongRunningIntent`, read 2026-12-24).
+    func begin(_ doing: String) {
+        lock.withLock { self.doing = doing }
+        progress?.localizedDescription = doing
+    }
+
     /// A step the engine reached, as its status line names it. Each step moves the bar.
     func report(_ status: String) {
         guard let progress, !lock.withLock({ isFinished }) else { return }
         let trimmed = status.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { progress.localizedDescription = trimmed }
+        if !trimmed.isEmpty, lock.withLock({ doing == nil }) { progress.localizedDescription = trimmed }
         advance(by: 5)
     }
 
@@ -194,32 +209,43 @@ enum AskActionRunner {
     /// - Parameters:
     ///   - question: what the engine is asked.
     ///   - shownQuestion: what the answer item records as the question, when it differs.
+    ///   - doing: what the system's card says while this runs (`AskControl.begin`).
     ///   - documentIds: when set, only these documents' passages are used (`RAGQueryScope`), and
     ///     the question runs in Standard whatever `mode` says: the limit is enforced and checked
     ///     on that path.
     static func ask(
         _ question: String,
         shownAs shownQuestion: String? = nil,
+        doing: String? = nil,
         mode: OIAnswerMode,
         topK: Int = 3,
         libraryId: UUID? = nil,
         documentIds: Set<UUID>? = nil,
         control: AskControl? = nil
     ) async throws -> Outcome {
+        if let doing { control?.begin(doing) }
         let wanted = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !wanted.isEmpty else { throw OIIntentError("There was no question to ask.") }
 
-        let engine = await MainActor.run { makeEngine() }
-        let bringForward = control?.bringForward
-        await MainActor.run {
-            engine.bringAppForwardForConsent = bringForward
-            engine.asksThroughRelay = true
+        // Marked in the step that makes it: what an engine starts by itself checks the mark (`RAGService.init`).
+        let engine = await MainActor.run { () -> RAGService in
+            let made = makeEngine()
+            made.asksThroughRelay = true
+            return made
         }
-        let (documents, defaultLibraryId) = await MainActor.run {
-            (engine.documents, engine.containerService.containers.first?.id)
+        // The engine holds its model service, which holds the engine as its tool handler (`RAGService.init`), so each
+        // question left its engine, with its list of documents, in memory until the app closed (found 2026-12-24).
+        defer { Task { @MainActor in engine._llmService.toolHandler = nil } }
+        let bringForward = control?.bringForward
+        await MainActor.run { engine.bringAppForwardForConsent = bringForward }
+        let (documents, defaultLibraryId, isAdding) = await MainActor.run {
+            (engine.documents, engine.containerService.containers.first?.id, engine.isAddingDocuments)
         }
         guard !documents.isEmpty else {
-            throw OIIntentError("There are no documents yet. Add one first.")
+            throw OIIntentError(
+                isAdding
+                    ? "Your documents are still being added. Ask again when that's done."
+                    : "There are no documents yet. Add one first.")
         }
 
         var container = libraryId
@@ -310,7 +336,9 @@ enum AskActionRunner {
         }
 
         if effectiveMode == .maximum {
-            await MainActor.run { ShortcutsPlanGate.countMaximumAnswer() }
+            await MainActor.run {
+                ShortcutsPlanGate.countMaximumAnswer(response.metadata)
+            }
         }
         Log.info(
             "[Shortcuts] Ask complete (mode=\(effectiveMode.rawValue), answerChars=\(response.generatedResponse.count), passages=\(response.retrievedChunks.count), scoped=\(documentIds?.count ?? 0))",
@@ -366,17 +394,27 @@ enum AskActionRunner {
     }
 
     /// The answer as Siri speaks it: markdown marks removed, and cut at 500 characters with a note
-    /// that the full answer is on screen. The value an action returns is never cut. Nonisolated: the
-    /// actions call it from `perform`, outside the main actor.
+    /// that the start of the answer is on screen (the card holds about 600 characters). The value an
+    /// action returns is never cut. Nonisolated: the actions call it from `perform`, outside the main actor.
     nonisolated static func spoken(_ text: String) -> String {
-        var formatted = text
-        formatted = formatted.replacingOccurrences(of: "**", with: "")
-        formatted = formatted.replacingOccurrences(of: "*", with: "")
-        formatted = formatted.replacingOccurrences(of: "#", with: "")
+        var formatted = plain(text)
         if formatted.count > 500 {
-            formatted = String(formatted.prefix(500)) + "... The full answer is on screen."
+            formatted = String(formatted.prefix(500)) + "... The start of the answer is on screen."
         }
         return formatted
+    }
+
+    /// `text` without its Markdown marks: headings, and the marks around bold, italic and code. Only those: every
+    /// "*" and "#" went until 2026-12-24, so "Invoice #12345" was read as "Invoice 12345" and "2*3" as "23".
+    nonisolated static func plain(_ text: String) -> String {
+        let marks = [
+            (#"(?m)^[ \t]{0,3}#{1,6}[ \t]+"#, ""),
+            (#"(?m)^([ \t]*)\*[ \t]+"#, "$1- "),
+            (#"(?<![0-9A-Za-z])\*\*(?=\S)(.+?)(?<=\S)\*\*"#, "$1"),
+            (#"(?<![0-9A-Za-z*])\*(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*(?![0-9A-Za-z*])"#, "$1"),
+            (#"`([^`\n]+)`"#, "$1"),
+        ]
+        return marks.reduce(text) { $0.replacingOccurrences(of: $1.0, with: $1.1, options: .regularExpression) }
     }
 
     /// Runs an ask action's question where the system can stop it (iOS and macOS 26.4) and, on 27,
@@ -450,6 +488,9 @@ struct QueryDocumentsIntent: AppIntent {
     /// sheet (`AskActionRunner.foregroundRequest`, 5.7). Through 5.6 it could not come forward.
     static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
 
+    // What it returns comes from the person's documents, so a locked device asks to be unlocked first (5.9.1).
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
     @Parameter(title: "Question", description: "What would you like to know?")
     var question: String
 
@@ -484,7 +525,9 @@ struct QueryDocumentsIntent: AppIntent {
             Log.info("[Siri] Ask My Documents invoked (questionChars=\(question.count), topK=\(topK))", category: .pipeline)
 
             let outcome = try await AskActionRunner.run(self) { control in
-                try await AskActionRunner.ask(question, mode: mode, topK: topK, libraryId: library?.id, control: control)
+                try await AskActionRunner.ask(
+                    question, doing: "Answering your question", mode: mode, topK: topK, libraryId: library?.id,
+                    control: control)
             }
             return .result(
                 value: outcome.answer,
@@ -542,6 +585,9 @@ struct ListDocumentsIntent: AppIntent {
 
     static var openAppWhenRun: Bool = false
 
+    // What it returns comes from the person's documents, so a locked device asks to be unlocked first (5.9.1).
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
     @Parameter(title: "Library", description: "Leave empty to list every library's documents")
     var library: OILibraryEntity?
 
@@ -555,10 +601,12 @@ struct ListDocumentsIntent: AppIntent {
         do {
             Log.info("[Siri] List Documents intent invoked", category: .pipeline)
 
-            let all = await MainActor.run { IntentSupport.engine().documents }
-            let documents = library.map { chosen in all.filter { $0.containerId == chosen.id } } ?? all
-            let libraryNames = Dictionary(
-                OILibraryEntityQuery.loadContainers().map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+            let all = try await IntentSupport.loadedDocuments()
+            let libraries = OILibraryEntityQuery.loadContainers()
+            // A document from before libraries existed names none and is shown in the first one.
+            let documents =
+                library.map { chosen in all.filter { ($0.containerId ?? libraries.first?.id) == chosen.id } } ?? all
+            let libraryNames = Dictionary(libraries.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
             let items = documents.map { OIDocumentEntityQuery.entity(for: $0, libraryNames: libraryNames) }
 
             guard !documents.isEmpty else {
@@ -598,6 +646,9 @@ struct DocumentImportStatusIntent: AppIntent {
     )
 
     static var openAppWhenRun: Bool = false
+
+    // It speaks the names of the person's files, so a locked device asks to be unlocked first (5.9.1).
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
     /// Returns the sentence it speaks, so a shortcut can branch on it or show it.
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog & ShowsSnippetView {
@@ -989,9 +1040,7 @@ struct AnswerCardSnippetView: View {
 
     /// The answer without its Markdown marks, cut at a word near 600 characters.
     nonisolated static func shown(_ answer: String) -> String {
-        var text = answer
-        for mark in ["**", "*", "#"] { text = text.replacingOccurrences(of: mark, with: "") }
-        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = AskActionRunner.plain(answer).trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.count > 600 else { return text }
         let cut = text.prefix(600)
         return String(cut.lastIndex(of: " ").map { cut[..<$0] } ?? cut) + "…"
@@ -1110,6 +1159,9 @@ struct AskDocumentIntent: AppIntent {
     /// sheet (`AskActionRunner.foregroundRequest`, 5.7). Through 5.6 it could not come forward.
     static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
 
+    // What it returns comes from the person's documents, so a locked device asks to be unlocked first (5.9.1).
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
     @Parameter(title: "Document")
     var document: OIDocumentEntity
 
@@ -1129,7 +1181,8 @@ struct AskDocumentIntent: AppIntent {
         do {
             let outcome = try await AskActionRunner.run(self) { control in
                 try await AskActionRunner.ask(
-                    question, mode: .standard, topK: 6, documentIds: [document.id], control: control)
+                    question, doing: "Answering a question about \(document.filename)", mode: .standard, topK: 6,
+                    documentIds: [document.id], control: control)
             }
             return .result(
                 value: outcome.answer,
@@ -1156,6 +1209,9 @@ struct SummarizeDocumentIntent: AppIntent {
     /// sheet (`AskActionRunner.foregroundRequest`, 5.7). Through 5.6 it could not come forward.
     static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
 
+    // What it returns comes from the person's documents, so a locked device asks to be unlocked first (5.9.1).
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
     @Parameter(title: "Document")
     var document: OIDocumentEntity
 
@@ -1170,8 +1226,8 @@ struct SummarizeDocumentIntent: AppIntent {
             let prompt = "Provide a concise summary of the main points and key information in the document '\(document.filename)'."
             let outcome = try await AskActionRunner.run(self) { control in
                 try await AskActionRunner.ask(
-                    prompt, shownAs: "Summarize \(document.filename)", mode: .standard, topK: 8,
-                    documentIds: [document.id], control: control)
+                    prompt, shownAs: "Summarize \(document.filename)", doing: "Summarizing \(document.filename)",
+                    mode: .standard, topK: 8, documentIds: [document.id], control: control)
             }
             return .result(
                 value: outcome.answer,
@@ -1200,6 +1256,9 @@ struct CompareDocumentsIntent: AppIntent {
     /// sheet (`AskActionRunner.foregroundRequest`, 5.7). Through 5.6 it could not come forward.
     static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
 
+    // What it returns comes from the person's documents, so a locked device asks to be unlocked first (5.9.1).
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
     @Parameter(title: "First Document")
     var document1: OIDocumentEntity
 
@@ -1224,8 +1283,8 @@ struct CompareDocumentsIntent: AppIntent {
             let shown = "Comparison of \(document1.filename) and \(document2.filename) on \(topic)"
             let outcome = try await AskActionRunner.run(self) { control in
                 try await AskActionRunner.ask(
-                    prompt, shownAs: shown, mode: .standard, topK: 8, documentIds: [document1.id, document2.id],
-                    control: control)
+                    prompt, shownAs: shown, doing: "Comparing \(document1.filename) and \(document2.filename)",
+                    mode: .standard, topK: 8, documentIds: [document1.id, document2.id], control: control)
             }
             return .result(
                 value: outcome.answer,
@@ -1252,6 +1311,9 @@ struct SearchLibraryIntent: AppIntent {
     /// sheet (`AskActionRunner.foregroundRequest`, 5.7). Through 5.6 it could not come forward.
     static let supportedModes: IntentModes = [.background, .foreground(.dynamic)]
 
+    // What it returns comes from the person's documents, so a locked device asks to be unlocked first (5.9.1).
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
     @Parameter(title: "Library")
     var library: OILibraryEntity
 
@@ -1272,7 +1334,9 @@ struct SearchLibraryIntent: AppIntent {
         defer { journal.end() }
         do {
             let outcome = try await AskActionRunner.run(self) { control in
-                try await AskActionRunner.ask(query, mode: mode, libraryId: library.id, control: control)
+                try await AskActionRunner.ask(
+                    query, doing: "Answering a question from \(library.name)", mode: mode, libraryId: library.id,
+                    control: control)
             }
             return .result(
                 value: outcome.answer,
@@ -1299,6 +1363,9 @@ struct ListEvidenceThreadsIntent: AppIntent {
     )
 
     static var openAppWhenRun: Bool = false
+
+    // Conversations are private, so a locked device asks to be unlocked first (5.9.1).
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
     @Parameter(title: "Library", description: "Leave empty to use the active library", default: nil)
     var library: OILibraryEntity?

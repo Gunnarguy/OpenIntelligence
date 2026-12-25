@@ -143,6 +143,20 @@ actor BNNSVectorDatabase: VectorDatabase {
     /// again even when no new passages are waiting.
     private var vectorsFileNeedsRewrite = false
 
+    /// Whether the store holds something its files do not. A store that loaded empty from files it could not use has
+    /// nothing to save, and a save would write that emptiness over them. Through 5.9 leaving the app did (5.9.1).
+    private var hasUnsavedChanges: Bool {
+        isDirty || !pendingEmbeddings.isEmpty || !pendingChunks.isEmpty || (vectorsFileNeedsRewrite && !slots.isEmpty)
+    }
+
+    /// The files are there and the last try could not read them: no permission yet, or no memory to map them. The store
+    /// then says so, writes nothing, and tries again the next time it is used. Through 5.9 it called itself empty, which
+    /// had the library rebuilt, or its whole files replaced with empty ones (5.9.1).
+    private var readFailure: Error?
+
+    /// The files as this store last read or wrote them, which tells a file another writer changed from its own.
+    private var filesAsHeld: [String: String]?
+
     /// Load-completion task — all public methods await this before accessing data.
     /// Prevents returning empty results while loadFromDisk is in progress.
     nonisolated(unsafe) private var loadTask: Task<Void, Never>?
@@ -182,6 +196,31 @@ actor BNNSVectorDatabase: VectorDatabase {
     private func awaitLoad() async {
         await loadTask?.value
         loadTask = nil
+        if readFailure != nil, let url = storageURL { readAgain(from: url) }
+    }
+
+    /// `awaitLoad`, for a caller that has to know what the files hold.
+    private func awaitReadableLoad() async throws {
+        await awaitLoad()
+        if readFailure != nil { throw VectorDatabaseError.filesUnreadable }
+    }
+
+    /// Reads the files again. Passages that are not in them yet go back after the ones that are, to be saved with the
+    /// next save. Through 5.9 they were dropped (5.9.1).
+    private func readAgain(from url: URL) {
+        let firstWaiting = slots.count - pendingChunks.count
+        let waiting = pendingChunks.enumerated().map { place, chunk in
+            DocumentChunk(
+                id: chunk.id, documentId: chunk.documentId,
+                content: chunk.content, parentContent: chunk.parentContent,
+                contextualPrefix: chunk.contextualPrefix,
+                embedding: readEmbedding(at: firstWaiting + place), metadata: chunk.metadata
+            )
+        }
+        loadFromDisk(url: url)
+        guard !waiting.isEmpty else { return }
+        let held = Set(slots.map(\.id))
+        for chunk in waiting where !held.contains(chunk.id) { append(chunk) }
     }
 
     /// Lazily get GPU compute service
@@ -217,6 +256,19 @@ actor BNNSVectorDatabase: VectorDatabase {
         ]
     }
 
+    /// Size and modification date of each file that is there. Date alone misses a rewrite within the same second, size
+    /// alone misses an in-place edit that keeps the length.
+    nonisolated static func signature(ofFilesAt legacyURL: URL) -> [String: String] {
+        var signature: [String: String] = [:]
+        for fileURL in binaryFileURLs(from: legacyURL) {
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path) else { continue }
+            let size = (attrs[.size] as? Int64) ?? -1
+            let modified = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? -1
+            signature[fileURL.lastPathComponent] = "\(size)@\(modified)"
+        }
+        return signature
+    }
+
     // MARK: Load
 
     private func loadFromDisk(url: URL) {
@@ -238,6 +290,9 @@ actor BNNSVectorDatabase: VectorDatabase {
 
         let fm = FileManager.default
         let bin = binaryURLs(from: url)
+        readFailure = nil
+        // Asked before the read, so a file that changes meanwhile counts as changed.
+        filesAsHeld = Self.signature(ofFilesAt: url)
 
         // === BINARY FORMAT: mmap vectors, index the metadata file ===
         if fm.fileExists(atPath: bin.meta.path), fm.fileExists(atPath: bin.vectors.path) {
@@ -245,9 +300,13 @@ actor BNNSVectorDatabase: VectorDatabase {
                 // Loaded, or loaded empty because the vectors did not match the metadata.
                 _ = try loadBinary(bin)
                 return
-            } catch {
+            } catch let error as DecodingError {
                 resetLoadedState()
                 Log.error("[BNNS] Binary load failed: \(error). Trying legacy.", category: .vectorDB)
+            } catch {
+                readFailure = error
+                Log.error("[BNNS] The files could not be read, and are left as they are: \(error)", category: .pipeline)
+                return
             }
         }
 
@@ -298,11 +357,17 @@ actor BNNSVectorDatabase: VectorDatabase {
             try? fm.removeItem(at: url)
             Log.info("[BNNS] Migration complete: \(validChunks.count) chunks → binary + mmap", category: .vectorDB)
         } catch {
+            if !(error is DecodingError) { readFailure = error }
             Log.error("[BNNS] Legacy load failed: \(error)", category: .vectorDB)
         }
     }
 
     private func resetLoadedState() {
+        // Whatever is on disk is not this store. Its next save writes every file.
+        vectorsFileNeedsRewrite = true
+        // With a change waiting to be saved, this is a second read. The store holds that change and every passage it read
+        // before, each with its vector, and keeps them (5.9.1).
+        guard !isDirty, pendingChunks.isEmpty else { return }
         slots.removeAll()
         mappedMeta = nil
         pendingChunks.removeAll()
@@ -315,8 +380,6 @@ actor BNNSVectorDatabase: VectorDatabase {
         pendingEmbeddings.removeAll(keepingCapacity: false)
         mappedVectors = nil
         persistedChunkCount = 0
-        // Whatever is on disk is not this (empty) store. Its first save writes every file.
-        vectorsFileNeedsRewrite = true
     }
 
     /// Opens the three binary files. True when the store is loaded from them. False when the
@@ -407,6 +470,7 @@ actor BNNSVectorDatabase: VectorDatabase {
         self.persistedChunkCount = loadedSlots.count
         self.pendingEmbeddings.removeAll(keepingCapacity: false)
         self.vectorsFileNeedsRewrite = surplusIgnored
+        self.isDirty = false
 
         // 3. Norms — 200 KB in RAM (acceptable)
         if let normData = try? Data(contentsOf: bin.norms),
@@ -497,6 +561,7 @@ actor BNNSVectorDatabase: VectorDatabase {
         // 3. Norms binary
         let normData = embeddingNorms.withUnsafeBytes { Data($0) }
         try normData.write(to: bin.norms, options: .atomic)
+        filesAsHeld = Self.signature(ofFilesAt: url)
 
         if url.path.hasPrefix(OpenIntelligenceRuntimePaths.applicationSupportRoot().path),
            !WorkspaceSyncService.isSyncWriteInProgress {
@@ -1053,7 +1118,7 @@ actor BNNSVectorDatabase: VectorDatabase {
     }
 
     func store(chunk: DocumentChunk) async throws {
-        await awaitLoad()
+        try await awaitReadableLoad()
         guard chunk.embedding.count == dimension else {
             Log.error("[BNNS] Dimension mismatch: \(chunk.embedding.count) vs \(dimension)", category: .vectorDB)
             throw VectorDatabaseError.invalidEmbedding
@@ -1065,7 +1130,7 @@ actor BNNSVectorDatabase: VectorDatabase {
     }
 
     func storeBatch(chunks inputChunks: [DocumentChunk]) async throws {
-        await awaitLoad()
+        try await awaitReadableLoad()
         let validChunks = inputChunks.filter { $0.embedding.count == dimension }
         if validChunks.count != inputChunks.count {
             Log.warning("[BNNS] Skipped \(inputChunks.count - validChunks.count) chunks (dim mismatch)", category: .vectorDB)
@@ -1088,25 +1153,23 @@ actor BNNSVectorDatabase: VectorDatabase {
         await awaitLoad()
         // Passages can be waiting when their vectors are not (a save wrote the vectors and
         // failed on the metadata), and a delete that could not finish leaves `isDirty` set.
-        guard isDirty || !pendingEmbeddings.isEmpty || !pendingChunks.isEmpty || vectorsFileNeedsRewrite else { return }
+        guard hasUnsavedChanges else { return }
+        if readFailure != nil { throw VectorDatabaseError.filesUnreadable }
         try saveToDisk()
         isDirty = false
         Log.debug("[BNNS] Persisted \(slots.count) chunks (\(persistedChunkCount) mmap'd)", category: .vectorDB)
     }
 
-    /// Reload the database from disk (if applicable).
+    /// Takes in what another writer (sync) put in the files. Files this store wrote itself hold nothing new, and
+    /// passages waiting to be saved stay with it either way.
     func reload() async throws {
         await awaitLoad()
-        if let url = storageURL {
-            loadTask = Task {
-                self.loadFromDisk(url: url)
-            }
-            await awaitLoad()
-        }
+        guard let url = storageURL, Self.signature(ofFilesAt: url) != filesAsHeld else { return }
+        readAgain(from: url)
     }
 
     func search(embedding: [Float], topK: Int) async throws -> [RetrievedChunk] {
-        await awaitLoad()
+        try await awaitReadableLoad()
         guard embedding.count == dimension else {
             throw VectorDatabaseError.invalidEmbedding
         }
@@ -1241,7 +1304,7 @@ actor BNNSVectorDatabase: VectorDatabase {
     }
 
     func deleteChunks(forDocument documentId: UUID) async throws {
-        await awaitLoad()
+        try await awaitReadableLoad()
 
         // Anything not yet saved is written out first. A delete takes vectors out of the middle
         // of the vectors file and writes that file before the metadata. With unsaved passages
@@ -1249,8 +1312,7 @@ actor BNNSVectorDatabase: VectorDatabase {
         // lists, or more, in a different order, and the loader would have paired them with the
         // wrong passages without a sign. After this save a cut-off delete can only leave fewer
         // vectors than passages, which the loader sees and answers by loading the store empty.
-        if storageURL != nil,
-           isDirty || !pendingEmbeddings.isEmpty || !pendingChunks.isEmpty || vectorsFileNeedsRewrite {
+        if storageURL != nil, hasUnsavedChanges {
             try saveToDisk()
             isDirty = false
         }
@@ -1370,6 +1432,7 @@ actor BNNSVectorDatabase: VectorDatabase {
         persistedChunkCount = 0
         isDirty = false
         vectorsFileNeedsRewrite = false
+        readFailure = nil
 
         if let url = storageURL {
             let bin = binaryURLs(from: url)
@@ -1377,6 +1440,7 @@ actor BNNSVectorDatabase: VectorDatabase {
             try? fm.removeItem(at: bin.meta)
             try? fm.removeItem(at: bin.vectors)
             try? fm.removeItem(at: bin.norms)
+            filesAsHeld = Self.signature(ofFilesAt: url)
 
             if url.path.hasPrefix(OpenIntelligenceRuntimePaths.applicationSupportRoot().path),
                !WorkspaceSyncService.isSyncWriteInProgress {
@@ -1386,17 +1450,17 @@ actor BNNSVectorDatabase: VectorDatabase {
     }
 
     func count() async throws -> Int {
-        await awaitLoad()
+        try await awaitReadableLoad()
         return slots.count
     }
 
     func allChunks() async throws -> [DocumentChunk] {
-        await awaitLoad()
+        try await awaitReadableLoad()
         return try await everyChunk()
     }
 
     func readableChunks() async throws -> [DocumentChunk] {
-        await awaitLoad()
+        try await awaitReadableLoad()
         if let all = await everyChunkIfWhole() { return all }
         if let fallback = readableFallback, fallback.generation == passageGeneration { return fallback.chunks }
         // One passage or more cannot be read. Every other passage is handed over, which is what
@@ -1414,12 +1478,12 @@ actor BNNSVectorDatabase: VectorDatabase {
     // MARK: Passages Without Decoding All Of Them (5.7)
 
     func passageRecords() async throws -> [PassageRecord] {
-        await awaitLoad()
+        try await awaitReadableLoad()
         return slots.map(\.record)
     }
 
     func chunks(forDocument documentId: UUID, limit: Int?) async throws -> [DocumentChunk] {
-        await awaitLoad()
+        try await awaitReadableLoad()
         var positions: [Int] = []
         for index in slots.indices where slots[index].documentId == documentId {
             if let limit, positions.count >= limit { break }
@@ -1429,7 +1493,7 @@ actor BNNSVectorDatabase: VectorDatabase {
     }
 
     func chunkCount(forDocument documentId: UUID) async throws -> Int {
-        await awaitLoad()
+        try await awaitReadableLoad()
         return slots.reduce(0) { $0 + ($1.documentId == documentId ? 1 : 0) }
     }
 
@@ -1446,14 +1510,14 @@ actor BNNSVectorDatabase: VectorDatabase {
     }
 
     func chunks(withIDs ids: [UUID]) async throws -> [DocumentChunk] {
-        await awaitLoad()
+        try await awaitReadableLoad()
         guard !ids.isEmpty else { return [] }
         let positionById = positions(of: ids)
         return await chunks(atPositions: ids.compactMap { positionById[$0] })
     }
 
     func updateChunk(_ chunk: DocumentChunk) async throws {
-        await awaitLoad()
+        try await awaitReadableLoad()
         guard let idx = slots.firstIndex(where: { $0.id == chunk.id }) else {
             try await store(chunk: chunk)
             return
@@ -1463,8 +1527,7 @@ actor BNNSVectorDatabase: VectorDatabase {
         }
         // As for a delete: what is unsaved goes out first, so the files agree before one
         // vector in the middle of them is changed.
-        if storageURL != nil,
-           isDirty || !pendingEmbeddings.isEmpty || !pendingChunks.isEmpty || vectorsFileNeedsRewrite {
+        if storageURL != nil, hasUnsavedChanges {
             try saveToDisk()
             isDirty = false
         }

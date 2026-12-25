@@ -660,12 +660,10 @@ actor IntelligentDocumentProcessor {
         }
 
         for figure in content.figures {
+            // Without the figure's class, which the page doesn't print: alone, it made an unread page look read.
             var parts: [String] = []
             if let caption = figure.caption?.trimmingCharacters(in: .whitespacesAndNewlines), !caption.isEmpty {
                 parts.append(caption)
-            }
-            if let classification = figure.classification?.trimmingCharacters(in: .whitespacesAndNewlines), !classification.isEmpty {
-                parts.append("Figure: \(classification)")
             }
             if let description = figure.description?.trimmingCharacters(in: .whitespacesAndNewlines), !description.isEmpty {
                 parts.append(description)
@@ -869,7 +867,9 @@ actor IntelligentDocumentProcessor {
                     return [[String]]()
                 }
 
-                // Find first table
+                // The crop holds the region's own table with a margin, where a neighbour's edge can show, so the
+                // largest table is the one asked for, not the first.
+                var largest: (area: CGFloat, rows: [[String]])?
                 for table in document.tables {
                     var rows: [[String]] = []
                     for row in table.rows {
@@ -878,12 +878,14 @@ actor IntelligentDocumentProcessor {
                         }
                         rows.append(cells)
                     }
-                    if !rows.isEmpty {
-                        return rows
+                    let box = table.boundingRegion.normalizedPath.boundingBox
+                    let area = box.width * box.height
+                    if !rows.isEmpty, area > (largest?.area ?? -1) {
+                        largest = (area, rows)
                     }
                 }
 
-                return [[String]]()
+                return largest?.rows ?? []
             }
 
             if !extractedRows.isEmpty {
@@ -995,7 +997,7 @@ actor IntelligentDocumentProcessor {
 
     /// Render PDF page to CIImage at specified DPI
     private func renderPageToImage(_ page: PDFPage, dpi: CGFloat) -> CIImage? {
-        let pageRect = page.bounds(for: .mediaBox)
+        let pageRect = DocumentProcessor.displaySize(of: page, box: .mediaBox)
         let scale = dpi / 72.0
         let scaledSize = CGSize(
             width: pageRect.width * scale,

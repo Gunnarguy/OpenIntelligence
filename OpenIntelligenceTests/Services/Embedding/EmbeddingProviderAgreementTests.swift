@@ -19,21 +19,9 @@ import XCTest
 /// the CLS token, while Core ML mean-pooled over the attention mask. Same weights, genuinely
 /// different vectors — the difference measured at `vector r@1` 0.000 to 0.571.
 ///
-/// **This skips in the simulator and that is not a timing problem.** `CoreAISentenceEmbeddingProvider`
-/// resolves its model resource at line 78; when that lookup fails it sets `isModelLoadingFailed`
-/// before attempting a load, and `isAvailable` is `!isModelLoadingFailed`. A device capture on
-/// 2026-08-18 shows the other side of it: `Created .aimodel symlink`, `Loaded Core AI model
-/// successfully`, `available: true`. So the tokenizer loads in both places and the model only loads
-/// on hardware.
-///
-/// The consequence is that **the re-export is not validated by CI**, and cannot be. Run this on a
-/// device before trusting the vectors:
-///
-///     xcodebuild test -scheme OpenIntelligence \
-///       -destination 'platform=iOS,id=<device-udid>' \
-///       -only-testing:OpenIntelligenceTests/EmbeddingProviderAgreementTests
-///
-/// A skip here means "unverified", never "fine".
+/// **Both tests have skipped on every machine since 5.8**, iPhones included: MiniLM was replaced then, and
+/// `CoreAISentenceEmbeddingProvider.isAvailable` is a fixed false. The embedder that ships is checked, short texts
+/// included, by `GraniteEmbeddingModelTests` (corrected 2026-12-24).
 final class EmbeddingProviderAgreementTests: XCTestCase {
 
     private static func cosine(_ a: [Float], _ b: [Float]) -> Float {

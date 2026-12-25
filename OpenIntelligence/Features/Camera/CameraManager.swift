@@ -1816,7 +1816,7 @@
         var errorDescription: String? {
             switch self {
             case .photoOutputNotAvailable:
-                return "Camera photo output is not available"
+                return "Camera photo output isn't available"
             case .failedToProcessPhoto:
                 return "Failed to process captured photo"
             case .analysisTimeout:

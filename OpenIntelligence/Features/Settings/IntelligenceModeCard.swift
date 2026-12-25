@@ -121,20 +121,20 @@ struct IntelligenceModeCard: View {
                 stage: .search, modes: [.deepThink, .maximum],
                 engine: "Multi-query expansion, AgenticOrchestrator+Retrieval",
                 detail:
-                    "Up to 5 phrasings of the question are searched, the first alone and then two at a time; Apple's "
+                    "Up to 5 phrasings of the question are searched, the first alone and then two at a time. Apple's "
                     + "model writes some when the planner has fewer than 3, except for a direct lookup. Up to 3 "
                     + "cross-reference searches can follow. After a moderate or weak search up to 3 terms from the "
-                    + "passages, named by Apple's model or picked by rule, are each searched once; after a good or moderate one the "
+                    + "passages, named by Apple's model or picked by rule, are each searched once. After a good or moderate one the "
                     + "question can be reworded and searched again. After the strongest searches Maximum adds a broad "
-                    + "search and up to 3 variants, and its loop can search more when its findings stall."),
+                    + "search and up to 3 variants."),
             Step(
                 id: "turns", name: "Reads earlier turns of the chat", icon: "bubble.left.and.bubble.right",
                 stage: .answer, modes: [.standard],
                 engine: "Conversation memory, query rewriting",
                 detail:
                     "Standard reads the recent turns when it answers (from Conversation Memory, or the last four "
-                    + "messages when that is off). With query rewriting on, it can rewrite a follow-up that points back "
-                    + "(\"it\", \"that\", \"what about\") with Apple's model, or by rule when the model can't; a simple "
+                    + "messages when it has nothing for them). With query rewriting on, it can rewrite a follow-up that points back "
+                    + "(\"it\", \"that\", \"what about\") with Apple's model, or by rule when the model can't. A simple "
                     + "lookup is kept as typed. Deep Think and Maximum answer from the question alone, unless they fall "
                     + "back to Standard."),
             Step(
@@ -157,15 +157,15 @@ struct IntelligenceModeCard: View {
                     + "not found, or starts repeating itself, and after four it stops once it is \(deepThinkTarget)% sure, "
                     + "has covered the question, and has stopped learning or read most of the sources. Maximum's chain "
                     + "can run up to 50 and stops early when the answer is complete or its findings settle. A moderate "
-                    + "search gets a reworded search and one synthesis; a weak one gets three drafts, then a broader or "
-                    + "split search if they fall short; a lookup can go straight to its passage when one passage holds the exact value."),
+                    + "search gets a reworded search and one synthesis. A weak one gets three drafts, then a broader or "
+                    + "split search if they fall short. A lookup can go straight to its passage when one passage holds the exact value."),
             Step(
                 id: "research", name: "Searches again for what it missed", icon: "arrow.triangle.branch",
                 stage: .answer, modes: [.deepThink],
                 engine: "Research rounds, AgenticOrchestrator+Research",
                 detail:
                     "After the strongest searches, when parts of the question are still uncovered or the answer reads "
-                    + "as a miss, up to 5 rounds of searching before one final answer; after a strong or good search, "
+                    + "as a miss, up to 5 rounds of searching before one final answer. After a strong or good search, "
                     + "further rounds can check the answer."),
             Step(
                 id: "fifty", name: "Up to 50 sessions over the passages found", icon: "infinity",
@@ -173,22 +173,22 @@ struct IntelligenceModeCard: View {
                 engine: "Maximum's loop, AgenticOrchestrator+Maximum",
                 detail:
                     "After the strongest searches only. Each session reads the relevant sentences of 3 passages, up to "
-                    + "2,500 characters; it plans enough sessions to cover the passages found one and a half times (8 to "
-                    + "50), with a running summary every fifth, and stops sooner when its findings stop changing, it "
+                    + "2,500 characters. It runs enough sessions to read the passages found once (5 to 50), with a "
+                    + "running summary every fifth, and stops sooner when its findings stop changing, it "
                     + "repeats itself, or sessions keep failing. The answer is written from the top passages found, in the "
                     + "documents' own words, as many as fit the on-device window up to 3,200 tokens, with its fact bank "
-                    + "(about 1,500 characters) beside them as notes; every value comes from the passages. When no "
+                    + "(about 1,500 characters) beside them as notes. Every value comes from the passages. When no "
                     + "passage fits, it is written from the fact bank and its last findings. These sessions stay on the "
                     + "device unless you've chosen Private Cloud Compute."),
             Step(
                 id: "withhold", name: "Its checks can withhold the answer", icon: "hand.raised",
                 stage: .check, modes: [.standard],
-                engine: "Verification gates A to I, VerificationGateService",
+                engine: "Verification gates A to G and I, VerificationGateService",
                 detail:
-                    "In Standard an answer that fails a check is withheld when its confidence is under the bar or the "
-                    + "library does not allow an unchecked answer. In Deep Think and Maximum the checks only label it, and "
-                    + "they are skipped when the source-only check has run. Every mode declines when nothing relevant is "
-                    + "found, checks a lookup's answer against its passages alone, and can withhold an answer about a "
+                    "In Standard an answer that fails a check is withheld when its confidence is under the bar. In "
+                    + "Deep Think and Maximum the checks only label it, and they are skipped when the source-only "
+                    + "check rewrote the answer. Every mode can decline when what the search "
+                    + "found doesn't match the question, checks a lookup's answer against its passages alone, and can withhold an answer about a "
                     + "state or an exact value that they don't support."
             ),
         ]
@@ -258,7 +258,7 @@ struct IntelligenceModeCard: View {
             return [
                 StageFigure(title: "SEARCH", symbol: "magnifyingglass", value: "1, more if thin", lit: 2),
                 StageFigure(title: "REASON", symbol: "brain", value: "usually 1 answer", lit: 1),
-                StageFigure(title: "CHECK", symbol: "checkmark.seal", value: "up to 9, can withhold", lit: 6),
+                StageFigure(title: "CHECK", symbol: "checkmark.seal", value: "up to 8, can withhold", lit: 6),
             ]
         }
     }
@@ -402,7 +402,7 @@ struct IntelligenceModeCard: View {
         if let previous = previous(of: mode) {
             title = "\(mode.displayName) adds to \(previous.displayName)"
             // Steps first, then what How Much turns up, two lines at most, as on the Compute Profile card.
-            let extra = mode.canonical == .maximum ? ["After its strongest searches, a broad search and up to 3 variants"] : ["Neighbours ±3"]
+            let extra = mode.canonical == .maximum ? ["After its strongest searches, a broad search and up to 3 variants"] : ["Neighbors ±3"]
             detail = Array((added.map(\.name) + extra).prefix(2)).joined(separator: "\n")
             symbol = "plus.circle.fill"
         } else {
@@ -580,8 +580,9 @@ struct IntelligenceModeCard: View {
     /// - Reads per step: Standard's character budget, (window − 420) × 0.88 × 1.4, capped at 10,000
     ///   (`RAGService+QueryContext.swift`); Deep Think's 4 passages, up to 7 from an 8,000-token window
     ///   (`SessionEvidencePlan`); Maximum's 3 passages as sentences, 2,500 characters (`AgenticOrchestrator+Maximum`).
-    /// - Steps: Deep Think's chain runs 4 to 8 (early stop is checked from the fifth); Maximum's loop runs
-    ///   min(50, max(8, ...)) and only after a strong first search (`AgenticOrchestrator.swift`, `.excellent`).
+    /// - Steps: Deep Think's chain runs 4 to 8 (early stop is checked from the fifth); Maximum's loop runs only after a
+    ///   strong first search (`AgenticOrchestrator.swift`, `.excellent`), 3 unread passages a session, and stops at the
+    ///   sixth or later once every passage has been read, so 5 to 50 (2026-12-24; the tile said 8).
     /// - Beside each match: `RAGQualityMode`'s neighbour radius, Standard's from `ParentDocumentService`.
     /// Chat history left the tiles: the "Reads earlier turns of the chat" row says it, correctly.
     private var tiles: [Tile] { tiles(for: mode) }
@@ -612,7 +613,7 @@ struct IntelligenceModeCard: View {
         case .maximum:
             reads = "3 passages"
             readsCaption = "their key sentences, 2,500 chars"
-            steps = "8 to 50"
+            steps = "5 to 50"
             stepsCaption = "when its first search is strong"
             stops = "nothing new turns up"
             stopsCaption = "from step 6, or at its limit"
@@ -627,7 +628,7 @@ struct IntelligenceModeCard: View {
             stops = "it has an answer"
             stopsCaption = "checked, rewritten once at most"
             beside = "2 passages"
-            besideCaption = "each side; 5 across topics, 8 how-to"
+            besideCaption = "each side, 5 across topics, 8 how-to"
             cloudCaption = "a long answer, with your OK"
         }
         let deeper = mode.canonical != .standard
@@ -664,38 +665,38 @@ struct IntelligenceModeCard: View {
 
     private var sharedSteps: [(String, String)] {
         var rows: [(String, String)] = [
-            ("Search by meaning and by keyword", "Two searches merged by reciprocal rank fusion (k = 60); a search inside one document weighs the two instead."),
+            ("Search by meaning and by keyword", "Two searches merged by reciprocal rank fusion (k = 60). A search inside one document weighs the two instead."),
             (
                 "Sorts the question into one of 8 kinds",
-                "Lookup, table lookup, procedure, compare, summarize, investigate, findings or compute; the kind steers the search."
+                "Lookup, table lookup, procedure, compare, summarize, investigate, findings or compute. The kind steers the search."
             ),
             (
                 "Reranks the top candidates",
-                "IBM's Granite cross-encoder scores the top candidates against the question; Core ML is asked for the CPU and Neural Engine. Passages added afterwards (neighbours, summaries, cross-references) skip it, and a simpler ranking runs while the model hasn't loaded."
+                "IBM's Granite cross-encoder scores the top candidates against the question. It starts on the CPU, and the form that asks Core ML for the Neural Engine takes over once it has loaded. Passages added afterwards (neighbors, summaries, cross-references) skip it, and a simpler ranking runs while the model hasn't loaded."
             ),
             (
                 "Keeps the results varied",
                 "Maximal marginal relevance, within each search: when there are more candidates than places, near-duplicates give way to other passages."
             ),
             (
-                "Adds neighbouring passages",
+                "Adds neighboring passages",
                 "Up to ±2 in Standard (±5 across topics, ±8 for step-by-step instructions), ±3 in Deep Think, ±5 in Maximum, within a token budget: none once it is full."
             ),
             ("Document summaries for overview questions", "When query routing is on and the library has summaries."),
             (
-                "Nine checks on the answer",
-                "Gates A to I: confidence, coverage, numbers, contradiction, meaning, abbreviations, quality, completeness and mixed-domain isolation. The meaning check needs vectors for the passages and the answer."
+                "Eight checks on the answer",
+                "Confidence, coverage, numbers, contradiction, meaning, abbreviations, quality and mixed-domain isolation. The meaning check needs vectors for the passages and the answer. Deep Think and Maximum add a ninth, completeness."
             ),
             (
                 "A confidence score",
-                "Standard's from the top score, the number of passages and sources, and the question; a reasoning chain's from its progress and a self-check; Maximum's loop from its sessions' progress blended with that check; other routes from relevance and citations."
+                "Standard's comes from the top score, the number of passages and sources, and the question. A reasoning chain's comes from its progress and a self-check. Maximum's loop blends its sessions' progress with that check. Other routes use relevance and citations."
             ),
         ]
         if privateCloudComputeCompiledIn {
             rows.append(
                 (
                     "Private Cloud Compute, with your permission",
-                    "When you choose it, or for an answer too large for this device, and in Deep Think and Maximum a synthesis drawn from several documents can go there; Maximum's loop sessions stay on the device unless you chose it. The app plans for a 32,768-token window there, and a Standard answer planned for it reads up to 45,000 characters."
+                    "When you choose it, or for an answer too large for this device, and in Deep Think and Maximum a synthesis drawn from several documents can go there. Maximum's loop sessions stay on the device unless you chose it. The app plans for a 32,768-token window there, and a Standard answer planned for it reads up to 45,000 characters."
                 ))
         }
         return rows
@@ -705,10 +706,10 @@ struct IntelligenceModeCard: View {
         [
             (
                 "The embedding model",
-                "IBM's Granite small english r2, bundled, by default, on the device (a library can use Apple's word vectors instead); each passage is embedded with its file name and, where it has one, its section in front."
+                "IBM's Granite small english r2, bundled, on the device (a library from an early version may still use Apple's word vectors). Each passage is embedded with its file name and, where it has one, its section in front."
             ),
-            ("Tables", "In PDFs and scans, read with Vision's document recognition, with captions where Vision finds them; spreadsheets, CSV and other formats are read from their own structure."),
-            ("Spotlight", "Your documents are indexed for system search, when that setting is on."),
+            ("Tables", "In PDFs and scans, read with Vision's document recognition, with captions where Vision finds them. Spreadsheets, CSV and other formats are read from their own structure."),
+            ("Spotlight", "Your documents are indexed for system search, when that setting is on. A PDF over 10 MB, or a very large text file, is listed without its passages, so search finds it by name."),
         ]
     }
 

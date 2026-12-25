@@ -27,11 +27,11 @@ struct BillingError: LocalizedError {
         case .purchaseInProgress:
             return "A purchase is already in progress for this product."
         case .verificationFailed:
-            return "We couldn't verify the App Store receipt."
+            return "This purchase couldn't be verified with the App Store."
         case let .storeKitError(error):
             return Self.userFacingStoreKitMessage(for: error)
         case .unknown:
-            return "Something went wrong during the purchase."
+            return "The App Store returned a result this version doesn't recognize. Restore Purchases checks whether it went through."
         }
     }
 }

@@ -73,25 +73,46 @@ nonisolated enum ModelCompileCache {
         let clear = shouldClear(
             models: models, clearedFor: defaults.string(forKey: clearedForModelsKey),
             adoptedFromVersionKey: defaults.string(forKey: clearedForVersionKey) != nil)
-        defaults.set(models, forKey: clearedForModelsKey)
-        guard clear else { return }
-        guard let folder = cacheFolder(fileManager: fileManager), fileManager.fileExists(atPath: folder.path) else { return }
-        let retired = folder.deletingLastPathComponent()
-            .appendingPathComponent("\(folderName).retired-\(UUID().uuidString)", isDirectory: true)
-        do {
-            try fileManager.moveItem(at: folder, to: retired)
-        } catch {
-            Log.warning("[ModelCompileCache] Could not set the old compiled models aside: \(error.localizedDescription)", category: .initialization)
-            return
+        guard let folder = cacheFolder(fileManager: fileManager) else { return }
+        // A folder set aside earlier whose removal was cut off because the app ended: nothing looked for one until
+        // 2026-12-24, so it stayed on disk.
+        var retired = setAsideFolders(beside: folder, fileManager: fileManager)
+        if clear, fileManager.fileExists(atPath: folder.path) {
+            let aside = folder.deletingLastPathComponent()
+                .appendingPathComponent("\(setAsidePrefix)\(UUID().uuidString)", isDirectory: true)
+            do {
+                try fileManager.moveItem(at: folder, to: aside)
+                retired.append(aside)
+                defaults.set(models, forKey: clearedForModelsKey)
+            } catch {
+                // Not marked as cleared, so the next launch tries again.
+                Log.warning("[ModelCompileCache] Could not set the old compiled models aside: \(error.localizedDescription)", category: .initialization)
+            }
+        } else {
+            defaults.set(models, forKey: clearedForModelsKey)
         }
+        guard !retired.isEmpty else { return }
+        let folders = retired
         Task.detached(priority: .utility) {
-            let bytes = Self.size(of: retired, fileManager: fileManager)
-            try? fileManager.removeItem(at: retired)
+            var bytes: Int64 = 0
+            for folder in folders {
+                bytes += Self.size(of: folder, fileManager: fileManager)
+                try? fileManager.removeItem(at: folder)
+            }
             Log.info(
                 "[ModelCompileCache] Removed old compiled models: \(String(format: "%.1f", Double(bytes) / 1_048_576)) MB",
                 category: .initialization)
             VerificationJournal.record("modelCache.cleared", .ok, ["megabytes": "\(bytes / 1_048_576)"])
         }
+    }
+
+    private static let setAsidePrefix = "\(folderName).retired-"
+
+    /// The folders beside the cache that `clearOncePerVersion` set aside and did not finish removing.
+    static func setAsideFolders(beside folder: URL, fileManager: FileManager = .default) -> [URL] {
+        let parent = folder.deletingLastPathComponent()
+        let names = (try? fileManager.contentsOfDirectory(atPath: parent.path)) ?? []
+        return names.filter { $0.hasPrefix(setAsidePrefix) }.map { parent.appendingPathComponent($0, isDirectory: true) }
     }
 
     private static func size(of folder: URL, fileManager: FileManager) -> Int64 {

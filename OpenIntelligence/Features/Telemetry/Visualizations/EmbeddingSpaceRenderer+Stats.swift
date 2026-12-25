@@ -396,7 +396,7 @@ extension EmbeddingSpaceRenderer {
                     EmbeddingInsight(
                         icon: "gauge.low",
                         title: "Light sample",
-                        detail: "Only \(pct) of the library is visible—raise the point cap for broader context.",
+                        detail: "Only \(pct) of the library is shown. Raise the point cap to see more.",
                         accent: .orange
                     )
                 )
@@ -404,8 +404,8 @@ extension EmbeddingSpaceRenderer {
                 cards.append(
                     EmbeddingInsight(
                         icon: "sparkles",
-                        title: "Rich coverage",
-                        detail: "Most of the library is represented. Try t-SNE or UMAP to stress-test cluster separation.",
+                        title: "Most of it shown",
+                        detail: "Most of the library is on the map. Try t-SNE or UMAP to see whether the groups stay apart.",
                         accent: .green
                     )
                 )
@@ -418,8 +418,8 @@ extension EmbeddingSpaceRenderer {
             cards.append(
                 EmbeddingInsight(
                     icon: "doc.text.magnifyingglass",
-                    title: "\(docName) dominates",
-                    detail: "\(pct) of sampled points come from this source—toggle legend chips to verify balance.",
+                    title: "Most points: \(docName)",
+                    detail: "\(pct) of the points shown come from this document. Tap names in the legend to hide or show documents.",
                     accent: .purple
                 )
             )
@@ -441,8 +441,8 @@ extension EmbeddingSpaceRenderer {
                 cards.append(
                     EmbeddingInsight(
                         icon: "link.circle",
-                        title: "Healthy coverage",
-                        detail: "\(pct) of docs are represented—use filters to focus on a storyline.",
+                        title: "Documents shown",
+                        detail: "\(pct) of documents are on the map. Use filters to show fewer.",
                         accent: .blue
                     )
                 )

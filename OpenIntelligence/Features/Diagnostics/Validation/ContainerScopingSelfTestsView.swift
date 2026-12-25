@@ -137,7 +137,7 @@ struct ContainerScopingSelfTestsView: View {
             if aEmpty && bEmpty {
                 return ScopingTestResult(name: "Document listing differs across containers",
                                   status: .skip,
-                                  details: "Both libraries have no documents indexed; listing comparison skipped.")
+                                  details: "Both libraries have no documents indexed. Listing comparison skipped.")
             }
 
             if listA != listB {
@@ -185,7 +185,7 @@ struct ContainerScopingSelfTestsView: View {
             if chunks.isEmpty {
                 return ScopingTestResult(name: "Per-message override retrieval is scoped",
                                   status: .skip,
-                                  details: "No retrieved chunks (library '\(override.name)' likely empty or dimension mismatch); retrieval scoping check skipped.")
+                                  details: "No retrieved chunks (library '\(override.name)' likely empty or dimension mismatch). Retrieval scoping check skipped.")
             }
 
             // Build lookup for document container ownership
@@ -242,7 +242,7 @@ struct ContainerScopingSelfTestsView: View {
             if output.contains("No relevant information found") {
                 return ScopingTestResult(name: "Agentic tool calls obey query container context",
                                   status: .skip,
-                                  details: "No search results in '\(target.name)'; cannot verify scoping from content.")
+                                  details: "No search results in '\(target.name)', so scoping can't be verified from content.")
             }
 
             // Parse document names from tool output lines:
@@ -296,9 +296,12 @@ struct ContainerScopingSelfTestsView: View {
             guard trimmed.hasPrefix("[") && trimmed.contains("From ") else { continue }
             if let range = trimmed.range(of: "From ") {
                 let after = trimmed[range.upperBound...]
-                // Stop at first "(" if present; otherwise take entire remainder
-                let end = after.firstIndex(of: "(") ?? after.endIndex
-                let name = after[..<end].trimmingCharacters(in: .whitespacesAndNewlines)
+                // The name ends where the search tool's own " (Page N) (Relevance: N%):" starts; a file name can hold
+                // a "(" of its own, as "Report (1).pdf" does.
+                let relevance = after.range(of: " (Relevance:", options: .backwards)?.lowerBound ?? after.endIndex
+                let withPage = after[..<relevance]
+                let end = withPage.range(of: #" \(Page \d+\)$"#, options: .regularExpression)?.lowerBound ?? withPage.endIndex
+                let name = withPage[..<end].trimmingCharacters(in: .whitespacesAndNewlines)
                 if !name.isEmpty {
                     names.append(String(name))
                 }

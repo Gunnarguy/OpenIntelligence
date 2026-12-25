@@ -51,7 +51,7 @@ struct OnboardingChecklistView: View {
     // Processing state
     @State private var hasSentImportRequest = false
     @State private var isProcessing = false
-    @State private var processingStatus = "Preparing sample workspace..."
+    @State private var processingStatus = "Getting the sample guides ready..."
     @State private var processingComplete = false
     @State private var processingFailed = false
     @State private var pulsePhase = 0.0
@@ -163,25 +163,7 @@ struct OnboardingChecklistView: View {
             .opacity(isProcessing && !processingComplete ? 0 : 1)
 
             if currentPage == 0 {
-                Button {
-                    DSHaptics.medium()
-                    withAnimation(DSAnimations.fastEase) { currentPage = 1 }
-                    startWithSamples()
-                } label: {
-                    HStack(spacing: DSSpacing.sm) {
-                        // Wraps at the largest text sizes instead of being cut to "See It in Act..." (5.7).
-                        Text("See It in Action").font(.headline)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Image(systemName: "play.fill").scaledFont(size: 13)
-                    }
-                    .foregroundStyle(palette.buttonLabel)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, DSSpacing.lg)
-                    .background(palette.ink, in: RoundedRectangle(cornerRadius: DSCorners.card, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, DSSpacing.xxl)
+                startButton
 
                 Button {
                     DSHaptics.light()
@@ -238,11 +220,37 @@ struct OnboardingChecklistView: View {
                 }
                 .buttonStyle(.plain)
                 .padding(.horizontal, DSSpacing.xxl)
-            } else {
+            } else if isProcessing {
                 Color.clear.frame(height: 52)
+            } else {
+                // Page two reached by a swipe: nothing has started, and it had no button at all (2026-12-24).
+                startButton
             }
         }
         .padding(.bottom, DSSpacing.xxl)
+    }
+
+    /// Starts the sample import, and turns to page two where it isn't already showing.
+    private var startButton: some View {
+        Button {
+            DSHaptics.medium()
+            withAnimation(DSAnimations.fastEase) { currentPage = 1 }
+            startWithSamples()
+        } label: {
+            HStack(spacing: DSSpacing.sm) {
+                // Wraps at the largest text sizes instead of being cut to "See It in Act..." (5.7).
+                Text("See It in Action").font(.headline)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "play.fill").scaledFont(size: 13)
+            }
+            .foregroundStyle(palette.buttonLabel)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, DSSpacing.lg)
+            .background(palette.ink, in: RoundedRectangle(cornerRadius: DSCorners.card, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, DSSpacing.xxl)
     }
 
     // MARK: - Page 1: Welcome
@@ -362,7 +370,11 @@ struct OnboardingChecklistView: View {
             VStack(spacing: DSSpacing.xs) {
                 // Was "Watch your library come online", which describes a loading screen
                 // rather than what is happening. This says what the user is looking at.
-                Text(processingComplete ? "Your library is ready" : "Building your library")
+                Text(
+                    processingComplete
+                        ? "Your library is ready"
+                        : (isProcessing || processingFailed ? "Building your library" : "See a library built")
+                )
                     .font(.title3.bold())
                     .foregroundStyle(palette.ink)
                     .multilineTextAlignment(.center)
@@ -778,7 +790,7 @@ struct OnboardingChecklistView: View {
             // says so rather than leaving it to be discovered.
             hardwareTranslation
 
-            Text("The only thing that can ever leave is a question you approve, and only to Apple's Private Cloud Compute.")
+            Text("An answer can go to Apple's Private Cloud Compute, with your question, your recent conversation and the passages it needs, only if you allow it. iCloud Sync is separate, and off unless you turn it on.")
                 .font(.caption)
                 .foregroundStyle(palette.ink(0.45))
                 .fixedSize(horizontal: false, vertical: true)
@@ -865,9 +877,6 @@ struct OnboardingChecklistView: View {
         let pages: Int
         let ocrPages: Int
         let domain: String
-        let sections: Int
-        let topics: Int
-        let embBoundaries: Int
         let vision: Bool
         let totalTime: Int
 
@@ -883,9 +892,6 @@ struct OnboardingChecklistView: View {
             pages = item.metrics.pageCount
             ocrPages = item.metrics.ocrPagesCount
             domain = item.metrics.documentDomain
-            sections = item.metrics.sectionsDetected
-            topics = item.metrics.topicBoundaries
-            embBoundaries = item.metrics.embeddingBoundaries
             vision = item.metrics.usedStructuredParsing
             totalTime = item.metrics.totalTimeMs
         }
@@ -934,9 +940,6 @@ struct OnboardingChecklistView: View {
                 var parts = ["\(current.chunks) chunks"]
                 let avg = item.metrics.avgChunkWords
                 if avg > 0 { parts.append("\(avg)w avg") }
-                if current.sections > 0 { parts.append("\(current.sections) sec") }
-                if current.topics > 0 { parts.append("\(current.topics) topics") }
-                if current.embBoundaries > 0 { parts.append("\(current.embBoundaries) \u{2207}sim") }
                 newEntries.append(PipelineLogEntry(icon: "square.split.2x2", color: .accentColor, text: "[\(item.filename)] Chunk \u{00b7} " + parts.joined(separator: " \u{00b7} ")))
             }
 
@@ -983,23 +986,23 @@ struct OnboardingChecklistView: View {
     private func logEntryForStageChange(item: IngestionItem) -> PipelineLogEntry? {
         let fn = item.filename
         switch item.stage {
-        case .queued: return PipelineLogEntry(icon: "clock", color: palette.ink(0.5), text: "[\(fn)] Queued in pipeline")
+        case .queued: return PipelineLogEntry(icon: "clock", color: palette.ink(0.5), text: "[\(fn)] Waiting its turn")
         case .paused: return PipelineLogEntry(icon: "pause.circle", color: .orange, text: "[\(fn)] Paused after app restart")
-        case .loading: return PipelineLogEntry(icon: "arrow.down.circle", color: palette.ink(0.6), text: "[\(fn)] Allocating secure local memory buffer...")
-        case .transcribing: return PipelineLogEntry(icon: "waveform", color: .orange, text: "[\(fn)] Transcribing audio via Whisper...")
-        case .extracting: return PipelineLogEntry(icon: "doc.text.magnifyingglass", color: .accentColor, text: "[\(fn)] Parsing layout & extracting raw text...")
-        case .chunking: return PipelineLogEntry(icon: "rectangle.split.3x1", color: .accentColor, text: "[\(fn)] Running semantic sentence chunking...")
-        case .analyzing: return PipelineLogEntry(icon: "brain", color: .accentColor, text: "[\(fn)] Running layout intelligence & category routing...")
-        case .adapting: return PipelineLogEntry(icon: "gearshape.2", color: .accentColor, text: "[\(fn)] Optimizing index hyperparameters...")
-        case .reindexing: return PipelineLogEntry(icon: "arrow.triangle.2.circlepath", color: .orange, text: "[\(fn)] Rebuilding layout graph...")
+        case .loading: return PipelineLogEntry(icon: "arrow.down.circle", color: palette.ink(0.6), text: "[\(fn)] Opening the file...")
+        case .transcribing: return PipelineLogEntry(icon: "waveform", color: .orange, text: "[\(fn)] Transcribing audio on this device...")
+        case .extracting: return PipelineLogEntry(icon: "doc.text.magnifyingglass", color: .accentColor, text: "[\(fn)] Reading the text and layout...")
+        case .chunking: return PipelineLogEntry(icon: "rectangle.split.3x1", color: .accentColor, text: "[\(fn)] Splitting the text into passages...")
+        case .analyzing: return PipelineLogEntry(icon: "brain", color: .accentColor, text: "[\(fn)] Learning the words it uses...")
+        case .adapting: return PipelineLogEntry(icon: "gearshape.2", color: .accentColor, text: "[\(fn)] Setting how it's split into passages...")
+        case .reindexing: return PipelineLogEntry(icon: "arrow.triangle.2.circlepath", color: .orange, text: "[\(fn)] Rebuilding its index...")
         case .embedding: return PipelineLogEntry(icon: "point.3.connected.trianglepath.dotted", color: .green, text: "[\(fn)] Turning passages into vectors...")
-        case .indexing: return PipelineLogEntry(icon: "magnifyingglass", color: .accentColor, text: "[\(fn)] Generating BM25 dictionary + HNSW vectors...")
-        case .storing: return PipelineLogEntry(icon: "externaldrive", color: .secondary, text: "[\(fn)] Serializing index to secure local container...")
+        case .indexing: return PipelineLogEntry(icon: "magnifyingglass", color: .accentColor, text: "[\(fn)] Building the keyword index and saving the vectors...")
+        case .storing: return PipelineLogEntry(icon: "externaldrive", color: .secondary, text: "[\(fn)] Saving and finishing up...")
         case .complete: return nil
         case .cancelled: return PipelineLogEntry(icon: "slash.circle.fill", color: .orange, text: "[\(fn)] Cancelled")
         case .failed:
             let err = item.errorMessage ?? "Unknown error"
-            return PipelineLogEntry(icon: "xmark.circle.fill", color: .red, text: "[\(fn)] Ingestion failed: \(err)")
+            return PipelineLogEntry(icon: "xmark.circle.fill", color: .red, text: "[\(fn)] Import failed: \(err)")
         }
     }
 
@@ -1014,11 +1017,14 @@ struct OnboardingChecklistView: View {
         }
         
         switch currentPipelinePhase {
-        case .extract: return "Reading every word from your documents..."
-        case .chunk: return "Breaking content into searchable pieces..."
-        case .embed: return "Converting text to AI-readable vectors..."
-        case .index: return "Building your personal search index..."
-        case .none: return isProcessing ? "Preparing the pipeline..." : "Ready to process"
+        case .extract: return "Reading your documents..."
+        case .chunk: return "Splitting the text into passages..."
+        case .embed: return "Turning passages into vectors..."
+        case .index: return "Building the search index..."
+        case .none:
+            if isProcessing { return "Working on your guides..." }
+            if processingComplete { return "Ready for your questions" }
+            return processingFailed ? "The import didn't finish" : "Nothing has started yet"
         }
     }
 
@@ -1097,10 +1103,9 @@ struct OnboardingChecklistView: View {
         smoothTimeMs = 0
         withAnimation(DSAnimations.fastEase) { 
             isProcessing = true
-            logEntries.append(PipelineLogEntry(icon: "lock.shield", color: .accentColor, text: "Locking local workspace container enclaves..."))
-            logEntries.append(PipelineLogEntry(icon: "cpu.fill", color: .accentColor, text: "Getting the embedding model ready..."))
-            logEntries.append(PipelineLogEntry(icon: "square.stack.3d.up.fill", color: .accentColor, text: "Loading the sentence embedding model (384D)..."))
-            logEntries.append(PipelineLogEntry(icon: "doc.fill", color: .accentColor, text: "Scanning sample documents directory..."))
+            // The import queue's own stages say the rest. Two lines here named a model load that had not started, and a
+            // third a folder scan that never happens (2026-12-24).
+            logEntries.append(PipelineLogEntry(icon: "doc.fill", color: .accentColor, text: "Getting the sample guides ready..."))
         }
         
         withAnimation(.linear(duration: 2.0).repeatForever(autoreverses: false)) {

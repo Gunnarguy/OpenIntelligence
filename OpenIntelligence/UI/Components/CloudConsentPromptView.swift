@@ -105,6 +105,15 @@ struct CloudConsentPromptView: View {
         .animation(DSAnimations.snappySpring, value: showDetails)
     }
 
+    /// Illustrate asks through the same sheet, for a picture and not an answer (5.9.1).
+    private var isPicture: Bool { record.isPicture }
+
+    private var headline: String {
+        if isPrewarm { return "Let Apple's servers write some answers" }
+        return isPicture
+            ? "This picture would be made on Apple's servers" : "This answer would be written on Apple's servers"
+    }
+
     private var headerSection: some View {
         VStack(spacing: DSSpacing.sm) {
             // Apple-style cloud icon with shield
@@ -121,7 +130,7 @@ struct CloudConsentPromptView: View {
             Text("Private Cloud Compute")
                 .font(.title2.weight(.semibold))
 
-            Text(isPrewarm ? "Enable Apple's secure cloud processing" : "Request requires cloud processing")
+            Text(headline)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -153,7 +162,7 @@ struct CloudConsentPromptView: View {
             ConsentFeatureRow(
                 icon: "eye.slash.fill",
                 iconColor: .accentColor,
-                title: "Deleted after the answer",
+                title: isPicture ? "Deleted after the picture" : "Deleted after the answer",
                 subtitle: "Kept in no form, and not available to Apple"
             )
 
@@ -189,8 +198,8 @@ struct CloudConsentPromptView: View {
                     countStyle: .file
                 )
             )
-            if let routeReason = record.routeReason {
-                ConsentDetailRow(label: "Why PCC", value: routeReason.rawValue)
+            if let routeReason = record.routeReason, let reason = Self.plainReason(routeReason) {
+                ConsentDetailRow(label: "Why PCC", value: reason)
             }
         }
         .font(.footnote)
@@ -199,6 +208,20 @@ struct CloudConsentPromptView: View {
             RoundedRectangle(cornerRadius: DSCorners.card, style: .continuous)
                 .fill(DSColors.surface)
         )
+    }
+
+    /// Why the answer would go to Private Cloud Compute, in plain words. The sheet showed the code's own names,
+    /// "localContextExceeded" (2026-12-24). Nil for the reasons that keep an answer on the device.
+    static func plainReason(_ reason: ModelRouteReason) -> String? {
+        switch reason {
+        case .userRequiredCloud: return "You chose PCC"
+        case .localContextExceeded: return "Too long for this device's model"
+        case .complexSynthesis: return "Draws on several documents"
+        case .exactAnswerAvailable, .privacyRequiredLocal, .userRequiredLocal, .insufficientEvidence,
+            .localContextFits, .pccUnavailable, .pccQuotaReached, .consentUnavailable, .networkUnavailable,
+            .fallback:
+            return nil
+        }
     }
 
     private var buttonsSection: some View {
@@ -220,6 +243,14 @@ struct CloudConsentPromptView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(DSColors.accent)
+
+            // The other two choices are about this picture only.
+            if isPicture {
+                Text("Always Allow covers written answers too.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
 
             // Secondary actions row
             HStack(spacing: DSSpacing.sm) {
@@ -244,7 +275,7 @@ struct CloudConsentPromptView: View {
                     DSHaptics.warning()
                     decide(.deny)
                 } label: {
-                    Text(isPrewarm ? "Not Now" : "Deny")
+                    Text(isPrewarm || isPicture ? "Not Now" : "Deny")
                         .font(.subheadline.weight(.medium))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)

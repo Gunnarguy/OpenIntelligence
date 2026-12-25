@@ -44,14 +44,8 @@ private struct AreaNavigationTitle: ViewModifier {
 }
 
 #if os(macOS)
+    import AppKit
     import Combine
-
-    /// Whether an area is in front, read when a binding's setter runs rather than when it was made. An inspector's
-    /// binding made while its area was in front can be written false as the area goes behind, which is not the person
-    /// closing it.
-    final class MacAreaFlag {
-        var isActive = true
-    }
 
     /// A row of the Mac sidebar.
     enum MacSidebarItem: Hashable {
@@ -70,8 +64,8 @@ private struct AreaNavigationTitle: ViewModifier {
         case storage(UUID, LibrarySyncMode)
     }
 
-    /// An answer's details for the inspector: what `ChatResponseDetailsView` shows, and the library's documents so a
-    /// source can open its page.
+    /// An answer's details for the sheet over the chat: what `ChatResponseDetailsView` shows, and the library's
+    /// documents so a source can open its page.
     struct MacAnswerDetails: Identifiable {
         let id = UUID()
         let metadata: ResponseMetadata
@@ -89,6 +83,80 @@ private struct AreaNavigationTitle: ViewModifier {
     /// the store that follows, and the request would wait there for the next screen to subscribe.
     @MainActor
     final class MacShellCommands: ObservableObject {
+        /// Every main window's commands; one whose window is gone leaves by itself.
+        private static let all = NSHashTable<MacShellCommands>.weakObjects()
+        /// The window these are for, once its view is in one (`MacWindowReader`).
+        fileprivate weak var window: NSWindow?
+        /// A request as it is posted, for the window that is to show it (`AppNavigationRequest.onPost`).
+        let posted = PassthroughSubject<AppDestination, Never>()
+
+        init() { Self.all.add(self) }
+
+        /// Whether this window is still there: on screen, in the Dock or behind another tab.
+        var isOpen: Bool {
+            guard let window else { return false }
+            return window.isVisible || window.isMiniaturized || (window.tabGroup?.windows.count ?? 0) > 1
+        }
+
+        /// Whether another main window is on screen.
+        var anotherWindowIsOnScreen: Bool {
+            Self.all.allObjects.contains { $0 !== self && $0.window?.isVisible == true }
+        }
+
+        /// The main window nearest the front, or nil when none is on screen. The Settings and Atlas windows are not main
+        /// windows: neither takes a request.
+        static var front: MacShellCommands? {
+            let open = all.allObjects.filter { $0.window?.isVisible == true }
+            for window in NSApplication.shared.orderedWindows {
+                if let commands = open.first(where: { $0.window === window }) { return commands }
+            }
+            return open.first
+        }
+
+        /// Whether this window acts on what a menu, a link or an action asks for. Through 5.9 every window did, or the one
+        /// opened last (2026-12-24). With no main window on screen the one being opened takes it.
+        var takesRequests: Bool { Self.front.map { $0 === self } ?? true }
+
+        /// Brings the main window forward, out of the Dock if it was minimised, and returns its commands. Nil when there
+        /// is none.
+        static func bringForward() -> MacShellCommands? {
+            if let shown = front, let window = shown.window {
+                window.makeKeyAndOrderFront(nil)
+                return shown
+            }
+            guard let minimised = all.allObjects.first(where: { $0.window?.isMiniaturized == true }) else { return nil }
+            minimised.window?.deminiaturize(nil)
+            return minimised
+        }
+
+        /// Go > Atlas and Go > Database while the Settings or Atlas window is in front, or none is: they were greyed out
+        /// then through 5.9 (2026-12-24). The main window comes forward for them, or one is opened.
+        static func show(_ area: ContentView.Tab) {
+            if let main = bringForward() {
+                main.areaRequest = area
+            } else if let address = link(for: area) {
+                NSWorkspace.shared.open(address)
+            }
+        }
+
+        /// The address that opens a window on one of the two areas `AppLink` has none for, and the area it names.
+        static func link(for area: ContentView.Tab) -> URL? {
+            switch area {
+            case .visualizations: return URL(string: "\(AppLink.scheme)://atlas")
+            case .database: return URL(string: "\(AppLink.scheme)://database")
+            case .chat, .documents, .settings: return nil
+            }
+        }
+
+        static func area(for link: URL) -> ContentView.Tab? {
+            guard link.scheme?.lowercased() == AppLink.scheme else { return nil }
+            switch link.host?.lowercased() {
+            case "atlas": return .visualizations
+            case "database": return .database
+            default: return nil
+            }
+        }
+
         func clear<Value>(_ keyPath: ReferenceWritableKeyPath<MacShellCommands, Value?>) {
             DispatchQueue.main.async { [weak self] in self?[keyPath: keyPath] = nil }
         }
@@ -96,11 +164,47 @@ private struct AreaNavigationTitle: ViewModifier {
         @Published var libraryCommand: MacLibraryCommand?
         /// For the Chat screen: the conversation chosen in the sidebar.
         @Published var threadToOpen: UUID?
+        /// The conversation this window's Chat shows, said by that screen. The engine's `activeThreadId` is one for every
+        /// window: with two, the sidebar compared with the other's (2026-12-24).
+        @Published var openThread: UUID?
         /// For the window: the area a menu command asks for (Go > Atlas, Go > Database).
         @Published var areaRequest: ContentView.Tab?
-        /// For the Chat screen: the answer whose details show in the window's inspector (5.8), where the iPhone shows
-        /// them in a sheet over the chat.
+        /// For the Chat screen: the answer whose details show in a sheet of a fixed size over the chat (5.8).
         @Published var answerDetails: MacAnswerDetails?
+    }
+
+    /// Tells a main window's `MacShellCommands` which window it is in.
+    struct MacWindowReader: NSViewRepresentable {
+        let commands: MacShellCommands
+
+        func makeNSView(context: Context) -> ReaderView {
+            let view = ReaderView()
+            view.commands = commands
+            return view
+        }
+
+        func updateNSView(_ view: ReaderView, context: Context) {}
+
+        final class ReaderView: NSView {
+            weak var commands: MacShellCommands?
+
+            override func viewDidMoveToWindow() {
+                super.viewDidMoveToWindow()
+                commands?.window = window
+            }
+        }
+    }
+
+    /// Shows a request in the window it was sent to (`MacShellCommands.posted`).
+    struct MacWindowRequests: ViewModifier {
+        let commands: MacShellCommands
+        let show: (AppDestination) -> Void
+
+        func body(content: Content) -> some View {
+            content
+                .background { MacWindowReader(commands: commands).frame(width: 0, height: 0).accessibilityHidden(true) }
+                .onReceive(commands.posted) { destination in show(destination) }
+        }
     }
 
     extension EnvironmentValues {
@@ -173,7 +277,7 @@ private struct AreaNavigationTitle: ViewModifier {
                 loadThreads()
             }
             .alert(
-                "Thread Limit Reached",
+                "Conversation Limit Reached",
                 isPresented: Binding(get: { threadError != nil }, set: { if !$0 { threadError = nil } })
             ) {
                 Button("OK", role: .cancel) {}
@@ -266,14 +370,23 @@ private struct AreaNavigationTitle: ViewModifier {
         private func delete(_ thread: EvidenceThread) {
             let containerId = containerService.activeContainerId
             try? ragService.threadStore.deleteThread(id: thread.id, containerId: containerId)
-            if ragService.activeThreadId == thread.id {
+            let shown = commands.openThread ?? ragService.activeThreadId
+            let isShownHere = shown == thread.id
+            if !isShownHere, ragService.activeThreadId == thread.id, let shown,
+                (try? ragService.threadStore.getThread(id: shown, containerId: containerId)) != nil
+            {
+                // Another window's was deleted, and this one's becomes the library's open one again. Left on a new, empty
+                // conversation, the next launch opened that one (2026-12-24).
+                _ = ragService.loadThread(shown, for: containerId)
+            } else if isShownHere || ragService.activeThreadId == thread.id {
                 do {
                     try ragService.createNewThread(for: containerId)
-                    if let fresh = ragService.activeThreadId {
-                        commands.threadToOpen = fresh
-                    }
+                    // Also for a window on a New Chat with nothing asked in it, which has no file to load.
+                    if let fresh = ragService.activeThreadId { commands.threadToOpen = fresh }
                 } catch let quotaError as EvidenceThreadQuotaError {
                     threadError = quotaError.localizedDescription
+                    // The deleted conversation opens as an empty chat, so its messages leave the window.
+                    if isShownHere { commands.threadToOpen = thread.id }
                 } catch {
                     Log.error("[MacSidebar] Failed to create thread: \(error.localizedDescription)", category: .ui)
                 }

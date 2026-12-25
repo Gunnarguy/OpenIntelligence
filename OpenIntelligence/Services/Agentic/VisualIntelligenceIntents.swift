@@ -29,6 +29,9 @@ struct AnalyzeImageIntent: AppIntent {
 
     static var openAppWhenRun: Bool = false
 
+    // What it returns comes from the person's documents, so a locked device asks to be unlocked first (5.9.1).
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
     @Parameter(title: "Image", description: "The image to analyze")
     var imageFile: IntentFile
 
@@ -80,6 +83,9 @@ struct AnalyzeImageIntent: AppIntent {
                         question,
                         topK: 3,
                         config: config,
+                        // Only Standard reads evidence brought with the question (2026-12-24: with Deep Think or
+                        // Maximum selected in the app, the image's text was left out).
+                        qualityModeOverride: .standard,
                         externalEvidence: [.imageOCR(extractedText, metadata)]
                     )
                     let answer = response.generatedResponse
@@ -120,9 +126,7 @@ struct AnalyzeImageIntent: AppIntent {
     /// Extract text from image data using Vision framework
     private func extractText(from imageData: Data) async throws -> String {
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = true
-        request.revision = VNRecognizeTextRequestRevision3
+        OCRConfiguration.configureRequest(request)
 
         let handler = VNImageRequestHandler(data: imageData, options: [:])
         try handler.perform([request])
@@ -185,11 +189,22 @@ struct VisualSearchIntent: AppIntent {
 
     static var openAppWhenRun: Bool = false
 
+    // What it returns comes from the person's documents, so a locked device asks to be unlocked first (5.9.1).
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
     @Parameter(title: "Photo", description: "Photo to extract search context from")
     var photo: IntentFile
 
     static var parameterSummary: some ParameterSummary {
         Summary("Search documents using \(\.$photo)")
+    }
+
+    /// The question the library is searched with: the photo's own words, model numbers first, as the Visual
+    /// Intelligence search picks them. Through 5.9 every photo asked the same fixed sentence (found 2026-12-24).
+    nonisolated static func question(forPhotoText text: String) -> String {
+        let terms = VisualSearchTerms.from(text: text, labels: [])
+        let words = terms.isEmpty ? String(text.prefix(120)) : terms.joined(separator: ", ")
+        return "What do my documents say about \(words)?"
     }
 
     /// Returns what the search wrote, and throws where it used to return a successful result
@@ -204,8 +219,7 @@ struct VisualSearchIntent: AppIntent {
 
             // Extract text from the photo
             let request = VNRecognizeTextRequest()
-            request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = true
+            OCRConfiguration.configureRequest(request)
 
             let handler = VNImageRequestHandler(data: imageData, options: [:])
             try handler.perform([request])
@@ -231,9 +245,10 @@ struct VisualSearchIntent: AppIntent {
                     boundingBoxes: nil
                 )
                 let response = try await ragService.query(
-                    "Find content relevant to the photo",
+                    Self.question(forPhotoText: extractedText),
                     topK: 5,
                     config: config,
+                    qualityModeOverride: .standard,  // the one mode that reads the photo's text beside the passages
                     externalEvidence: [.imageOCR(extractedText, metadata)]
                 )
 
@@ -247,7 +262,7 @@ struct VisualSearchIntent: AppIntent {
                     )
                 )
             } catch {
-                throw OIIntentError("The search did not finish: \(error.localizedDescription)")
+                throw OIIntentError("The search didn't finish: \(error.localizedDescription)")
             }
 
         } catch {

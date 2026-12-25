@@ -268,7 +268,10 @@ extension RAGService {
     /// sync pass took the kept file for an orphan and deleted it (`Deleted local orphaned document file`, 13:58:49 that
     /// day), so the document could not come back at all.
     func removeDocument(_ document: Document, keepPhysicalFile: Bool = false, forRebuild: Bool = false) async throws {
-        if !forRebuild { registerDeletedDocuments([document]) }
+        if !forRebuild {
+            keepDeletionsOnThisDevice([document])
+            registerDeletedDocuments([document])
+        }
         let targetContainerId = await MainActor.run {
             document.containerId ?? self.containerService.containers.first?.id
                 ?? self.containerService.activeContainerId
@@ -286,6 +289,12 @@ extension RAGService {
 
         // Remove entity index entries to prevent ghost entities from deleted documents
         await EntityIndexService.shared.removeDocument(document.id)
+        // Its names, kept under its id. A rebuild adds the ones it reads to these, each once.
+        if !forRebuild { await GazetteerService.shared.removeTerms(source: document.id.uuidString) }
+        // And the words, names and addresses it taught the library's vocabulary
+        await ContainerVocabularyService.shared.forget(
+            document.id, containerId: targetContainerId,
+            listed: Set(documentsForContainer(targetContainerId).map(\.id)).subtracting(forRebuild ? [] : [document.id]))
 
         // Delete physical file if it's in our internal storage
         if !keepPhysicalFile, !forRebuild {
@@ -331,13 +340,14 @@ extension RAGService {
         let activeId = await MainActor.run { self.containerService.activeContainerId }
         // Remove All Documents doesn't empty the guide library (5.8); deleting the library itself still can.
         if await MainActor.run(body: { self.containerService.isGuideLibrary(activeId) }) { return }
-        let docsToDelete = await MainActor.run {
-            self.documents.filter { $0.containerId == activeId }
-        }
+        // With the documents from before libraries, which name none and are shown in the first one: through 5.9 they
+        // stayed listed after Remove All Documents, with their passages gone (found 2026-12-24).
+        let docsToDelete = await MainActor.run { self.documentsForContainer(activeId) }
         // Recorded as deleted before anything is removed, as `removeDocument` does (5.7): the model work that follows
         // an import reads the record to know its document is going (`enrichmentTargetState`), and through 5.6 this
         // wrote it after the store was emptied (review, 2026-10-19). A store that cannot be emptied leaves the
         // documents as they were, record included.
+        keepDeletionsOnThisDevice(docsToDelete)
         registerDeletedDocuments(docsToDelete)
         let db = await dbForActiveContainer()
         do {
@@ -354,6 +364,12 @@ extension RAGService {
         // FTS5: Single bulk operation for entire container (most efficient)
         await SQLiteFullTextService.shared.deleteContainer(containerId: activeId)
         await SQLiteFullTextService.shared.deleteChunksForContainer(containerId: activeId)
+        for doc in docsToDelete where doc.containerId == nil {
+            await SQLiteFullTextService.shared.delete(for: doc.id)
+            await SQLiteFullTextService.shared.deleteChunks(for: doc.id)
+        }
+        // The words learned from these documents, kept in a file of their own that nothing removed through 5.9.
+        await ContainerVocabularyService.shared.clearVocabulary(for: activeId)
 
         // Legacy file storage: Delete individual documents
         for doc in docsToDelete {
@@ -375,6 +391,7 @@ extension RAGService {
         // without this, entities extracted from wiped documents keep resolving.
         for doc in docsToDelete {
             await EntityIndexService.shared.removeDocument(doc.id)
+            await GazetteerService.shared.removeTerms(source: doc.id.uuidString)
         }
 
         // The imported copies on disk. `removeDocument` deletes these one at a time under the
@@ -390,7 +407,8 @@ extension RAGService {
         await SuggestedQuestionsService.shared.clearQuestionBank(for: activeId)
 
         await MainActor.run {
-            documents.removeAll { $0.containerId == activeId }
+            let deletedIds = Set(docsToDelete.map(\.id))
+            documents.removeAll { deletedIds.contains($0.id) }
             totalChunksStored = documents.reduce(0) { $0 + $1.totalChunks }
             syncContainerStats(for: activeId)
         }
@@ -402,19 +420,150 @@ extension RAGService {
         refreshIntelligence(for: activeId, force: true)
     }
 
+    /// What a rebuild does with a document when its turn comes.
+    private enum RebuildTurn {
+        case rebuild, skip, stop
+    }
+
+    /// Reads the document's row in the queue panel: waits while it is paused, skips a cancelled one, and stops when the
+    /// person closed the panel or discarded the rows.
+    @MainActor
+    private func rebuildTurn(for id: UUID, in rebuildItems: [IngestionItem]) async -> RebuildTurn {
+        var isWaiting = false
+        while !Task.isCancelled {
+            guard let row = ingestionItems.first(where: { $0.id == id }) else {
+                return rebuildRowsWereDismissed(id, in: rebuildItems) ? .stop : .rebuild
+            }
+            switch row.stage {
+            case .paused:
+                // Nothing runs while it waits. The document before it left `isProcessing` true, which kept an iPhone's
+                // screen on and held up other libraries' rebuilds until Continue.
+                if !isWaiting, ingestionTask == nil,
+                    !ingestionItems.contains(where: { Self.rebuildsInHand[$0.id] != nil })
+                {
+                    isProcessing = false
+                    processingStatus = ""
+                }
+                isWaiting = true
+                try? await Task.sleep(for: .milliseconds(300))
+            case .cancelled: return .skip
+            default: return .rebuild
+            }
+        }
+        return .stop
+    }
+
+    /// Whether the person took a rebuild's rows off the queue: this one is gone and its rebuild's rows are retired. Any
+    /// of them, because a large rebuild has more rows than the retired list keeps. A row can also go with a queue file
+    /// that is reloaded, and that stops nothing.
+    @MainActor
+    private func rebuildRowsWereDismissed(_ id: UUID, in rebuildItems: [IngestionItem]) -> Bool {
+        guard !ingestionItems.contains(where: { $0.id == id }) else { return false }
+        let ids = Set(rebuildItems.map(\.id))
+        return ingestionQueueTombstones.contains { ids.contains($0.id) }
+    }
+
+    /// Takes the person's Cancel of the document in hand, when there was one, and ends its row.
+    @MainActor
+    private func takeCancel(of id: UUID, filename: String) -> Bool {
+        guard requestedIngestionCancellationIds.remove(id) != nil else { return false }
+        updateIngestionItem(id: id, filename: filename, stage: .cancelled, detail: "Cancelled")
+        return true
+    }
+
+    /// The documents a rebuild for new settings did not reach, by library, because the person cancelled or stopped it
+    /// or it failed. Saved, so the library's banner stays and its Rebuild cuts them to the new passage size. Through
+    /// 5.9 the next health check took the banner down, and Rebuild kept their old passages (2026-12-24).
+    @MainActor static var documentsOwedNewSettings: [UUID: Set<UUID>] {
+        get {
+            let saved = UserDefaults.standard.dictionary(forKey: "documentsOwedNewSettings") as? [String: [String]] ?? [:]
+            return Dictionary(
+                saved.compactMap { library, documents in
+                    UUID(uuidString: library).map { ($0, Set(documents.compactMap(UUID.init(uuidString:)))) }
+                }, uniquingKeysWith: { $0.union($1) })
+        }
+        set {
+            let kept = newValue.filter { !$0.value.isEmpty }
+            UserDefaults.standard.set(
+                Dictionary(uniqueKeysWithValues: kept.map { ($0.key.uuidString, $0.value.map(\.uuidString)) }),
+                forKey: "documentsOwedNewSettings")
+        }
+    }
+
+    /// Those of them the library still lists.
+    @MainActor
+    func documentsLeftOnOldSettings(in libraryId: UUID) -> Set<UUID> {
+        guard let owed = Self.documentsOwedNewSettings[libraryId] else { return [] }
+        return owed.intersection(documentsForContainer(libraryId).map(\.id))
+    }
+
+    /// Takes a library's rebuild banner down, unless some of its documents still wait for the settings chosen for it.
+    @MainActor
+    func settleRebuildBanner(for libraryId: UUID) {
+        if documentsLeftOnOldSettings(in: libraryId).isEmpty {
+            librariesNeedingIndexRebuild.remove(libraryId)
+        } else {
+            librariesNeedingIndexRebuild.insert(libraryId)
+        }
+    }
+
     /// Rebuild embeddings for every document in the specified container
+    ///
+    /// One that fails, or whose task is cancelled, ends the rows it leaves in the queue and shows the library's rebuild
+    /// banner. Through 5.9 the rows stayed "Queued for rebuild" until the app was opened again, and with them waiting
+    /// no list from iCloud was read and no keyword index written (2026-12-24).
     func reembedDocuments(
         in containerId: UUID? = nil,
         reason: String? = nil,
         onlyDocumentIds: Set<UUID>? = nil,
         progressHandler: (@MainActor (ReembedProgress) -> Void)? = nil
     ) async throws {
+        var rows: [(item: IngestionItem, document: UUID)] = []
+        do {
+            try await rebuildDocuments(
+                in: containerId, reason: reason, onlyDocumentIds: onlyDocumentIds, progressHandler: progressHandler,
+                rowsAdded: { rows = $0 })
+        } catch {
+            endRebuildRows(rows, after: error, reason: reason)
+            throw error
+        }
+        if Task.isCancelled { endRebuildRows(rows, after: CancellationError(), reason: reason) }
+    }
+
+    /// Ends the rows of a rebuild that stopped before their turn came.
+    @MainActor
+    private func endRebuildRows(_ rows: [(item: IngestionItem, document: UUID)], after error: Error, reason: String?) {
+        requestedIngestionCancellationIds.subtract(rows.map(\.item.id))
+        let wasCancelled = error is CancellationError
+        for row in rows where ingestionItems.contains(where: { $0.id == row.item.id && !$0.stage.isTerminal }) {
+            updateIngestionItem(
+                id: row.item.id, filename: row.item.filename, stage: wasCancelled ? .cancelled : .failed,
+                detail: wasCancelled ? "Cancelled" : "Couldn't be rebuilt", progress: 1.0,
+                errorMessage: wasCancelled ? nil : error.localizedDescription)
+            guard let library = row.item.containerId else { continue }
+            librariesNeedingIndexRebuild.insert(library)
+            if !Self.isAutomaticSelfHealingReason(reason ?? ""), !modelChangeRebuildContainerIds.contains(library) {
+                Self.documentsOwedNewSettings[library, default: []].insert(row.document)
+            }
+        }
+    }
+
+    private func rebuildDocuments(
+        in containerId: UUID?,
+        reason: String?,
+        onlyDocumentIds: Set<UUID>?,
+        progressHandler: (@MainActor (ReembedProgress) -> Void)?,
+        rowsAdded: ([(item: IngestionItem, document: UUID)]) -> Void
+    ) async throws {
         #if os(macOS)
             // Keep the Mac from idle-sleeping or App Nap slowing a rebuild (5.8). iPhone and iPad keep a rebuild going
             // with a continued-processing task; the Mac had nothing, and 5.8's new embedding model rebuilds every
             // library once, which the owner recommends running on the Mac.
-            let keepAwake = ProcessInfo.processInfo.beginActivity(
-                options: [.userInitiated, .idleSystemSleepDisabled], reason: "Rebuilding a library's search index")
+            func beginKeepingAwake() -> NSObjectProtocol {
+                ProcessInfo.processInfo.beginActivity(
+                    options: [.userInitiated, .idleSystemSleepDisabled], reason: "Rebuilding a library's search index")
+            }
+            var keepAwake = beginKeepingAwake()
             defer { ProcessInfo.processInfo.endActivity(keepAwake) }
         #endif
         let targetContainerId: UUID
@@ -547,6 +696,10 @@ extension RAGService {
         }
 
         await MainActor.run {
+            // A rebuild with nothing importing is a new import; rows that failed before it aren't part of it (2026-12-24).
+            if !ingestionItems.contains(where: { !$0.stage.isTerminal && !Self.isAnotherDevicesItem($0) }) {
+                Self.failedInEarlierImports.formUnion(ingestionItems.filter { $0.stage == .failed }.map(\.id))
+            }
             // Add all rebuild items to the queue so they're visible
             ingestionItems.append(contentsOf: rebuildItems)
             for item in rebuildItems {
@@ -564,13 +717,21 @@ extension RAGService {
                 syncIngestionLiveActivity()
             }
         }
+        rowsAdded(zip(rebuildItems, documentsToRebuild).map { (item: $0, document: $1.id) })
 
         defer {
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.processingStatus = ""
-                self.isProcessing = false
+                // An import can run beside the rebuild, and goes on.
+                if self.ingestionTask == nil {
+                    self.processingStatus = ""
+                    self.isProcessing = false
+                }
+                // The overviews of files added just before it, which wait while the app is busy.
+                self.runDeferredEnrichmentsIfNeeded()
                 if self.libraryRebuildProgress?.libraryId == targetContainerId { self.libraryRebuildProgress = nil }
+                // Paused on its last document, the rebuild left nothing for Continue.
+                if !self.ingestionItems.contains(where: { $0.stage == .paused }) { self.ingestionPausedByPerson = false }
                 // Prune completed items after a delay
                 self.pruneCompletedIngestionItems(delay: 5.0)
             }
@@ -588,10 +749,19 @@ extension RAGService {
         )
 
         var wasStoppedByUser = false
+        // Whether every document's turn came and none failed, which is when a model-change rebuild is over.
+        var everyDocumentDone = true
+        // Whether the person cancelled some of the documents, which then keep what they had.
+        var someWereCancelled = false
+        // The documents not yet as the library's settings ask (`documentsOwedNewSettings`).
+        var notReached = Set(documentsToRebuild.map(\.id))
         // Where the rebuild stopped because its library is gone (5.8): this document and the rest are left as they are.
         var libraryGoneAt: Int?
         for (index, document) in documentsToRebuild.enumerated() {
-            if Task.isCancelled { break }
+            if Task.isCancelled {
+                everyDocumentDone = false
+                break
+            }
             if isAutomaticSelfHealing,
                 await MainActor.run(body: { self.isSelfHealingSuppressed(for: targetContainerId) })
             {
@@ -609,6 +779,29 @@ extension RAGService {
             }
 
             let trackingId = rebuildItems[index].id
+
+            // The queue panel shows these rows with Pause, Cancel and X, and through 5.9 the rebuild read none of them:
+            // the rows said "Paused" while the device went on (found 2026-12-24).
+            #if os(macOS)
+                // A Mac may sleep while the rebuild waits on a pause.
+                let waitsOnAPause = ingestionItems.contains { $0.id == trackingId && $0.stage == .paused }
+                if waitsOnAPause { ProcessInfo.processInfo.endActivity(keepAwake) }
+            #endif
+            let turn = await rebuildTurn(for: trackingId, in: rebuildItems)
+            #if os(macOS)
+                if waitsOnAPause { keepAwake = beginKeepingAwake() }
+            #endif
+            if turn == .stop {
+                wasStoppedByUser = true
+                break
+            }
+            if turn == .skip {
+                everyDocumentDone = false
+                someWereCancelled = true
+                continue
+            }
+            Self.rebuildsInHand[trackingId] = RebuildInHand()
+            defer { Self.rebuildsInHand[trackingId] = nil }
 
             // A document deleted while the rebuild runs is waiting out its undo seconds with its file still
             // there, and rebuilding it would import it again under a new id (5.7, `scheduleRemoval`).
@@ -649,6 +842,7 @@ extension RAGService {
             // than read and split every file again. Measured on the owner's iPhone on 2026-11-12: the full re-import
             // took 3 of 37 documents in 4.5 minutes, because each document's own tuned chunking differs from the
             // library default and so always counted as changed.
+            let settingsAreTheDocuments = chunkingConfigHasNotChanged && !isAutomaticSelfHealing
             if await MainActor.run(body: { self.modelChangeRebuildContainerIds.contains(targetContainerId) }) {
                 chunkingConfigHasNotChanged = true
             }
@@ -708,7 +902,7 @@ extension RAGService {
 
                 await MainActor.run {
                     self.processingStatus =
-                        "Re-embedding \(document.filename) (optimized) (\(index + 1)/\(documentsToRebuild.count))"
+                        "Rebuilding the vectors of \(document.filename) (\(index + 1)/\(documentsToRebuild.count))"
                     self.libraryRebuildProgress = LibraryRebuildProgress(
                         libraryId: targetContainerId, done: index, total: documentsToRebuild.count,
                         filename: document.filename)
@@ -724,7 +918,7 @@ extension RAGService {
                         id: trackingId,
                         filename: document.filename,
                         stage: .embedding,
-                        detail: "Re-embedding \(chunksToReembed.count) chunks (optimized)...",
+                        detail: "Rebuilding the vectors of \(chunksToReembed.count) \(chunksToReembed.count == 1 ? "passage" : "passages")...",
                         progress: 0.0
                     ) { metrics in
                         metrics.isRebuild = true
@@ -739,6 +933,7 @@ extension RAGService {
                 var textsToEmbed: [String] = []
                 var updatedChunks: [DocumentChunk] = []
                 let maxTokens = containerEmbeddingService.maxSafeTokens
+                await containerEmbeddingService.waitForTokenizer()
 
                 let translatedChunkTexts = await translatedTextsForEmbedding(
                     chunksToReembed.map { $0.content },
@@ -793,7 +988,7 @@ extension RAGService {
                                 id: trackingIdForProgress,
                                 filename: filenameForProgress,
                                 stage: .embedding,
-                                detail: "Embedding \(completed)/\(total) chunks...",
+                                detail: "Embedding \(completed)/\(total) passages...",
                                 progress: progress
                             ) { metrics in
                                 metrics.embeddingsGenerated = completed
@@ -809,6 +1004,16 @@ extension RAGService {
                 {
                     wasStoppedByUser = true
                     break
+                }
+                // Cancelled or stopped while it was embedded: nothing of it is written, and it keeps the passages it had.
+                if await MainActor.run(body: { self.rebuildRowsWereDismissed(trackingId, in: rebuildItems) }) {
+                    wasStoppedByUser = true
+                    break
+                }
+                if await MainActor.run(body: { self.takeCancel(of: trackingId, filename: document.filename) }) {
+                    everyDocumentDone = false
+                    someWereCancelled = true
+                    continue
                 }
 
                 // Dated one millisecond after each passage's own time (5.8, 2026-11-18): the sync merge keeps the newer
@@ -833,11 +1038,15 @@ extension RAGService {
                         id: trackingId,
                         filename: document.filename,
                         stage: .complete,
-                        detail: "Re-embedded (optimized)",
+                        detail: "Vectors rebuilt",
                         progress: 1.0
                     )
                     self.isProcessing = true
+                    if settingsAreTheDocuments {
+                        Self.documentsOwedNewSettings[targetContainerId]?.remove(document.id)
+                    }
                 }
+                notReached.remove(document.id)
             } else {
                 // Guard: Skip documents whose source files no longer exist (e.g. temp sample files)
                 guard FileManager.default.fileExists(atPath: document.fileURL.path) else {
@@ -852,7 +1061,9 @@ extension RAGService {
                             detail: "Skipped (source file missing)",
                             progress: 1.0
                         )
+                        Self.documentsOwedNewSettings[targetContainerId]?.remove(document.id)
                     }
+                    notReached.remove(document.id)
                     continue
                 }
 
@@ -895,6 +1106,18 @@ extension RAGService {
                     break
                 }
 
+                // Cancelled or stopped by now, it keeps the passages it had. From here on it finishes.
+                if await MainActor.run(body: { self.rebuildRowsWereDismissed(trackingId, in: rebuildItems) }) {
+                    wasStoppedByUser = true
+                    break
+                }
+                if await MainActor.run(body: { self.takeCancel(of: trackingId, filename: document.filename) }) {
+                    everyDocumentDone = false
+                    someWereCancelled = true
+                    continue
+                }
+                Self.rebuildsInHand[trackingId]?.passagesCleared = true
+
                 // Once the index is cleared, the matching re-add is intentionally atomic from the cancellation
                 // policy's perspective. The record stays listed throughout (5.8), so a re-add that fails leaves the
                 // document listed without passages, which the banner offers to rebuild, and the rest go on.
@@ -905,7 +1128,7 @@ extension RAGService {
                         id: trackingId,
                         filename: document.filename,
                         stage: .reindexing,
-                        detail: "Re-processing with new config..."
+                        detail: "Reading the file again..."
                     )
                 }
 
@@ -914,7 +1137,8 @@ extension RAGService {
                 do {
                     try await addDocument(
                         at: document.fileURL, context: .autoRebuild, trackingId: trackingId,
-                        containerId: targetContainerId, documentId: document.id)
+                        containerId: targetContainerId, documentId: document.id,
+                        replacesReadableText: Self.anyHasWords(chunksToReembed))
                 } catch is CancellationError {
                     throw CancellationError()
                 } catch RAGServiceError.importLibraryGone {
@@ -931,6 +1155,7 @@ extension RAGService {
                     Log.error(
                         "[Reembed] Could not rebuild \(document.filename); it stays listed without passages: \(error.localizedDescription)",
                         category: .ingestion)
+                    everyDocumentDone = false
                     await MainActor.run {
                         updateIngestionItem(
                             id: trackingId, filename: document.filename, stage: .failed,
@@ -950,9 +1175,15 @@ extension RAGService {
                     )
                     // Keep overlay visible between documents
                     self.isProcessing = true
+                    Self.documentsOwedNewSettings[targetContainerId]?.remove(document.id)
                 }
+                notReached.remove(document.id)
             }
         }
+        let owedNewSettings = notReached
+        // A rebuild for new settings the person cut short: Rebuild on the banner goes on with the rest.
+        let isForNewSettings =
+            await MainActor.run(body: { !self.modelChangeRebuildContainerIds.contains(targetContainerId) }) && !isAutomaticSelfHealing
 
         if let goneAt = libraryGoneAt {
             await MainActor.run {
@@ -980,14 +1211,23 @@ extension RAGService {
 
         if wasStoppedByUser {
             await MainActor.run {
+                let ownIds = Set(rebuildItems.map(\.id))
                 let remainingItems = self.ingestionItems.filter { item in
-                    item.containerId == targetContainerId && Self.isAutomaticSelfHealingItem(item)
+                    ownIds.contains(item.id)
+                        || item.containerId == targetContainerId && Self.isAutomaticSelfHealingItem(item)
                 }
+                self.requestedIngestionCancellationIds.subtract(ownIds)
                 self.recordIngestionQueueTombstones(for: remainingItems)
                 let remainingIds = Set(remainingItems.map(\.id))
                 self.ingestionItems.removeAll { remainingIds.contains($0.id) }
                 self.ingestionContexts = self.ingestionContexts.filter { id, _ in !remainingIds.contains(id) }
                 self.savePersistedIngestionQueueState()
+                // A rebuild the person asked for and stopped: the documents it did not reach keep their old passages,
+                // and the library's rebuild banner offers to finish.
+                if !isAutomaticSelfHealing { self.librariesNeedingIndexRebuild.insert(targetContainerId) }
+                if isForNewSettings {
+                    Self.documentsOwedNewSettings[targetContainerId, default: []].formUnion(owedNewSettings)
+                }
             }
             TelemetryCenter.emit(
                 .ingestion,
@@ -1000,7 +1240,28 @@ extension RAGService {
             return
         }
 
+        let modelChangeIsDone = everyDocumentDone
+        let personLeftSomeOut = someWereCancelled && !isAutomaticSelfHealing
         await MainActor.run {
+            self.requestedIngestionCancellationIds.subtract(rebuildItems.map(\.id))
+            // Once its vectors are the new model's, the library's next rebuild may cut the documents again: left set, a
+            // new passage size was ignored until the app was reopened (found 2026-12-24). Kept after a stop or a failure,
+            // so a retry re-embeds the stored passages and does not read every file again.
+            if modelChangeIsDone,
+                onlyDocumentIds == nil
+                    || !self.pendingReembedContainerIds.contains(targetContainerId)
+                        && !self.librariesNeedingIndexRebuild.contains(targetContainerId)
+            {
+                self.modelChangeRebuildContainerIds.remove(targetContainerId)
+            }
+            // The cancelled documents still have the passages and vectors of the old settings, or none, so the library
+            // offers to finish.
+            if personLeftSomeOut {
+                self.librariesNeedingIndexRebuild.insert(targetContainerId)
+                if isForNewSettings {
+                    Self.documentsOwedNewSettings[targetContainerId, default: []].formUnion(owedNewSettings)
+                }
+            }
             self.clearIntelligence(for: targetContainerId)
         }
         self.refreshIntelligence(for: targetContainerId, force: false)

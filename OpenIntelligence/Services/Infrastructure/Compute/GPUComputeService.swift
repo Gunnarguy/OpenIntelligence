@@ -2,8 +2,8 @@
 //  GPUComputeService.swift
 //  OpenIntelligence
 //
-//  Metal Performance Shaders (MPS) powered GPU acceleration for RAG operations.
-//  Provides massive speedup for batch vector operations:
+//  Metal Performance Shaders (MPS) powered GPU compute for RAG operations.
+//  Runs these batch vector operations on the GPU:
 //  - Batch cosine similarity (query vs all embeddings)
 //  - Batch embedding normalization
 //  - Matrix operations for MMR diversity computation
@@ -15,7 +15,8 @@
 //  - Async completion handlers (non-blocking GPU execution)
 //  - Triple buffering support (prevent GPU stalls)
 //
-//  GPU is 10-50x faster than CPU for large batch operations (1000+ vectors)
+//  On an M3 Pro a vector search on Metal was slower than vDSP on the CPU at every size measured (the Glossary's compute
+//  entry), so only the Performance and Maximum profiles use it.
 //
 
 import Foundation
@@ -410,7 +411,7 @@ final class GPUComputeService: @unchecked Sendable {
     // MARK: - Batch Cosine Similarity (GPU)
 
     /// Compute cosine similarity between a query vector and a batch of document vectors
-    /// GPU-accelerated for large batches (1000+ vectors = 10-50x speedup)
+    /// On the GPU for more than 100 vectors
     /// - Parameters:
     ///   - query: Query embedding vector (normalized)
     ///   - documents: Array of document embedding vectors (normalized)
@@ -864,8 +865,12 @@ final class GPUComputeService: @unchecked Sendable {
             commandBuffer.commit()
             commandBuffer.waitUntilCompleted()
 
-            let resultsPtr = resultsBuffer.contents().bindMemory(to: Float.self, capacity: documentCount)
-            return Array(UnsafeBufferPointer(start: resultsPtr, count: documentCount))
+            // A run that failed, as iOS makes every one of an app in the background, leaves the results unwritten.
+            if commandBuffer.status == .completed {
+                let resultsPtr = resultsBuffer.contents().bindMemory(to: Float.self, capacity: documentCount)
+                return Array(UnsafeBufferPointer(start: resultsPtr, count: documentCount))
+            }
+            Log.warning("[GPUComputeService] GPU search did not finish; searching on the CPU", category: .retrieval)
         }
 
         // CPU fallback
@@ -1275,6 +1280,14 @@ final class GPUComputeService: @unchecked Sendable {
 
         commandBuffer.commit()
         commandBuffer.waitUntilCompleted()
+
+        // A run that failed leaves the results unwritten, or holding an earlier matrix, as the buffer is reused.
+        guard commandBuffer.status == .completed else {
+            Log.warning("[GPUComputeService] GPU comparison did not finish; comparing on the CPU", category: .retrieval)
+            bufferPool?.release(matrixBuffer)
+            bufferPool?.release(resultBuffer)
+            return cpuDiversityMatrix(embeddings: embeddings)
+        }
 
         // Read results into 2D array
         let resultsPtr = resultBuffer.contents().bindMemory(to: Float.self, capacity: count * count)

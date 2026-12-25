@@ -10,7 +10,7 @@
 //  Gate C: Numeric Sanity - numbers in response must match source
 //  Gate D: Contradiction Sweep - detect conflicting evidence
 //  Gate E: Semantic Grounding - the answer's embedding must be near the evidence's
-//  Gate F: Quote Faithfulness - quoted text must appear in the evidence
+//  Gate F: Quote Faithfulness - an abbreviation must be spelled out as the evidence spells it
 //  Gate G: Generation Quality - malformed or degenerate output
 //  Gate H: Answer Completeness - detect under-supported multi-hop or comparison answers (Standard's call passes no
 //          answer intent, so on Standard this gate and Gate I pass as "intent unavailable"; 2026-11-08)
@@ -105,15 +105,6 @@ struct VerificationConfig: Sendable {
         muMargin: 0.03,
         semanticGroundingThreshold: 0.50,
         touchyCategories: ["medical", "legal", "financial", "safety", "dosage", "drug", "medication"]
-    )
-
-    /// Stricter config for high-risk applications
-    nonisolated static let strict = VerificationConfig(
-        tauNormal: 0.65,
-        tauTouchy: 0.75,
-        muMargin: 0.10,
-        semanticGroundingThreshold: 0.60,
-        touchyCategories: ["medical", "legal", "financial", "safety", "dosage", "drug", "medication", "regulatory", "compliance"]
     )
 }
 
@@ -289,18 +280,6 @@ actor VerificationGateService {
         Log.debug("[VerificationGates] Result: \(allPassed ? "PASS" : "FAIL") (confidence: \(String(format: "%.2f", overallConfidence)), touchy: \(isTouchy))", category: .retrieval)
 
         return result
-    }
-
-    /// Quick check for retrieval confidence only (use before generation)
-    func checkRetrievalConfidence(topScores: [Float], isTouchy: Bool = false) -> Bool {
-        let tau = isTouchy ? config.tauTouchy : config.tauNormal
-        guard let maxScore = topScores.first, maxScore >= tau else { return false }
-
-        if topScores.count >= 2 {
-            let margin = topScores[0] - topScores[1]
-            return margin >= config.muMargin
-        }
-        return true
     }
 
     // MARK: - Gate Implementations
@@ -713,14 +692,14 @@ actor VerificationGateService {
     /// the search system selected these chunks as relevant to it. If the response
     /// drifts FURTHER from the chunks than the query was, it's fabricating content.
     ///
-    /// The key insight: MiniLM-L6-v2 measures TOPIC similarity, not factual accuracy.
+    /// The key insight: an embedding measures TOPIC similarity, not factual accuracy (figures from MiniLM, before 5.8).
     /// A hallucinated "12567 miles of gasoline" scores 0.38-0.52 against fuel spec chunks
     /// because it's the same TOPIC (fuel). But the query "how much gasoline" scores
     /// 0.55-0.70 against those same chunks. The response DROPPED — that's the signal.
     ///
     /// Ratio = maxSim(response, chunks) / maxSim(query, chunks)
-    /// - Ratio ≥ 0.85: Response is at least as grounded as the query → PASS
-    /// - Ratio < 0.85: Response drifted from source material → FAIL
+    /// - Ratio ≥ 0.80, and the response above the absolute floor: grounded about as well as the query → PASS
+    /// - Ratio < 0.80: Response drifted from source material → FAIL
     ///
     /// ## Absolute Mode (when queryEmbedding is nil)
     /// Falls back to fixed threshold comparison.
@@ -1070,7 +1049,7 @@ actor VerificationGateService {
     ///   3. **Trigram Dominance**: Most-frequent 3-word sequence share. If any trigram
     ///      exceeds 15% of all positions AND appears ≥5 times, the text is looping.
     ///
-    /// Advisory gate: lowers confidence by up to 0.3 but never triggers abstention.
+    /// Advisory gate: lowers confidence by up to 0.35 but never triggers abstention.
     /// The LLM may intentionally repeat key terms (e.g. product codes in comparisons),
     /// so we use conservative thresholds.
     private func runGateG(response: String) -> RAGVerificationResult.GateResult {
@@ -1741,16 +1720,16 @@ actor VerificationGateService {
                 verdict = .partial
                 confidence = min(0.64, max(0.25, supportConfidence))
                 if citedChunks.isEmpty {
-                    details = "Claim overlaps retrieved evidence, but cited source ids could not be resolved"
+                    details = "Claim overlaps retrieved evidence, but cited source ids couldn't be resolved"
                 } else {
-                    details = "Citations resolved weakly; supporting evidence is incomplete or indirect"
+                    details = "Citations resolved weakly. Supporting evidence is incomplete or indirect"
                 }
             } else {
                 verdict = .unsupported
                 confidence = min(0.24, max(0.05, supportConfidence * 0.5))
                 details = citedChunks.isEmpty
                     ? "No cited evidence could be resolved for this claim"
-                    : "Resolved citations did not reliably support this claim"
+                    : "Resolved citations didn't reliably support this claim"
             }
         } else if !resolvedEvidenceIds.isEmpty && supportingCoverage && supportConfidence >= 0.60 {
             verdict = .supported
@@ -1759,7 +1738,7 @@ actor VerificationGateService {
         } else if (!resolvedEvidenceIds.isEmpty && supportingCoverage) || corpusCoverage {
             verdict = .partial
             confidence = min(0.60, max(0.2, supportConfidence))
-            details = "Some supporting evidence exists, but the claim is not fully anchored"
+            details = "Some supporting evidence exists, but the claim isn't fully anchored"
         } else {
             verdict = .unsupported
             confidence = min(0.20, max(0.05, supportConfidence * 0.5))
@@ -1783,7 +1762,7 @@ actor VerificationGateService {
         {
             verdict = .partial
             confidence = min(confidence, 0.55)
-            details = "The figure \(missing.written) is not stated in the retrieved passages"
+            details = "The figure \(missing.written) isn't stated in the retrieved passages"
         }
 
         // Nor while the passages state its amount only in another currency, or give another day of its month and
@@ -1792,6 +1771,19 @@ actor VerificationGateService {
             verdict = .partial
             confidence = min(confidence, 0.55)
             details = "The passages state \(contradiction.stated), not \(contradiction.written)"
+        }
+
+        // Nor while it gives a year no passage gives and the sentence it rests on gives another one. A year alone is
+        // exempt above, because an answer can take it from the document's own details; through 5.9 that also let
+        // "founded in 1998" be Supported by "founded in 1989" (2026-12-24).
+        if verdict == .supported,
+            let year = Self.contradictedYear(
+                in: claimText, passage: supportingChunks.first?.chunk.contextText, corpus: corpus,
+                evidence: numericEvidence)
+        {
+            verdict = .partial
+            confidence = min(confidence, 0.55)
+            details = "\(year.written) isn't stated in the retrieved passages, which give \(year.stated)"
         }
 
         // Nor while the passage it rests on says the opposite: one of the two is negative and the
@@ -1831,6 +1823,34 @@ actor VerificationGateService {
             citations: claimInput.citations,
             resolvedEvidenceIds: resolvedEvidenceIds
         )
+    }
+
+    /// A year the claim states and no passage does, with the year that the passage's closest sentence states instead.
+    /// Nil when that sentence gives no other year, or lacks the words beside the claim's year: "The three-year lease
+    /// starts in 2024" does not deny "The three-year lease ends in 2027".
+    nonisolated static func contradictedYear(
+        in claim: String, passage: String?, corpus: String, evidence: [NumericValueExtractor.Evidence]
+    ) -> (written: String, stated: String)? {
+        let years = NumericValueExtractor.mentions(inAnswer: claim).filter { isYear($0) }
+        guard
+            let missing = years.first(where: {
+                !corpus.contains($0.digits) && !NumericValueExtractor.isSupported($0, by: evidence)
+            }), let passage, let sentence = ClaimCheck.matchingSentence(for: claim, in: passage),
+            let place = claim.range(of: missing.digits)
+        else { return nil }
+        // The two words before the year, or the ones after it when it opens the claim ("In 1998 the company was founded").
+        func words(_ text: Substring) -> [String] {
+            contentWordTerms(in: String(text)).filter { !$0.allSatisfy(\.isNumber) }
+        }
+        let before = words(claim[..<place.lowerBound]).suffix(2)
+        let beside = before + words(claim[place.upperBound...]).prefix(2 - before.count)
+        let inSentence = words(sentence[...])
+        guard beside.allSatisfy({ word in inSentence.contains { $0.hasPrefix(word) || word.hasPrefix($0) } }) else {
+            return nil
+        }
+        let written = Set(years.map(\.digits))
+        let other = NumericValueExtractor.mentions(inAnswer: sentence).first { isYear($0) && !written.contains($0.digits) }
+        return other.map { (missing.digits, $0.digits) }
     }
 
     /// The words of a sentence with three or more letters or digits, less a few English function words. The coverage
@@ -2131,37 +2151,31 @@ actor VerificationGateService {
 
         return Array(Set(contradictions))  // Deduplicate
     }
-
-    /// Find keywords shared across multiple contexts
-    private func findSharedKeywords(_ contexts: [String]) -> Set<String> {
-        guard contexts.count >= 2 else { return [] }
-        let wordSets = contexts.map { context -> Set<String> in
-            Set(context.lowercased().split(separator: " ")
-                .map { String($0).trimmingCharacters(in: .punctuationCharacters) }
-                .filter { $0.count > 4 })
-        }
-        return wordSets.reduce(wordSets[0]) { $0.intersection($1) }
-    }
 }
 
 // MARK: - Abstention Response
 
 extension VerificationGateService {
 
-    /// Generate an abstention response when verification fails
+    /// Generate an abstention response when verification fails. Only Chat shows the message with its Details button; an
+    /// answer asked through Siri or Shortcuts is the text alone.
     nonisolated func generateAbstentionResponse(
         query: String,
         verificationResult: RAGVerificationResult,
-        retrievedChunks: [RetrievedChunk]
+        retrievedChunks: [RetrievedChunk],
+        askedInChat: Bool
     ) -> String {
         let failedGates = verificationResult.failedGates
 
         if failedGates.contains(.retrievalConfidence) {
-            return "I couldn't find sufficiently relevant information in the documents to answer this question confidently. The retrieved content may not directly address your query about: \"\(query.prefix(50))...\""
+            return "I couldn't find sufficiently relevant information in the documents to answer this question confidently. The retrieved content may not directly address your query about: \"\(query.prefix(50))\(query.count > 50 ? "..." : "")\""
         }
 
         if failedGates.contains(.numericSanity) {
-            return "I found some relevant information, but I'm not confident about the specific numbers or values. Please verify the following information directly in the source documents."
+            return "I found some relevant information, but I'm not confident about the specific numbers or values. "
+                + (askedInChat
+                    ? "To check them, tap this message, then Details, and read the passages."
+                    : "Please check them in the documents.")
         }
 
         if failedGates.contains(.semanticGrounding) {
@@ -2181,7 +2195,10 @@ extension VerificationGateService {
         }
 
         if failedGates.contains(.contradictionSweep) {
-            return "I found potentially contradicting information in the documents. Here are the relevant passages - please review them to determine which applies to your situation."
+            return "I found potentially contradicting information in the documents. "
+                + (askedInChat
+                    ? "To see which applies to your situation, tap this message, then Details, and read the passages."
+                    : "Please check the documents to see which applies to your situation.")
         }
 
         // Generic abstention

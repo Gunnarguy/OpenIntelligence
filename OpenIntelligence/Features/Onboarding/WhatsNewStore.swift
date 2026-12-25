@@ -97,11 +97,6 @@ final class WhatsNewStore: ObservableObject {
         pendingRelease = nil
     }
 
-    /// Re-open the current release from Settings, regardless of seen state.
-    func releaseForCurrentVersion() -> WhatsNewRelease? {
-        Self.releases[currentVersion]
-    }
-
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     // Release copy
     //
@@ -119,6 +114,61 @@ final class WhatsNewStore: ObservableObject {
         // who updated to it was recorded as seen and shown nothing. The gap is only visible
         // from a later build, which is why `WhatsNewCoverageTests` now fails the build when
         // the newest version in the bundled VersionHistory.md has no entry below.
+        "5.9.1": WhatsNewRelease(
+            version: "5.9.1",
+            headline:
+                "5.9.1 is all bug fixes. If you added files right after opening 5.9, start with the first one, because those files need to be added again.",
+            items: [
+                .init(
+                    symbol: "scissors",
+                    title: "Files added right after you open the app",
+                    detail:
+                        "In 5.9, a file added in the first moments after opening the app could have its longer passages cut in two. The text is all there, but those files stay that way until you delete the document and add its file again. Rebuild doesn't fix them, because it uses the passages already stored."
+                ),
+                .init(
+                    symbol: "tray.and.arrow.down",
+                    title: "Discard and Undo no longer lose a document",
+                    detail:
+                        "Discard could delete a finished document with the same contents as a waiting file, or the documents a paused rebuild hadn't reached yet. Undo could bring back a document deleted during a rebuild without its file."
+                ),
+                .init(
+                    symbol: "hourglass",
+                    title: "A file no longer stays at \"Queued\"",
+                    detail:
+                        "It happened when you added the file just as another import ended."
+                ),
+                .init(
+                    symbol: "ruler",
+                    title: "A range is given whole",
+                    detail:
+                        "Where the document says \"30-35 psi\", Deep Think or Maximum could answer \"35 psi\"."
+                ),
+                .init(
+                    symbol: "globe",
+                    title: "Answers in Chinese, Japanese, Korean and Russian keep their sentences",
+                    detail:
+                        "Different sentences looked the same to the step that removes repeats, and all but one were dropped."
+                ),
+                .init(
+                    symbol: "exclamationmark.bubble",
+                    title: "A message like \"#1 question\" no longer freezes the app",
+                    detail:
+                        "The message was saved, so the app froze again each time you opened it."
+                ),
+                .init(
+                    symbol: "macwindow",
+                    title: "One window no longer ends another window's answer",
+                    detail:
+                        "With two windows open on a Mac or an iPad, Stop, New Chat, Clear Chat or Go Deeper in one ended the Deep Think or Maximum answer the other was writing."
+                ),
+                .init(
+                    symbol: "icloud",
+                    title: "Turning on iCloud Sync no longer removes a library",
+                    detail:
+                        "If another device had deleted the library from iCloud, turning on sync for the Local Only copy on this one deleted that too. It now stays as Local Only, and the app tells you why."
+                )
+            ]
+        ),
         "5.9": WhatsNewRelease(
             version: "5.9",
             headline:
@@ -203,7 +253,7 @@ final class WhatsNewStore: ObservableObject {
         "5.8": WhatsNewRelease(
             version: "5.8",
             headline:
-                "5.8 is about answers you can trust and an app that gets out of your way. A new search model and a new reranker find the right passage more often in testing, tables come through whole, every citation opens on its exact words, and the app is steadier from launch to answer.",
+                "In 5.8 a new search model and a new reranker find the right passage more often in testing, tables come through whole, every citation opens on its exact words, and the app is steadier from launch to answer.",
             items: [
                 .init(
                     symbol: "chart.bar.fill",
@@ -215,7 +265,7 @@ final class WhatsNewStore: ObservableObject {
                     symbol: "macwindow",
                     title: "The Mac app works like a Mac app",
                     detail:
-                        "A sidebar holds Chat, Documents, Atlas and Database, your libraries and the open library's conversations. Settings is its own window (Command-comma), Documents is a sortable table with details beside it, an answer's details open beside the chat, and Share, Export and Attach use the Mac's own menus and panels.",
+                        "A sidebar holds Chat, Documents, Atlas and Database, your libraries and the open library's conversations. Settings is its own window (Command-comma), Documents is a sortable table with details beside it, an answer's details open in a sheet of their own, and Share, Export and Attach use the Mac's own menus and panels.",
                     macOnly: true
                 ),
                 .init(
@@ -246,7 +296,7 @@ final class WhatsNewStore: ObservableObject {
                     symbol: "tablecells",
                     title: "Tables and numbers come through whole",
                     detail:
-                        "PDFs are read from their own text wherever they have it, so a table keeps every cell under its column name and far fewer numbers are misread. A table that wrapped a value onto a second line no longer splits in two, and words that sat outside the parts the page scan recognised are kept. On the eight research papers I test import with, it now passes 439 of 515 checks, up from 344 when this work began."
+                        "PDFs are read from their own text wherever they have it, so a table keeps every cell under its column name and far fewer numbers are misread. A table that wrapped a value onto a second line no longer splits in two, and words that sat outside the parts the page scan recognized are kept. On the eight research papers I test import with, it now passes 439 of 515 checks, up from 344 when this work began."
                 ),
                 .init(
                     symbol: "checkmark.seal",
@@ -270,7 +320,7 @@ final class WhatsNewStore: ObservableObject {
                     symbol: "quote.opening",
                     title: "Quotes only really quotes",
                     detail:
-                        "Pick Quotes only and the answer is the sentences from your documents, word for word, each with where it came from. No model writes anything, and nothing leaves your device."
+                        "When Apple's model isn't available, Quotes only answers with the sentences from your documents, word for word, each with where it came from. No model writes anything, and nothing leaves your device."
                 ),
                 .init(
                     symbol: "exclamationmark.bubble",
@@ -336,7 +386,7 @@ final class WhatsNewStore: ObservableObject {
                     symbol: "lock.doc",
                     title: "The Guide library stays as it came, and yours starts at Library 1",
                     detail:
-                        "The Guide library can't be deleted, emptied or added to, and comes back if it goes missing; a file sent to it goes to your own first library. That library is now Library 1, not General, on every device, and a name you gave it yourself stays."
+                        "The Guide library can't be deleted, emptied or added to, and comes back if it goes missing. A file sent to it goes to your own first library. That library is now Library 1, not General, on every device, and a name you gave it yourself stays."
                 ),
                 .init(
                     symbol: "number",
@@ -445,7 +495,7 @@ final class WhatsNewStore: ObservableObject {
                     symbol: "map",
                     title: "The Atlas names things from your own documents",
                     detail:
-                        "Cluster names used to come from a built-in list of subjects, and they changed from one launch to the next.  Now a cluster is named by the words that set it apart from the rest of the library, each axis is labelled at both ends, and the same library gives the same map every time."
+                        "Cluster names used to come from a built-in list of subjects, and they changed from one launch to the next.  Now a cluster is named by the words that set it apart from the rest of the library, each axis is labeled at both ends, and the same library gives the same map every time."
                 ),
                 .init(
                     symbol: "pause.circle",
@@ -648,7 +698,7 @@ final class WhatsNewStore: ObservableObject {
         "5.2": WhatsNewRelease(
             version: "5.2",
             headline:
-                "Private Cloud Compute is on. Every release since 4.6 carried it compiled out, waiting on iOS and macOS 27. Reading, searching and checking your files still never leave the device; the one step that can, writing the answer, asks you first.",
+                "Private Cloud Compute is on. Every release since 4.6 carried it compiled out, waiting on iOS and macOS 27. Reading, searching and checking your files still never leave the device. The one step that can, writing the answer, asks you first.",
             items: [
                 .init(
                     symbol: "cloud.fill",
@@ -734,7 +784,7 @@ final class WhatsNewStore: ObservableObject {
                     symbol: "arrow.down.doc",
                     title: "Drag files from Finder straight into a library",
                     detail:
-                        "Nothing in the app was listening for a dropped file. The whole library area now accepts them, and dropped files go through the same size and plan checks and the same import review as picked ones. Folders are not accepted yet; drop the files from inside them."
+                        "Nothing in the app was listening for a dropped file. The whole library area now accepts them, and dropped files go through the same size and plan checks and the same import review as picked ones. Folders are not accepted yet. Drop the files from inside them."
                 ),
                 .init(
                     symbol: "sidebar.left",
@@ -862,7 +912,7 @@ final class WhatsNewStore: ObservableObject {
                     symbol: "arrow.triangle.2.circlepath",
                     title: "Importing certain documents could freeze the whole queue",
                     detail:
-                        "One file lookup could deadlock, and everything queued behind it waited forever with no explanation. Fixed at the root; a stuck import can no longer take the rest of the queue down with it."
+                        "One file lookup could deadlock, and everything queued behind it waited forever with no explanation. Fixed at the root. A stuck import can no longer take the rest of the queue down with it."
                 ),
                 .init(
                     symbol: "arrow.left.arrow.right.square",
@@ -880,13 +930,13 @@ final class WhatsNewStore: ObservableObject {
                     symbol: "arrow.triangle.merge",
                     title: "Combining keyword and meaning-based search stopped losing to keyword search alone",
                     detail:
-                        "The two are supposed to complement each other. The combined result was ranking worse than plain keyword search by itself; it no longer does."
+                        "The two are supposed to complement each other. The combined result was ranking worse than plain keyword search by itself. It no longer does."
                 ),
                 .init(
                     symbol: "character.book.closed",
                     title: "Plain English definitions open reliably, and cover a lot more of the app",
                     detail:
-                        "Tapping a term could animate to nothing and leave the back button pointed at a blank screen; fixed. Seven new entries too, including the difference between Standard, Deep Think and Maximum, and what confidence and the trust badges actually mean."
+                        "Tapping a term could animate to nothing and leave the back button pointed at a blank screen. That's fixed. Seven new entries too, including the difference between Standard, Deep Think and Maximum, and what confidence and the trust badges actually mean."
                 ),
                 .init(
                     symbol: "icloud",

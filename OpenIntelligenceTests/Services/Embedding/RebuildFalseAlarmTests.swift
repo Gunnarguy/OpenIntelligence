@@ -109,12 +109,18 @@ final class RebuildFalseAlarmTests: XCTestCase {
         XCTAssertEqual(record[id.uuidString], "coreml_sentence_embedding|384|0ca10df0aa1a2d84")
     }
 
-    func testALibraryThatHasAFingerprintKeepsItsOwn() {
+    /// The record wins over the list (2026-12-24). Every save here updates it, while a list merged from iCloud can hold
+    /// the fingerprint from before a person chose a passage size, which flagged the library again after each sync pass.
+    func testThisDevicesRecordWinsOverAnOlderFingerprintInTheList() {
         let id = UUID()
-        let record = [id.uuidString: "coreml_sentence_embedding|384|old"]
-        let reloaded = ContainerService.restoringLocalFingerprints(
-            in: [library(id, fingerprint: "new")], record: record)
-        XCTAssertEqual(reloaded.first?.embeddingFingerprint, "new")
+        let chosen = fingerprint(EmbeddingFingerprint.chunkerRecipe(for: directive(.manual, "densePrecision", 160)))
+        let record = ContainerService.updatingLocalFingerprintRecord([:], with: [library(id, fingerprint: chosen)])
+        let merged = library(id, fingerprint: fingerprint("default"))
+        let reloaded = ContainerService.restoringLocalFingerprints(in: [merged], record: record)
+        XCTAssertEqual(reloaded.first?.embeddingFingerprint, chosen)
+        // A library this device has no record of keeps the list's.
+        let untouched = ContainerService.restoringLocalFingerprints(in: [merged], record: [:])
+        XCTAssertEqual(untouched.first?.embeddingFingerprint, merged.embeddingFingerprint)
     }
 
     func testARecordForAnotherEmbedderIsNotRestored() {

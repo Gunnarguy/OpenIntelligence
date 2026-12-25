@@ -160,6 +160,8 @@ actor SmartReplyService {
                 retrievedChunks: retrievedChunks
            )
         {
+            // The ready-made ones above are English, so beside an answer in another language only the model's own stay.
+            if !llmSuggestions.isEmpty, Self.isClearlyNotEnglish(response) { suggestions.removeAll() }
             suggestions.append(contentsOf: llmSuggestions)
         }
 
@@ -189,18 +191,15 @@ actor SmartReplyService {
     /// Extract key terms (nouns, proper nouns, technical terms) from text
     /// Follow-ups derived from how the answer was written, not from what it is about.
     ///
-    /// Three signals, each a decision the model made and therefore meaningful in any
+    /// Two signals, each a decision the model made and therefore meaningful in any
     /// domain:
     ///
-    /// 1. **Quoted phrases.** The model quotes what it considers load-bearing. An
-    ///    answer containing `"learning and stress"` and `"feeding behavior"` is
-    ///    pointing at exactly the phrases worth pulling on.
-    /// 2. **Section headers.** Where the model chose to divide the answer marks a
+    /// 1. **Section headers.** Where the model chose to divide the answer marks a
     ///    theme substantial enough to expand.
-    /// 3. **Stated gaps.** "does not specify", "not mention" and similar mean the
+    /// 2. **Stated gaps.** "does not specify", "not mention" and similar mean the
     ///    corpus fell short, and the useful next move is about the library rather
     ///    than the topic.
-    private func followUpsFromAnswerShape(answer: String, queryTerms: Set<String>) -> [SmartReply] {
+    func followUpsFromAnswerShape(answer: String, queryTerms: Set<String>) -> [SmartReply] {
         var out: [SmartReply] = []
         var used: Set<String> = []
 
@@ -211,18 +210,7 @@ actor SmartReplyService {
             out.append(SmartReply(text: text, category: category, confidence: confidence))
         }
 
-        // 1. Quoted phrases the model chose to highlight.
-        if let quoted = try? NSRegularExpression(pattern: "[\u{201C}\"]([^\u{201D}\"\n]{4,60})[\u{201D}\"]") {
-            let range = NSRange(answer.startIndex..., in: answer)
-            for match in quoted.matches(in: answer, range: range).prefix(4) {
-                guard let r = Range(match.range(at: 1), in: answer) else { continue }
-                let phrase = String(answer[r]).trimmingCharacters(in: .whitespacesAndNewlines)
-                guard phrase.count >= 4, !queryTerms.contains(phrase.lowercased()) else { continue }
-                add("What do the documents say about \(phrase)?", .deepDive, 0.88)
-            }
-        }
-
-        // 2. Section headers, which mark themes the model thought worth separating.
+        // 1. Section headers, which mark themes the model thought worth separating.
         for line in answer.components(separatedBy: .newlines) {
             let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
             var heading: String?
@@ -236,7 +224,7 @@ actor SmartReplyService {
             }
         }
 
-        // 3. The answer reported a gap. Point at the library, not the topic.
+        // 2. The answer reported a gap. Point at the library, not the topic.
         let lowered = answer.lowercased()
         let gapPhrases = [
             "does not specify", "do not specify", "does not mention", "do not mention",
@@ -245,7 +233,6 @@ actor SmartReplyService {
         ]
         if gapPhrases.contains(where: { lowered.contains($0) }) {
             add("What would I need to add to answer this fully?", .clarify, 0.9)
-            add("Search my other libraries for this", .broader, 0.78)
         }
 
         return Array(out.prefix(4))
@@ -356,9 +343,9 @@ actor SmartReplyService {
         return "What's important about \(cleaned)?"
     }
 
-    private func isUsableSuggestionText(_ text: String) -> Bool {
+    func isUsableSuggestionText(_ text: String) -> Bool {
         let lower = text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        guard lower.count >= 8 else { return false }
+        guard lower.count >= SuggestedQuestionsService.shortestQuestion(lower) else { return false }
 
         let bannedFragments = [
             "[", "]", "{", "}", "<", ">",
@@ -498,14 +485,14 @@ actor SmartReplyService {
             || lower.hasPrefix("what percent")
     }
 
-    private func uniqueByText(_ suggestions: [SmartReply]) -> [SmartReply] {
+    func uniqueByText(_ suggestions: [SmartReply]) -> [SmartReply] {
         var seen: Set<String> = []
         var deduped: [SmartReply] = []
 
         for suggestion in suggestions {
             let key = suggestion.text
                 .lowercased()
-                .replacingOccurrences(of: #"[^a-z0-9]+"#, with: " ", options: .regularExpression)
+                .replacingOccurrences(of: #"[^\p{L}\p{M}\p{N}]+"#, with: " ", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if seen.insert(key).inserted {
                 deduped.append(suggestion)
@@ -588,14 +575,22 @@ actor SmartReplyService {
         }
     }
 
-    private func sanitizeLLMFollowUp(
+    /// Whether a text is in a language other than English beyond doubt.
+    nonisolated static func isClearlyNotEnglish(_ text: String) -> Bool {
+        let recognizer = NLLanguageRecognizer()
+        recognizer.processString(text)
+        guard let best = recognizer.languageHypotheses(withMaximum: 1).first else { return false }
+        return best.key != .english && best.value >= 0.9
+    }
+
+    func sanitizeLLMFollowUp(
         _ text: String,
         query: String,
         chunks: [RetrievedChunk]
     ) -> String? {
         var cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return nil }
-        if !cleaned.hasSuffix("?") {
+        if !SuggestedQuestionsService.endsAsWritten(cleaned) {
             cleaned += "?"
         }
 
@@ -613,7 +608,9 @@ actor SmartReplyService {
             return nil
         }
 
-        guard overlapCount >= 2 else { return nil }
+        // A clause without spaces is one token above, so its words are counted here; a long one says enough alone.
+        let shared = SuggestedQuestionsService.unspacedWords(in: cleaned.lowercased()).filter { corpusText.contains($0) }
+        guard overlapCount >= 2 || shared.count >= 2 || shared.contains(where: { $0.count >= 4 }) else { return nil }
         return cleaned
     }
 }

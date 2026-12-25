@@ -35,6 +35,12 @@ struct ChatComposerV2: View {
     /// Text handed over from outside the chat, placed in the field once and not sent (5.7).
     var draft: ComposerDraft? = nil
 
+    /// Says, in the chat's own notice, that something the person chose was not added.
+    var onProblem: ((String) -> Void)? = nil
+
+    /// The question sent when files are attached and nothing is typed. It only means something with the files.
+    static let attachmentsOnlyQuestion = "Analyze the attached content and summarize the key information."
+
     @State private var inputText: String = ""
     @State private var appliedDraftID: UUID?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -94,6 +100,7 @@ struct ChatComposerV2: View {
                                 withAnimation(DSAnimations.snappySpring) {
                                     pendingAttachments.removeAll { $0.id == attachment.id }
                                 }
+                                ChatAttachmentFiles.remove([attachment.url])
                                 DSHaptics.light()
                             }
                             .transition(
@@ -218,6 +225,9 @@ struct ChatComposerV2: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(showsStop ? "Stop" : "Send")
+                // The symbol's name, which the UI tests find this button by.
+                .accessibilityIdentifier("arrow.up")
                 .disabled(!canSend && !isProcessing)
                 .scaleEffect(canSend || isProcessing ? 1.0 : 0.9)
                 .animation(DSAnimations.snappySpring, value: canSend)
@@ -269,8 +279,11 @@ struct ChatComposerV2: View {
             }
         }
         .sheet(isPresented: $showPhotoPicker) {
-            PhotoPicker { urls in
+            PhotoPicker { urls, missed in
                 handlePickedFiles(urls, type: .photo)
+                if missed > 0 {
+                    onProblem?(missed == 1 ? "1 photo couldn't be added" : "\(missed) photos couldn't be added")
+                }
             }
         }
         #if os(iOS)
@@ -304,6 +317,7 @@ struct ChatComposerV2: View {
     }
 
     private func handlePickedFiles(_ urls: [URL], type: ChatAttachment.AttachmentType) {
+        guard !urls.isEmpty else { return }
         for url in urls {
             let thumbnail = generateThumbnail(for: url)
             let attachment = ChatAttachment(url: url, type: type, thumbnail: thumbnail)
@@ -357,7 +371,7 @@ struct ChatComposerV2: View {
             finalQuery = query
         } else if hasAttachments {
             // Default prompt when only attachments are provided
-            finalQuery = "Analyze the attached content and summarize the key information."
+            finalQuery = Self.attachmentsOnlyQuestion
         } else {
             return  // Nothing to send
         }

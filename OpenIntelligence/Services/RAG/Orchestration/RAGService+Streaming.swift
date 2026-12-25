@@ -11,6 +11,27 @@ struct StreamingIngestionState: Codable {
     let totalChunks: Int
     let totalWords: Int
     let totalChars: Int
+    /// The library the pages went into, and how many of the document's passages it held once they had. Both are nil in a
+    /// position saved by 5.9 or earlier.
+    var containerId: UUID?
+    var storedPassages: Int?
+    /// How many bytes of the document's text were stored by then. A batch cut short leaves its text after them, and a
+    /// resume reads that batch again. nil in a position saved by 5.9 or earlier.
+    var storedTextBytes: Int?
+
+    static let fileName = "ingestion_state.json"
+
+    static func read(at url: URL) -> StreamingIngestionState? {
+        (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(StreamingIngestionState.self, from: $0) }
+    }
+}
+
+/// An import that read its file and could not write the document's record.
+struct DocumentRecordNotSaved: LocalizedError {
+    let filename: String
+    var errorDescription: String? {
+        "\(filename) was read, but its record couldn't be saved on this device. Check the free space, then import it again."
+    }
 }
 
 extension RAGService {
@@ -25,7 +46,8 @@ extension RAGService {
         providerId: String,
         embeddingDim: Int,
         containerEmbeddingService: EmbeddingService,
-        documentId requestedDocumentId: UUID? = nil
+        documentId requestedDocumentId: UUID? = nil,
+        replacesReadableText: Bool = false
     ) async throws {
         Log.info("[RAGService] Streaming large PDF ingestion for \(filename)", category: .ingestion)
         
@@ -34,7 +56,7 @@ extension RAGService {
         // Compute fingerprint and checkpoint path
         let fingerprint = documentProcessor.computeDocumentFingerprint(at: url)
         let checkpointDir = documentProcessor.checkpointDirectoryURL(for: fingerprint)
-        let stateURL = checkpointDir.appendingPathComponent("ingestion_state.json")
+        let stateURL = checkpointDir.appendingPathComponent(StreamingIngestionState.fileName)
         
         // A rebuild's id (5.8, `addDocument(documentId:)`). A rebuild starts from the first page: its passages were just
         // cleared, so a saved session for that id would skip pages that are no longer stored (review, 2026-11-03).
@@ -45,14 +67,24 @@ extension RAGService {
         var totalWords = 0
         var totalChars = 0
         
-        // Restore session state if it exists
-        if let stateData = try? Data(contentsOf: stateURL),
-           let state = try? JSONDecoder().decode(StreamingIngestionState.self, from: stateData) {
+        // Restore session state if it exists, and only while the pages it counts are still stored
+        if let state = StreamingIngestionState.read(at: stateURL),
+            try await isStillStored(state, in: activeContainerId, filename: filename)
+        {
             documentId = state.documentId
             lastCompletedPage = state.lastCompletedPage
             totalChunks = state.totalChunks
             totalWords = state.totalWords
             totalChars = state.totalChars
+            // What a batch cut short left in the index goes before that batch is read again: through 5.9 its text was
+            // stored twice, so a count of a word came out too high (2026-12-24).
+            if state.lastCompletedPage >= 0 {
+                _ = await SQLiteFullTextService.shared.cutBack(
+                    documentId, toTextBytes: state.storedTextBytes, firstChunk: totalChunks)
+            } else {
+                await SQLiteFullTextService.shared.deleteChunks(for: documentId)
+                await SQLiteFullTextService.shared.delete(for: documentId)
+            }
             Log.info("[RAGService] Restored streaming ingestion session for \(filename): documentId=\(documentId), lastCompletedPage=\(state.lastCompletedPage), chunks=\(totalChunks)", category: .ingestion)
         } else {
             let initialState = StreamingIngestionState(
@@ -60,7 +92,9 @@ extension RAGService {
                 lastCompletedPage: -1,
                 totalChunks: 0,
                 totalWords: 0,
-                totalChars: 0
+                totalChars: 0,
+                containerId: activeContainerId,
+                storedPassages: 0
             )
             if let initialData = try? JSONEncoder().encode(initialState) {
                 try? initialData.write(to: stateURL, options: .atomic)
@@ -72,6 +106,11 @@ extension RAGService {
         let totalPages = pdfDoc?.pageCount ?? 100 // fallback if unknown
         
         let batchSize = 15 // 15 pages per batch to keep memory strictly under 300MB
+        // Whether reading nothing at all is a failure: for a new import, and for a rebuild of a document that had words.
+        let needsText =
+            requestedDocumentId == nil || replacesReadableText
+            || Self.hadReadableText(
+                documents.first { $0.id == requestedDocumentId }, batches: (totalPages + batchSize - 1) / batchSize)
         // The container this import targets, not whichever one is on screen when the loop runs.
         // This function already takes `activeContainerId` and uses it for every other write; the
         // vector store was the one place it read the live value instead, and a streamed import is
@@ -110,6 +149,13 @@ extension RAGService {
             )
             
             guard !processedChunks.isEmpty else { continue }
+            // Pages with no text come back as one blank passage. A rebuild of a document that never had any words keeps it:
+            // with none its library would ask for the rebuild again and again.
+            if needsText,
+                processedChunks.allSatisfy({ $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+            {
+                continue
+            }
 
             // Each batch of pages comes back with its passages numbered from zero. The keyword
             // index names a passage's row by the document and that number
@@ -147,13 +193,15 @@ extension RAGService {
                     sectionTitle: batchMetadata[place].sectionTitle)
             }
             let embeddingWindow = containerEmbeddingService.maxSafeTokens
+            await containerEmbeddingService.waitForTokenizer()
             var passagesAtTheWindow = 0
 
-            for (place, chunk) in processedChunks.enumerated() {
+            let passageTexts = try await passageTextsForEmbedding(processedChunks.map(\.text), in: activeContainerId)
+            for place in processedChunks.indices {
                 // See `embeddingText`: whole when it fits the model's window, never cut to a
                 // fixed number of characters.
                 let forEmbedding = Self.embeddingText(
-                    prefix: prefixes[place], passage: chunk.text, window: embeddingWindow,
+                    prefix: prefixes[place], passage: passageTexts[place], window: embeddingWindow,
                     countTokens: { containerEmbeddingService.countTokens($0) })
                 if forEmbedding.reachesWindow { passagesAtTheWindow += 1 }
                 textsToEmbed.append(forEmbedding.text)
@@ -220,12 +268,13 @@ extension RAGService {
                 )
             }
             
-            await SQLiteFullTextService.shared.storeChunks(
+            let rowsStored = await SQLiteFullTextService.shared.storeChunks(
                 documentId: documentId,
                 containerId: activeContainerId,
                 chunks: fts5ChunkData,
                 append: true
             )
+            if !rowsStored { Self.oweKeywordRows(of: documentId) }
             
             // Flush to vector DB binary files immediately for crash and sleep resilience
             try await db.persist()
@@ -236,7 +285,10 @@ extension RAGService {
                 lastCompletedPage: endPage,
                 totalChunks: totalChunks,
                 totalWords: totalWords,
-                totalChars: totalChars
+                totalChars: totalChars,
+                containerId: activeContainerId,
+                storedPassages: try await db.chunkCount(forDocument: documentId),
+                storedTextBytes: await SQLiteFullTextService.shared.storedTextBytes(for: documentId)
             )
             if let stateData = try? JSONEncoder().encode(state) {
                 try? stateData.write(to: stateURL, options: .atomic)
@@ -245,6 +297,15 @@ extension RAGService {
             Log.info("[RAGService] Streamed and persisted batch \((startPage / batchSize) + 1): \(processedChunks.count) chunks", category: .ingestion)
         }
         
+        // Nothing could be read, as `processDocument` says of a file it reads whole. Through round one a PDF over 10 MB
+        // was listed as Complete here with nothing in it, and through round two so was a rebuilt one that had had words
+        // (2026-12-24).
+        if needsText, totalChunks == 0 {
+            await SQLiteFullTextService.shared.delete(for: documentId)
+            try? FileManager.default.removeItem(at: stateURL)
+            throw totalPages == 0 ? DocumentProcessingError.emptyDocument : DocumentProcessingError.imageOnlyPDF
+        }
+
         let extractionTime = Date().timeIntervalSince(extractionStartTime)
         
         // Finalize metadata and cache refresh
@@ -267,7 +328,10 @@ extension RAGService {
         }
         
         // Synchronously save document metadata to disk before yielding/generating suggested questions
-        await saveDocumentsToDisk()
+        guard await saveDocumentsToDisk() else {
+            Self.documentsNotRecorded.insert(documentId)
+            throw DocumentRecordNotSaved(filename: filename)
+        }
 
         // A library this import filled from empty was built by the current pipeline, so its embedding fingerprint is
         // recorded, as the whole-file path records it (5.7). Without it the library's first question read the missing
@@ -277,24 +341,10 @@ extension RAGService {
             await MainActor.run { self.stampEmbeddingFingerprintIfAbsent(for: activeContainerId) }
         }
         
-        // Generate suggested questions for the document using its ingested chunks
-        await MainActor.run {
-            updateIngestionItem(
-                id: trackingId,
-                filename: filename,
-                stage: .storing,
-                detail: "Generating suggested questions...",
-                progress: 0.99
-            )
-        }
-        
-        let documentChunks = (try? await db.chunks(forDocument: documentId)) ?? []
-        await SuggestedQuestionsService.shared.generateQuestionsForIngestedDocument(
-            document,
-            chunks: documentChunks,
-            in: activeContainerId
-        )
-        
+        // Its overview, tags, suggested questions and word lists, from a sample of its passages, with the waiting work.
+        // Through 5.9 it got the questions alone, and every passage was loaded at once for them (2026-12-24).
+        Self.deferEnrichment(of: documentId, in: activeContainerId, readInPieces: true)
+
         await MainActor.run {
             updateIngestionItem(id: trackingId, filename: filename, stage: .complete, detail: "Ingested \(totalPages) pages in batches") { metrics in
                 metrics.totalWords = totalWords
@@ -302,13 +352,52 @@ extension RAGService {
                 metrics.extractionTimeMs = Int(extractionTime * 1000)
             }
             
-            Task {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                self.removeIngestionItem(id: trackingId)
-            }
         }
         
         // Clean up temporary page checkpoints and session state files on successful ingestion completion
         documentProcessor.cleanCheckpoints(for: url)
+    }
+
+    /// Whether any of a document's stored passages has words, which a rebuild asks before it clears them.
+    static func anyHasWords(_ passages: [DocumentChunk]) -> Bool {
+        passages.contains { !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    /// Whether a PDF read in batches had words before its rebuild, by its record, for one whose passages are gone
+    /// already (`anyHasWords`). The record counts no words, and through 5.9 each batch of pages with no text was stored
+    /// as one blank passage, so only more passages than batches say that it had.
+    static func hadReadableText(_ listed: Document?, batches: Int) -> Bool {
+        guard let listed else { return false }
+        return (listed.processingMetadata?.totalWords ?? 0) > 0 || listed.totalChunks > batches
+    }
+
+    /// Whether the pages an earlier import of this file stored are still in this library, so the import can go on after
+    /// them. When they are not, what is left of them is removed and the file starts from its first page: the pages before
+    /// the saved position are skipped without a look, so through 5.9 a file stopped and chosen again, or resumed with
+    /// another library open, could come in without its first pages and still say it was complete (found 2026-12-24).
+    func isStillStored(
+        _ state: StreamingIngestionState, in containerId: UUID, filename: String
+    ) async throws -> Bool {
+        // A document deleted after a rebuild of it stopped: its id is never listed again (`saveDocumentsToDisk`), so the
+        // same file added anew under it was gone at the next launch (2026-12-24).
+        if Self.isRecordedAsDeleted(state.documentId) { return false }
+        let stored = try await dbForContainer(containerId).chunkCount(forDocument: state.documentId)
+        let sameLibrary = state.containerId == nil || state.containerId == containerId
+        // No pages are counted yet when the first ones were cut short, and passages of theirs would be stored twice.
+        let expected = state.lastCompletedPage < 0 ? 0 : state.storedPassages
+        if sameLibrary, expected.map({ $0 == stored }) ?? (stored > 0 || state.totalChunks == 0) { return true }
+
+        Log.warning(
+            "[RAGService] \(filename): \(state.totalChunks) passage(s) of its first \(state.lastCompletedPage + 1) pages were "
+                + "stored and this library holds \(stored); starting from the first page",
+            category: .ingestion)
+        // A stopped rebuild's position names the listed document, whose passages stay (`purgeStreamedImport`).
+        guard !documents.contains(where: { $0.id == state.documentId }) else { return false }
+        for library in Set([containerId, state.containerId ?? containerId]) {
+            if let earlier = try? await dbForContainer(library) {
+                try? await removeStreamedTextChunks(documentId: state.documentId, from: earlier)
+            }
+        }
+        return false
     }
 }

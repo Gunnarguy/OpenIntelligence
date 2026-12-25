@@ -185,7 +185,72 @@ extension ChatScreen {
     }
 
     func persistChatHistory(for containerId: UUID?) {
-        ragService.persistChatHistory(messages, for: containerId)
+        openThreadId = ragService.persistChatHistory(
+            messages, for: containerId, threadId: openThreadId, writer: windowId)
+    }
+
+    /// Another window saved the conversation this one shows: take its messages, or this window's next question would
+    /// save its older copy over them.
+    func takeSavedConversation(_ notification: Notification) {
+        guard let saved = notification.object as? SavedConversation, saved.writer != windowId,
+            let openThreadId, saved.threadId == openThreadId
+        else { return }
+        messages = saved.messages
+    }
+
+    /// Whether the open conversation may be left for another one. While its answer is being written it may not: the
+    /// answer is saved into the conversation this window shows, so opening another one put it there (through 5.9, on
+    /// iPhone and iPad). A conversation just deleted may always be left, and its answer goes with it.
+    func mayLeaveConversation() -> Bool {
+        guard isProcessing else { return true }
+        let library = ragService.containerService.activeContainerId
+        if let openThreadId, ragService.threadStore.isDeleted(openThreadId, in: library) {
+            cancelInFlightQueryWork()
+            resetStreamingState()
+            isProcessing = false
+            stage = .idle
+            return true
+        }
+        // A question still waiting for its attached files has no answer being written. `openConversation` gives it back.
+        if attachmentImportTask != nil, currentQuerySessionId == nil { return true }
+        pushToast("Finish this answer first", icon: "hourglass", tint: .orange)
+        return false
+    }
+
+    /// Opens a conversation chosen in the iPhone's list or the Mac's sidebar.
+    @discardableResult
+    func openConversation(_ threadId: UUID) -> Bool {
+        let library = ragService.containerService.activeContainerId
+        let isOpen = threadId == openThreadId && !ragService.threadStore.isDeleted(threadId, in: library)
+        // The conversation whose answer is being written: there is nothing to leave, and the list closes.
+        if isProcessing, isOpen { return true }
+        guard mayLeaveConversation() else { return false }
+        // A question waiting for its attached files belongs to the conversation being left. It goes back to the text
+        // field; it was sent into the one opened here (2026-12-24).
+        if !isOpen {
+            giveUpQuestionWaitingForFiles()
+            // Only that wait can still be running here (`mayLeaveConversation`).
+            if isProcessing {
+                isProcessing = false
+                stage = .idle
+            }
+        }
+        messages = ragService.loadThread(threadId, for: library)
+        openThreadId = ragService.activeThreadIds[library]
+        // Both belong to the conversation that was open: its follow-up questions, and the question a short reply such as
+        // "more" stands for (2026-12-24).
+        followUpSuggestionsTask?.cancel()
+        followUpSuggestionsTask = nil
+        followUpSuggestions = []
+        lastSemanticQuery = nil
+        return true
+    }
+
+    /// Ends the wait of a question asked with attached files, which goes back to the text field. The files go on being
+    /// added, and the import's own bar stops that.
+    func giveUpQuestionWaitingForFiles() {
+        attachmentImportTask?.cancel()
+        attachmentImportTask = nil
     }
 
     func appendAndPersistMessage(_ message: ChatMessage, for containerId: UUID) {
@@ -210,6 +275,44 @@ extension ChatScreen {
         WidgetSnapshot.recordAnswer(
             question: question, answer: message.content, libraryId: containerId,
             threadId: ragService.activeThreadId, messageId: message.id)
+    }
+
+    /// Cancels the question of the library that was open, so nothing of it reaches the one open now.
+    func endPreviousLibrarysAnswer() {
+        continuedQueryCoordinator.cancelCurrentQuery(stoppedByPerson: true)
+        questionAfterCheck = nil
+        currentQuerySessionId = nil
+        currentQueryTask?.cancel()
+        currentQueryTask = nil
+
+        // Reset transient generation state for the newly active library
+        if isProcessing {
+            resetStreamingState()
+            isProcessing = false
+            stage = .idle
+        }
+    }
+
+    /// Shows the open library's conversation now, when the one on screen is still another library's. A request that names
+    /// a library opens it and is taken in the same moment, before the chat's `.task(id:)` has changed the conversation.
+    /// Through 5.9 a question from the menu bar was saved with the other library's whole conversation above it, which
+    /// iCloud then got when only the new library syncs, and `.task` ended its answer (2026-12-24).
+    private func showOpenLibrarysConversation() {
+        #if DEBUG
+            if didSeedScreenshotDemo { return }
+        #endif
+        let library = ragService.containerService.activeContainerId
+        guard lastLoadedChatContainerId != library else { return }
+        // What `.task` does, which finds the library already shown and leaves the new question alone.
+        endPreviousLibrarysAnswer()
+        messages = ragService.chatHistory(for: library)
+        openThreadId = ragService.activeThreadIds[library]
+        lastLoadedChatContainerId = library
+        followUpSuggestionsTask?.cancel()
+        followUpSuggestions = []
+        thinkingEvents = []
+        speedHistory = []
+        lastSemanticQuery = nil
     }
 
     /// A request that ends in this screen: a new conversation, the camera, text to ask about, or an
@@ -238,6 +341,7 @@ extension ChatScreen {
                 }
             #endif
         case .ask(let text, let sendsAtOnce, let inDeepThink, _):
+            if sendsAtOnce { showOpenLibrarysConversation() }
             if inDeepThink {
                 // Think Deeper: the mode is not switched under an answer still being written.
                 guard !isProcessing else {
@@ -254,11 +358,14 @@ extension ChatScreen {
             // A new conversation that starts with Siri's question and answer, saved as this chat's
             // history. An answer still being written here is left to finish, and nothing is put
             // in place of a conversation when a new one cannot be started (`newChat`).
+            showOpenLibrarysConversation()
             guard !isProcessing else {
                 pushToast("Finish this answer first", icon: "hourglass", tint: .orange)
                 return
             }
             if !messages.isEmpty, !newChat() { return }
+            // `newChat` does this, and an empty chat doesn't go through it.
+            giveUpQuestionWaitingForFiles()
             messages = ConversationContextRules.handOffMessages(question: question, answer: answer)
             let library = ragService.containerService.activeContainerId
             persistChatHistory(for: library)
@@ -303,7 +410,7 @@ extension ChatScreen {
                     Log.error("[Scan] The scan could not be saved: \(error.localizedDescription)", category: .ingestion)
                     toastManager.show(
                         ToastItem(
-                            title: "The scan could not be saved", icon: "exclamationmark.triangle", tint: .orange),
+                            title: "The scan couldn't be saved", icon: "exclamationmark.triangle", tint: .orange),
                         duration: 2.5)
                 }
             }
@@ -371,6 +478,7 @@ extension ChatScreen {
 
         // Cancel any in-flight query task
         cancelInFlightQueryWork()
+        giveUpQuestionWaitingForFiles()
         followUpSuggestionsTask?.cancel()
         followUpSuggestionsTask = nil
 
@@ -381,6 +489,8 @@ extension ChatScreen {
         }
 
         messages.removeAll()
+        lastSemanticQuery = nil
+        openThreadId = ragService.activeThreadIds[ragService.containerService.activeContainerId]
         stage = .idle
         execution = .unknown
         ttft = nil
@@ -406,6 +516,7 @@ extension ChatScreen {
     func clearChat() {
         // Cancel any in-flight query task
         cancelInFlightQueryWork()
+        giveUpQuestionWaitingForFiles()
         followUpSuggestionsTask?.cancel()
         followUpSuggestionsTask = nil
 
@@ -416,6 +527,8 @@ extension ChatScreen {
         }
 
         messages.removeAll()
+        lastSemanticQuery = nil
+        PendingAnswerStore.clear()
         stage = .idle
         generationStart = nil
         queryStart = nil
@@ -433,9 +546,12 @@ extension ChatScreen {
         showRetrievedDetails = false
         thinkingEvents.removeAll()
         requestedExecutionContext = .automatic
-        ragService.clearChatHistory(for: ragService.containerService.activeContainerId)
-        // The "Your Library" widget drops the cleared conversation's last answer (5.7).
-        WidgetSnapshot.forgetAnswer(inLibrary: ragService.containerService.activeContainerId)
+        ragService.clearChatHistory(for: ragService.containerService.activeContainerId, threadId: openThreadId)
+        openThreadId = nil
+        // The "Your Library" widget drops the cleared conversation's last answer (5.7), and only that one's.
+        WidgetSnapshot.forgetAnswer(unlessConversationExists: { threadId, libraryId in
+            (try? ragService.threadStore.getThread(id: threadId, containerId: libraryId)) != nil
+        })
     }
 
     /// Stops generation immediately and preserves partial response
@@ -451,8 +567,13 @@ extension ChatScreen {
             return
         }
 
+        // Attached files still being imported: their question is not sent.
+        giveUpQuestionWaitingForFiles()
+
         // Cancel the running query task
         cancelInFlightQueryWork()
+        // A question the person stopped is not a lost one: the next launch asked it again by itself (2026-12-24).
+        PendingAnswerStore.clear()
 
         // Flush any buffered text immediately
         flushStreamingBufferToVisibleText()
@@ -493,7 +614,10 @@ extension ChatScreen {
             index > 0
         {
             let previousMessage = messages[index - 1]
-            if previousMessage.role == .user {
+            if previousMessage.role != .user {
+                askDeeperAgain(message, at: index)
+            } else {
+                let conversation = messages
                 // Remove the assistant response we're regenerating
                 messages.remove(at: index)
 
@@ -502,15 +626,53 @@ extension ChatScreen {
 
                 // Re-send the query
                 DSHaptics.selection()
-                sendMessage(previousMessage.content)
+                // At the free plan's Maximum limit nothing is sent, and the question and its answer stay (through 5.9
+                // both were gone, and the next save made it permanent).
+                if !sendMessage(previousMessage.content) { messages = conversation }
             }
         }
     }
 
-    /// Re-queries the last question using forced agentic (deep reasoning) mode.
-    /// Called when user taps "Go Deeper" on a single-pass response.
-    func goDeeper() {
+    /// How a Go Deeper that failed starts its message, so its Retry knows what to run again.
+    private static let goDeeperFailureLead = "Go Deeper didn't finish."
+
+    /// Retry on an answer with no question right above it: one Go Deeper added, or its failure. It runs Go Deeper
+    /// again; through 5.9 the button did nothing.
+    private func askDeeperAgain(_ message: ChatMessage, at index: Int) {
+        // `traceQuery` names the question of an answer whose record doesn't, such as Quotes only's, until the app closes.
+        if message.traceQuery != nil
+            || (message.metadata?.usedAgenticMode == true && message.metadata?.originalQuery != nil)
+        {
+            goDeeper(from: message, replacing: message.id)
+        } else if message.content.hasPrefix(Self.goDeeperFailureLead),
+            let answer = messages[..<index].last(where: { $0.metadata?.canGoDeeper == true })
+        {
+            goDeeper(from: answer, replacing: message.id)
+        } else {
+            pushToast("There's no question to ask again here", icon: "arrow.clockwise", tint: .orange)
+        }
+    }
+
+    /// Asks the question behind an answer again using forced agentic (deep reasoning) mode, in that answer's library.
+    /// Called when user taps "Go Deeper" on a single-pass response. Through 5.9 it asked whatever question ran last.
+    /// - Parameter replacedId: the message the new answer takes the place of, when its Retry was pressed.
+    func goDeeper(from message: ChatMessage, replacing replacedId: UUID? = nil) {
         guard !isProcessing else { return }
+        guard let question = message.metadata?.originalQuery ?? message.traceQuery else { return }
+        // A Deep Think run like any other: it ended the long answer another window was writing (`LongAnswer`).
+        guard Self.longAnswer?.isBeingWritten(outside: windowId) != true else {
+            pushToast("Finish this answer first", icon: "hourglass", tint: .orange)
+            return
+        }
+        // It runs in Maximum when that's the selected mode, and is a Maximum run like any other then.
+        guard canAskInSelectedMode() else { return }
+
+        let conversationLibrary = ragService.containerService.activeContainerId
+        // The answer's own library, unless it was deleted since.
+        let askedLibrary: UUID =
+            message.containerId.flatMap { id in
+                ragService.containerService.containers.contains { $0.id == id } ? id : nil
+            } ?? conversationLibrary
 
         DSHaptics.selection()
         cancelInFlightQueryWork()
@@ -521,7 +683,8 @@ extension ChatScreen {
         // Show immediate feedback
         toastManager.show(
             ToastItem(
-                title: "Diving deeper with multi-step reasoning...",
+                title: effectiveQualityMode.canonical == .maximum
+                    ? "Asking this again in Maximum..." : "Asking this again in Deep Think...",
                 icon: "brain",
                 tint: .purple
             ),
@@ -530,12 +693,16 @@ extension ChatScreen {
 
         let querySessionId = UUID()
         currentQuerySessionId = querySessionId
+        currentQueryContainerId = conversationLibrary
+        // The same background time and Lock Screen progress any other answer gets (2026-12-24).
+        continuedQueryCoordinator.begin(query: question, sessionId: querySessionId)
 
         currentQueryTask = Task(priority: .userInitiated) { [weak ragService] in
             guard let capturedService = ragService else { return }
 
             defer {
                 Task { @MainActor in
+                    if Self.longAnswer?.session == querySessionId { Self.longAnswer = nil }
                     guard self.currentQuerySessionId == querySessionId else { return }
                     self.currentQuerySessionId = nil
                     self.currentQueryTask = nil
@@ -554,70 +721,80 @@ extension ChatScreen {
                 self.queryStart = start
                 self.nowTick = start
                 self.generationStart = start
+                self.continuedQueryCoordinator.markGenerating()
             }
 
             do {
-                if let response = try await capturedService.reQueryWithAgenticMode(streamHandler: nil) {
-                    await MainActor.run {
-                        guard self.currentQuerySessionId == querySessionId else { return }
-                        let containerId = capturedService.containerService.activeContainerId
-                        // Add the deeper response as a new assistant message
-                        var deeperMessage = ChatMessage(
-                            role: .assistant,
-                            content: sanitizeFinalResponse(response.generatedResponse),
-                            metadata: response.metadata,
-                            retrievedChunks: response.retrievedChunks,
-                            structuredAnswer: response.structuredAnswer
-                        )
-                        deeperMessage.containerId = containerId
-                        deeperMessage.thinkingEvents = self.thinkingEvents
-                        self.appendAndPersistMessage(deeperMessage, for: containerId)
-                        // A Deep Think answer can't go deeper, so the tour's "Not in your documents" card is done.
-                        TourContext.lastAnswerNotFound = false
+                // What `reQueryWithAgenticMode` does, with this answer's question and library, and marked as asked in
+                // Chat so it waits for the app to come back instead of giving up in the background.
+                await MainActor.run { capturedService.forceAgenticOnNextQuery = true }
+                let response = try await RAGService.$answerAskedInChat.withValue(true) {
+                    try await capturedService.query(question, containerId: askedLibrary)
+                }
+                await MainActor.run {
+                    guard self.currentQuerySessionId == querySessionId else { return }
+                    self.continuedQueryCoordinator.complete(sessionId: querySessionId, success: true)
+                    // Add the deeper response as a new assistant message
+                    var deeperMessage = ChatMessage(
+                        role: .assistant,
+                        content: sanitizeFinalResponse(response.generatedResponse),
+                        metadata: response.metadata,
+                        retrievedChunks: response.retrievedChunks,
+                        structuredAnswer: response.structuredAnswer
+                    )
+                    deeperMessage.containerId = askedLibrary
+                    deeperMessage.traceQuery = question
+                    deeperMessage.thinkingEvents = self.thinkingEvents
+                    self.messages.removeAll { $0.id == replacedId }
+                    self.appendAndPersistMessage(deeperMessage, for: conversationLibrary)
+                    self.countMaximumRun(response.metadata)
+                    // A Deep Think answer can't go deeper, so the tour's "Not in your documents" card is done.
+                    TourContext.lastAnswerNotFound = false
 
-                        self.currentRetrievedChunks = response.retrievedChunks
-                        self.currentMetadata = response.metadata
-                        self.currentStructuredAnswer = response.structuredAnswer
-                        if let start = self.queryStart {
-                            self.generatingElapsedFinal = Date().timeIntervalSince(start)
-                        }
-                        self.resetStreamingState()
-                        self.stage = .idle
-
-                        DSHaptics.success()
+                    self.currentRetrievedChunks = response.retrievedChunks
+                    self.currentMetadata = response.metadata
+                    self.currentStructuredAnswer = response.structuredAnswer
+                    if let start = self.queryStart {
+                        self.generatingElapsedFinal = Date().timeIntervalSince(start)
                     }
-                } else {
-                    await MainActor.run {
-                        guard self.currentQuerySessionId == querySessionId else { return }
-                        toastManager.show(
-                            ToastItem(
-                                title: "No previous query to analyze deeper",
-                                icon: "exclamationmark.triangle",
-                                tint: .orange
-                            ),
-                            duration: 2.0
-                        )
+                    self.resetStreamingState()
+                    self.stage = .idle
+
+                    DSHaptics.success()
+                    if !self.isAppeared {
+                        ChatAnswerNotice.shared.answerFinishedOffScreen()
                     }
                 }
             } catch is CancellationError {
                 await MainActor.run {
                     guard self.currentQuerySessionId == querySessionId else { return }
+                    self.continuedQueryCoordinator.complete(sessionId: querySessionId, success: false)
                     self.resetStreamingState()
                 }
             } catch {
+                Log.error("Go Deeper failed: \(error.localizedDescription)", category: .llm)
                 await MainActor.run {
                     guard self.currentQuerySessionId == querySessionId else { return }
-                    toastManager.show(
-                        ToastItem(
-                            title: "Deeper analysis failed: \(error.localizedDescription)",
-                            icon: "xmark.circle",
-                            tint: .red
-                        ),
-                        duration: 3.0
-                    )
+                    self.continuedQueryCoordinator.complete(sessionId: querySessionId, success: false)
+                    // Said in the conversation, where it is still there when the person comes back; it was a toast.
+                    var failure = ChatMessage(
+                        role: .assistant,
+                        content: "\(Self.goDeeperFailureLead) \(self.userFacingErrorMessage(error, reasoning: true))")
+                    failure.containerId = askedLibrary
+                    failure.traceQuery = question
+                    // Retrying a failure replaces it. Retrying an answer keeps that answer.
+                    self.messages.removeAll { $0.id == replacedId && $0.metadata == nil }
+                    self.appendAndPersistMessage(failure, for: conversationLibrary)
                     self.resetStreamingState()
+                    if !self.isAppeared {
+                        ChatAnswerNotice.shared.answerFinishedOffScreen()
+                    }
                 }
             }
+        }
+        if let currentQueryTask {
+            Self.longAnswer = LongAnswer(
+                window: windowId, session: querySessionId, task: currentQueryTask, windowIsOpen: isThisWindowOpen)
         }
     }
 
@@ -631,6 +808,14 @@ extension ChatScreen {
     /// Text content of the last assistant message (for Writing Tools / Image Playground)
     private var lastAssistantMessageText: String? {
         messages.last(where: { $0.role == .assistant })?.content
+    }
+
+    /// The passages behind that text: the last answer's own, also when a tool's result was inserted after it. They were
+    /// the last run's, which after opening another conversation or library belonged to another answer (2026-12-24).
+    private var lastAnswerPassages: [RetrievedChunk] {
+        guard let last = messages.lastIndex(where: { $0.role == .assistant }) else { return [] }
+        let turn = messages[...last].reversed().prefix(while: { $0.role == .assistant })
+        return turn.first(where: { $0.metadata != nil })?.retrievedChunks ?? []
     }
 
     /// Present Image Playground with enriched concepts from the last assistant response
@@ -688,16 +873,20 @@ extension ChatScreen {
                 Label("What's Missing?", systemImage: "questionmark.circle")
             }
 
-            Button {
-                illustrateLastResponse()
-            } label: {
-                Label("Illustrate", systemImage: "photo.on.rectangle.angled")
+            // Only where Apple's sheet can make an image, as the button under an answer.
+            if ImagePlaygroundService.shared.isAvailable {
+                Button {
+                    illustrateLastResponse()
+                } label: {
+                    Label("Illustrate", systemImage: "photo.on.rectangle.angled")
+                }
             }
         } label: {
             Image(systemName: "apple.intelligence")
                 .imageScale(.large)
                 .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(hasAssistantMessages ? DSColors.accent : .secondary)
+                .accessibilityLabel("Rework an Answer")
                 .tourAnchor(.aiHub)
         }
         .disabled(!hasAssistantMessages || isProcessing || writingToolsProcessing)
@@ -740,7 +929,7 @@ extension ChatScreen {
         writingToolsTitle = action.title
 
         // Capture the source chunks that backed this response
-        let chunks = currentRetrievedChunks
+        let chunks = lastAnswerPassages
 
         // Pre-warm the FM session — reduces first-token latency for the transform.
         // Fire-and-forget: best-effort, silently ignores errors.
@@ -769,6 +958,20 @@ extension ChatScreen {
                     writingToolsProcessing = false
                     DSHaptics.success()
                 }
+            } catch ResponseTransformError.notAvailable {
+                // Trying again can't help here, which is what this said (2026-12-24).
+                await MainActor.run {
+                    writingToolsProcessing = false
+                    let reason = RAGService.checkDeviceCapabilities().foundationModelUnavailability
+                    toastManager.show(
+                        ToastItem(
+                            title: "\(action.title): \(AppleIntelligenceCopy.status(for: reason))",
+                            icon: "exclamationmark.triangle",
+                            tint: .orange
+                        ),
+                        duration: 4.0
+                    )
+                }
             } catch {
                 await MainActor.run {
                     writingToolsProcessing = false
@@ -778,8 +981,8 @@ extension ChatScreen {
                     toastManager.show(
                         ToastItem(
                             title: isRateLimit
-                                ? "\(action.title) rate-limited — try again"
-                                : "\(action.title) failed — try again",
+                                ? "\(action.title) was rate-limited. Try again soon."
+                                : "\(action.title) failed. Try again.",
                             icon: "exclamationmark.triangle",
                             tint: .orange
                         ),

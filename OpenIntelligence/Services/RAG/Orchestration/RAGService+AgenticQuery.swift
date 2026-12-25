@@ -169,7 +169,7 @@ extension RAGService {
                 emitThinkingEvent(
                     .retrieval,
                     title: "Exact value set aside",
-                    detail: "It doesn't answer the question; reasoning it out instead"
+                    detail: "It doesn't answer the question. Reasoning it out instead"
                 )
                 return nil
             }
@@ -233,6 +233,9 @@ extension RAGService {
                 : await judgeResponsiveness(question: question, answer: precisionAnswer, stage: "final")
             if let precisionJudgment {
                 gatingDecision = appendedGatingDecision(gatingDecision, precisionJudgment.gatingToken)
+                if precisionJudgment.verdict != .full, !precisionJudgment.missing.isEmpty {
+                    precisionWarnings.append("May not fully answer the question: \(precisionJudgment.missing)")
+                }
             }
 
             let metadata = ResponseMetadata(
@@ -363,6 +366,39 @@ extension RAGService {
                 + "\(rescued == 0 ? "" : ", \(rescued) via rescue")): \(map)",
             category: .retrieval
         )
+    }
+
+    /// The answer of a Deep Think or Maximum run whose searches found no passages (5.9.1): Standard's refusal, with its
+    /// words and its badge. It keeps the run's tokens, so a finished Maximum run that found nothing is still counted
+    /// (`QuotaPolicy.countsAsMaximumRun`). They are the run's own estimate, so they are left out where no model can run.
+    private func nothingFoundResponse(
+        to question: String, run: AgenticResult, totalTime: TimeInterval, qualityModeName: String,
+        retrievalConfig: RetrievalConfig, receipt: ModelExecutionReceipt?
+    ) async -> RAGResponse {
+        let refusal = await makeGroundedAbstainResponse(
+            question: question, ragQuery: RAGQuery(query: question), retrievedChunks: [], retrievalTime: 0,
+            retrievalConfig: retrievalConfig, embeddingProviderId: "agentic", reason: Self.nothingFoundReason,
+            gatingDecision: "no_sources")
+        return RAGResponse(
+            queryId: refusal.queryId,
+            retrievedChunks: [],
+            generatedResponse: refusal.generatedResponse,
+            metadata: ResponseMetadata(
+                totalGenerationTime: totalTime,
+                tokensGenerated: llmService.isAvailable ? run.totalTokens : 0,
+                modelUsed: "Apple Foundation Model (Agentic)",
+                retrievalTime: 0,
+                retrievalConfigSummary: "Agentic",
+                gatingDecision: refusal.metadata.gatingDecision,
+                toolCallsMade: 0,
+                usedAgenticMode: true,
+                qualityModeName: qualityModeName,
+                originalQuery: question,
+                executionRoute: receipt?.route,
+                executionReceipt: receipt),
+            confidenceScore: refusal.confidenceScore,
+            qualityWarnings: refusal.qualityWarnings,
+            structuredAnswer: refusal.structuredAnswer)
     }
 
     func executeAgenticQuery(
@@ -561,10 +597,11 @@ extension RAGService {
                             // Check if this is a detailed sub-step (pipeline internals)
                             // Detailed steps from makeDetailedEventForwarder use format: "KIND|Title: Detail"
                             // This preserves the original ThinkingEvent.Kind (e.g., .vectorSearch, .bm25, .mmr)
-                            if step.output.contains("|") {
-                                // Parse the encoded format: "kindRawValue|Title: Detail"
-                                guard let pipeIndex = step.output.firstIndex(of: "|") else { return }
-                                let kindRaw = String(step.output[..<pipeIndex])
+                            // Only a real kind before the bar is that format: the self-check's own line
+                            // ("Relevance: 80% | Citations: 3/4 verified") and a quoted table row hold bars too.
+                            if let pipeIndex = step.output.firstIndex(of: "|"),
+                                let eventKind = ThinkingEvent.Kind(rawValue: String(step.output[..<pipeIndex]))
+                            {
                                 let rest = String(step.output[step.output.index(after: pipeIndex)...])
 
                                 // Parse title and detail from "Title: Detail" format
@@ -573,10 +610,8 @@ extension RAGService {
                                 let detail =
                                     parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespaces) : ""
 
-                                // Recover the original ThinkingEvent.Kind for proper UI display
-                                let eventKind = ThinkingEvent.Kind(rawValue: kindRaw) ?? step.type.thinkingKind
                                 self?.emitThinkingEvent(eventKind, title: title, detail: detail)
-                            } else if step.tokensUsed == 0 && step.output.contains(": ") {
+                            } else if step.tokensUsed == 0 && step.output.contains(": ") && !step.output.contains("|") {
                                 // Legacy format without kind encoding (fallback)
                                 let parts = step.output.split(separator: ":", maxSplits: 1)
                                 let title = String(parts.first ?? "Processing")
@@ -689,17 +724,21 @@ extension RAGService {
                 ? 0
                 : agenticSims.prefix(5).reduce(0, +) / Float(min(5, agenticSims.count))
 
+            let storedPassages = (try? await dbFor(containerId).count()) ?? result.retrievedChunks.count
             let agenticAudit = RAGAuditSnapshot(
                 timestamp: Date(),
                 query: question,
                 containerId: containerId,
                 containerName: selectedContainerName,
-                embeddingProviderId: "agentic",
-                embeddingDim: 512,
-                vectorDBKind: .persistentJSON,
-                chunkingTargetWords: 300,
-                chunkingOverlapWords: 50,
-                chunkingSource: "agentic",
+                // The library's own, as on the Standard path (2026-12-24: these were fixed figures, "512-dim").
+                embeddingProviderId: selectedContainer?.embeddingProviderId ?? "agentic",
+                embeddingDim: selectedContainer?.embeddingDim ?? 0,
+                vectorDBKind: selectedContainer?.vectorDBKind ?? .persistentJSON,
+                chunkingTargetWords: selectedContainer?.chunkingDirective?.targetWordWindow
+                    ?? self.documentProcessor.targetChunkSize,
+                chunkingOverlapWords: selectedContainer?.chunkingDirective?.overlapWords
+                    ?? self.documentProcessor.chunkOverlap,
+                chunkingSource: selectedContainer?.chunkingDirective?.source.rawValue ?? "baseline",
                 qualityModeName: isUnlimitedMode ? "Maximum" : "Deep Think",
                 retrievalConfig: selectedRetrievalConfig,
                 lenientRetrieval: true,
@@ -708,7 +747,7 @@ extension RAGService {
                 secondSim: agenticSecondSim,
                 avgTop5: agenticAvgTop5,
                 acceptanceOverride: false,
-                totalStoredChunks: result.retrievedChunks.count,
+                totalStoredChunks: storedPassages,
                 candidatesCount: result.retrievedChunks.count,
                 rerankedCount: result.retrievedChunks.count,
                 filteredCount: 0,
@@ -720,16 +759,16 @@ extension RAGService {
                 contextWords: totalTokensUsed / 2,
                 contextChunksUsed: result.retrievedChunks.count,
                 maxContextChars: 0,  // Not meaningful for recursive RAG
-                baseWindowTokens: 4096,  // Per-call limit (for reference)
+                baseWindowTokens: FoundationModelTokenBudget.contextSize(isAppleFMOnDevice: true),  // Per call
                 safetyTokens: 200,
                 promptOverheadTokens: 100,
                 questionTokens: question.count / 4,
                 reservedOutputTokens: 800,
-                availableContextTokens: 4096,  // Per-call available (for reference)
-                executionContext: .automatic,
-                allowPrivateCloudCompute: true,
+                availableContextTokens: FoundationModelTokenBudget.contextSize(isAppleFMOnDevice: true),  // Per call
+                executionContext: routingPreference.executionContext,
+                allowPrivateCloudCompute: !routingPreference.requiresOnDevice,
                 networkConnected: NetworkMonitor.shared.isConnected,
-                wantsCloudContext: true,
+                wantsCloudContext: !routingPreference.requiresOnDevice,
                 reliabilityModeEnabled: true,
                 allowUngroundedFallback: false,
                 modelName: "Apple Foundation Model (Agentic)",
@@ -758,6 +797,15 @@ extension RAGService {
                 self.lastAuditSnapshot = agenticAudit
             }
 
+            // Nothing was found, so there is no answer for the checks below to read.
+            if result.foundNothing {
+                return await nothingFoundResponse(
+                    to: question, run: result, totalTime: totalTime,
+                    qualityModeName: isUnlimitedMode ? "Maximum" : "Deep Think",
+                    retrievalConfig: selectedRetrievalConfig,
+                    receipt: ModelExecutionReceipt.standing(for: writingMeter.receipts))
+            }
+
             // Build RAGResponse from agentic result - include collected chunks for UI
             // Extract reasoning trace from steps for UI display (like Standard mode does)
             let reasoningTrace: [String]? = {
@@ -773,10 +821,9 @@ extension RAGService {
 
                 guard reasoningSteps.count > 1 else { return nil }
 
-                // Format with session labels (matching Standard mode style)
-                let sessionLabels = ["🔍 Analyzing Evidence", "🧠 Finding Patterns", "💡 Refining", "✨ Synthesis"]
-                return reasoningSteps.dropLast().enumerated().map { idx, step in
-                    let label = idx < sessionLabels.count ? sessionLabels[idx] : "Session \(idx + 1)"
+                // Each step under its own name; the first four were named by position, whatever they did.
+                return reasoningSteps.dropLast().map { step in
+                    let label = step.type.displayName
                     let cleanInsight = step.output
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                         .replacingOccurrences(of: "INSIGHT:", with: "")
@@ -810,8 +857,15 @@ extension RAGService {
             }
 
             let agenticAnswerIntent = QueryEnhancementService().classifyAnswerIntent(question)
+            // A paper's own reference numbers, copied from its passages, come off as they do in Standard: left in, "[3]"
+            // was drawn as a link to the answer's third source (found 2026-12-24).
+            let readPassages = result.retrievedChunks.map(\.chunk.contextText)
+            let references = Self.removingCopiedReferenceNumbers(result.finalAnswer, sources: readPassages)
+            if references.removed > 0 {
+                VerificationJournal.record("answer.referenceNumbersRemoved", ["removed": "\(references.removed)"])
+            }
             let generatedAgenticAnswer = Self.namingTheCitedDocument(
-                repairMalformedURLs(cleanupResponseText(result.finalAnswer)), question: question,
+                repairMalformedURLs(cleanupResponseText(references.text, sources: readPassages)), question: question,
                 sourceNames: result.retrievedChunks.map(\.sourceDocument))
             var extractiveAgenticAnswer = await highPrecisionLookupOverrideAnswer(
                 question: question,
@@ -941,14 +995,19 @@ extension RAGService {
                     answerIntent: agenticAnswerIntent, qualityMode: qualityMode)
             }
 
+            // Where the run's model calls ran, for the badge and Response Details, as Standard's single call has it.
+            let executionReceipt = ModelExecutionReceipt.standing(for: writingMeter.receipts)
             return RAGResponse(
                 queryId: UUID(),
                 retrievedChunks: result.retrievedChunks,
                 generatedResponse: displayResponseText,
                 metadata: ResponseMetadata(
-                    timeToFirstToken: totalTime / Double(max(1, result.steps.count)),  // Estimate TTFT per step
+                    timeToFirstToken: AnswerWritingSpeed.finalAnswerCall(
+                        finalAnswer: result.finalAnswer, calls: writingMeter.calls)?.timeToFirstToken,
                     totalGenerationTime: totalTime,
-                    tokensGenerated: result.totalTokens,
+                    // The run's own estimate, which counts a planned search as written by the model even where none
+                    // can run (5.9.1, `QuotaPolicy.countsAsMaximumRun`).
+                    tokensGenerated: llmService.isAvailable ? result.totalTokens : 0,
                     // The final answer's writing speed (5.8): its tokens from its first text to its last. Until 5.8
                     // every call's tokens over the whole run, which read 1 to 5 tokens a second.
                     tokensPerSecond: AnswerWritingSpeed.finalAnswerSpeed(
@@ -957,12 +1016,12 @@ extension RAGService {
                     retrievalTime: 0,
                     retrievalConfigSummary: "Agentic",
                     gatingDecision: gatingDecision,
-                    toolCallsMade: result.steps.filter { $0.type == .searching }.count,
+                    toolCallsMade: 0,  // Its model calls carry no tools; its searches are in the trace
                     usedAgenticMode: true,  // Agentic (deep) mode was used
                     qualityModeName: isUnlimitedMode ? "Maximum" : "Deep Think",
                     originalQuery: question,
                     reasoningTrace: reasoningTrace,  // Now includes the thinking steps!
-                    executionRoute: runtimeContext.executionRoute,
+                    executionRoute: executionReceipt?.route ?? runtimeContext.executionRoute,
                     tokenBudget: ResponseMetadata.TokenBudget(
                         totalLimit: runtimeContext.tokenBudget.totalLimit,
                         systemPrompt: runtimeContext.tokenBudget.systemPrompt,
@@ -970,7 +1029,8 @@ extension RAGService {
                         generation: result.totalTokens,
                         remaining: runtimeContext.tokenBudget.totalLimit - runtimeContext.tokenBudget.systemPrompt
                             - result.totalTokens
-                    )
+                    ),
+                    executionReceipt: executionReceipt
                 ),
                 confidenceScore: agenticConfidence,
                 qualityWarnings: agenticWarnings,
@@ -987,11 +1047,13 @@ extension RAGService {
             let response = try await withTaskCancellationHandler {
                 try await agenticTask.value
             } onCancel: {
+                agenticTask.cancel()
                 Task { @MainActor [weak self] in
+                    guard self?.activeAgenticTask == agenticTask else { return }
                     self?.cancelActiveGeneration(resetSession: true)
                 }
             }
-            await MainActor.run { self.activeAgenticTask = nil }
+            await MainActor.run { if self.activeAgenticTask == agenticTask { self.activeAgenticTask = nil } }
 
             if response.metadata.usedAgenticMode {
                 return await finalizeResponse(
@@ -1004,13 +1066,15 @@ extension RAGService {
 
             return response
         } catch is CancellationError {
+            // Its own run only. A run stopped by the next question ends after that one has started, and through 5.9 it
+            // then cancelled the new run too (found 2026-12-24).
             await MainActor.run {
-                self.cancelActiveGeneration(resetSession: true)
+                if self.activeAgenticTask == agenticTask { self.cancelActiveGeneration(resetSession: true) }
             }
             Log.info("[Agentic] Query cancelled (user sent new message)", category: .pipeline)
             throw CancellationError()
         } catch {
-            await MainActor.run { self.activeAgenticTask = nil }
+            await MainActor.run { if self.activeAgenticTask == agenticTask { self.activeAgenticTask = nil } }
             if shouldFallbackAgenticPrecisionQuery(error: error, question: question) {
                 Log.warning(
                     "[Agentic] Precision lookup fallback: rerouting to standard retrieval pipeline", category: .pipeline

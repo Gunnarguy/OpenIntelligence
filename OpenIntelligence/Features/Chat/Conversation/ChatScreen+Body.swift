@@ -29,6 +29,8 @@ extension ChatScreen {
             ? ragService.deepThinkLiveTokens
             : (ragService.lastAuditSnapshot?.totalTokensAcrossCalls ?? ragService.deepThinkLiveTokens)
         let audit = ragService.lastAuditSnapshot
+        // Deep Think and Maximum don't measure these counts, and the bar hides the ones at 0.
+        let counts = audit?.isRecursiveRAG == true ? nil : audit
         let liveReasoningEvent = thinkingEvents.last
 
         UnifiedMetricsBar(
@@ -53,6 +55,7 @@ extension ChatScreen {
             toolCallCount: metricsData.toolCallCount,
             modelName: metricsData.modelName,
             requestedExecutionContext: requestedExecutionContext,
+            mmrDiversity: metricsData.mmrLambda,
             vectorWeight: metricsData.vectorWeight,
             lexicalWeight: metricsData.lexicalWeight,
             originalQuery: messages.last(where: { $0.role == .user })?.content ?? "",
@@ -66,11 +69,11 @@ extension ChatScreen {
             isRecursiveRAG: metricsData.isRecursiveRAG,
             recursiveCallCount: metricsData.recursiveCallCount,
             totalStoredChunks: audit?.totalStoredChunks ?? 0,
-            candidatesCount: audit?.candidatesCount ?? 0,
-            rerankedCount: audit?.rerankedCount ?? 0,
-            filteredCount: audit?.filteredCount ?? 0,
-            droppedCount: audit?.droppedCount ?? 0,
-            mmrSelectedCount: audit?.mmrSelectedCount ?? 0,
+            candidatesCount: counts?.candidatesCount ?? 0,
+            rerankedCount: counts?.rerankedCount ?? 0,
+            filteredCount: counts?.filteredCount ?? 0,
+            droppedCount: counts?.droppedCount ?? 0,
+            mmrSelectedCount: counts?.mmrSelectedCount ?? 0,
             uniqueDocCount: audit?.uniqueDocCount ?? 0,
             baseWindowTokens: audit?.baseWindowTokens ?? 0,
             safetyTokens: audit?.safetyTokens ?? 0,
@@ -110,6 +113,7 @@ extension ChatScreen {
         let auditSnapshot = ragService.lastAuditSnapshot
         let minimalVectorWt = Double(auditSnapshot?.retrievalConfig.vectorWeight ?? 0.6)
         let minimalLexicalWt = Double(auditSnapshot?.retrievalConfig.lexicalWeight ?? 0.4)
+        let counts = auditSnapshot?.isRecursiveRAG == true ? nil : auditSnapshot
         let liveReasoningEvent = thinkingEvents.last
         let liveTokens = liveOutputTokensForMetrics
 
@@ -136,6 +140,7 @@ extension ChatScreen {
             toolCallCount: 0,
             modelName: inferredModelName,
             requestedExecutionContext: requestedExecutionContext,
+            mmrDiversity: Double(auditSnapshot?.mmrLambdaUsed ?? 0.6),
             vectorWeight: minimalVectorWt,
             lexicalWeight: minimalLexicalWt,
             originalQuery: messages.last(where: { $0.role == .user })?.content ?? "",
@@ -143,7 +148,7 @@ extension ChatScreen {
             hierarchicalChunkingActive: auditSnapshot?.contextStrategy == "parent_expanded",
             parentChunksUsed: 0,
             siblingChunksAdded: 0,
-            graphExpansionActive: effectiveQualityMode == .deepThink,
+            graphExpansionActive: ranGraphExpansion,
             graphEntitiesExtracted: 0,
             intentAwareWeightsActive: true,
             isRecursiveRAG: auditSnapshot?.isRecursiveRAG ?? (effectiveQualityMode == .deepThink),
@@ -152,11 +157,11 @@ extension ChatScreen {
             recursiveCallCount: isProcessing && effectiveQualityMode.canonical != .standard
                 ? max(1, ragService.deepThinkLiveSteps) : (auditSnapshot?.llmCallCount ?? 1),
             totalStoredChunks: auditSnapshot?.totalStoredChunks ?? 0,
-            candidatesCount: auditSnapshot?.candidatesCount ?? 0,
-            rerankedCount: auditSnapshot?.rerankedCount ?? 0,
-            filteredCount: auditSnapshot?.filteredCount ?? 0,
-            droppedCount: auditSnapshot?.droppedCount ?? 0,
-            mmrSelectedCount: auditSnapshot?.mmrSelectedCount ?? 0,
+            candidatesCount: counts?.candidatesCount ?? 0,
+            rerankedCount: counts?.rerankedCount ?? 0,
+            filteredCount: counts?.filteredCount ?? 0,
+            droppedCount: counts?.droppedCount ?? 0,
+            mmrSelectedCount: counts?.mmrSelectedCount ?? 0,
             uniqueDocCount: auditSnapshot?.uniqueDocCount ?? 0,
             baseWindowTokens: auditSnapshot?.baseWindowTokens ?? 0,
             safetyTokens: auditSnapshot?.safetyTokens ?? 0,
@@ -202,6 +207,8 @@ extension ChatScreen {
             // Toast overlay (appears above everything) - minimal use
             ToastStackView(items: toastManager.toasts, maxVisible: 1)
                 .padding(.top, 60)
+                // Over the conversation list too, whose refused taps it explains (2026-12-24).
+                .zIndex(200)
 
             IngestionQueueOverlay(
                 items: ragService.ingestionItems,
@@ -258,10 +265,10 @@ extension ChatScreen {
                 ThreadSidebarView(
                     ragService: ragService,
                     isPresented: $showThreadSidebar,
+                    openThreadId: openThreadId,
+                    mayLeaveConversation: mayLeaveConversation,
                     onThreadSelected: { threadId in
-                        let containerId = ragService.containerService.activeContainerId
-                        let loadedMessages = ragService.loadThread(threadId, for: containerId)
-                        messages = loadedMessages
+                        guard openConversation(threadId) else { return }
                         withAnimation(DSAnimations.snappySpring) {
                             showThreadSidebar = false
                         }
@@ -303,6 +310,11 @@ extension ChatScreen {
                         showDocumentScanner = false
                         if let error {
                             Log.error("[Scan] The scanner failed: \(error.localizedDescription)", category: .ingestion)
+                            toastManager.show(
+                                ToastItem(
+                                    title: "The scanner stopped, so nothing was saved", icon: "exclamationmark.triangle",
+                                    tint: .orange),
+                                duration: 2.5)
                         }
                     }
                 )
@@ -369,23 +381,12 @@ extension ChatScreen {
             //
             // Scene-phase cancellation and manual stop are untouched.
             if !isSameChatContainer {
-                // Cancel any in-flight query from the previous library to prevent cross-container bleed
-                continuedQueryCoordinator.cancelCurrentQuery()
-                questionAfterCheck = nil
-                currentQuerySessionId = nil
-                currentQueryTask?.cancel()
-                currentQueryTask = nil
-
-                // Reset transient generation state for the newly active library
-                if isProcessing {
-                    resetStreamingState()
-                    isProcessing = false
-                    stage = .idle
-                }
+                endPreviousLibrarysAnswer()
                 messages = await ragService.preloadChatHistory(for: activeId)
                 guard !Task.isCancelled,
                     ragService.containerService.activeContainerId == activeId
                 else { return }
+                openThreadId = ragService.activeThreadIds[activeId]
 
                 lastLoadedChatContainerId = activeId
                 await recalcActiveCounts()
@@ -395,6 +396,7 @@ extension ChatScreen {
                 followUpSuggestions = []
                 thinkingEvents = []
                 speedHistory = []
+                lastSemanticQuery = nil
 
                 // A question whose answer the last run of the app lost is asked again once, by itself (5.8): iOS
                 // ended the app while a Deep Think answer waited in the background, and the reopened chat showed only
@@ -430,9 +432,11 @@ extension ChatScreen {
                     VerificationJournal.record(
                         "answer.resumed",
                         ["mode": pending.mode, "ageSeconds": "\(Int(Date().timeIntervalSince(pending.askedAt)))"])
+                    let conversation = messages
                     messages.removeAll { $0.id == pending.messageId }
                     PendingAnswerStore.resumingNextSend = true
-                    sendMessage(pending.question)
+                    // Not sent while another window goes deeper: the question stays, with Ask Again under it.
+                    if !sendMessage(pending.question) { messages = conversation }
                     // A send that did not reach the record leaves no flag for the next question.
                     PendingAnswerStore.resumingNextSend = false
                 }
@@ -458,6 +462,7 @@ extension ChatScreen {
         }
         // React to document ingestion/removal immediately
         .onReceive(ragService.$documents) { newDocs in
+            removeLeftoverAttachmentCopies(of: newDocs)
             let activeId = ragService.containerService.activeContainerId
             guard lastProcessedContainerId != activeId || lastProcessedDocuments != newDocs else { return }
             lastProcessedContainerId = activeId
@@ -515,6 +520,7 @@ extension ChatScreen {
                         } label: {
                             Image(systemName: "sidebar.left")
                                 .imageScale(.large)
+                                .accessibilityLabel("Conversations")
                                 .tourAnchor(.sidebar)
                         }
                     }
@@ -533,7 +539,7 @@ extension ChatScreen {
                             } label: {
                                 Label("New Chat", systemImage: "square.and.pencil")
                             }
-                            .disabled(messages.isEmpty)
+                            .disabled(messages.isEmpty || isProcessing)
 
                             Menu {
                                 ForEach(ConversationExporter.Format.allCases, id: \.self) { format in
@@ -552,7 +558,7 @@ extension ChatScreen {
                             } label: {
                                 Label("Clear Chat", systemImage: "trash")
                             }
-                            .disabled(messages.isEmpty)
+                            .disabled(messages.isEmpty || isProcessing)
 
                             // The chat's technical view (5.7), also in Settings, Appearance. The menu is open with an
                             // empty chat for it; the chat actions above stay off until there is a chat.
@@ -590,7 +596,7 @@ extension ChatScreen {
                             } label: {
                                 Label("New Chat", systemImage: "square.and.pencil")
                             }
-                            .disabled(messages.isEmpty)
+                            .disabled(messages.isEmpty || isProcessing)
 
                             Menu {
                                 ForEach(ConversationExporter.Format.allCases, id: \.self) { format in
@@ -609,7 +615,7 @@ extension ChatScreen {
                             } label: {
                                 Label("Clear Chat", systemImage: "trash")
                             }
-                            .disabled(messages.isEmpty)
+                            .disabled(messages.isEmpty || isProcessing)
 
                             // The chat's technical view (5.7), also in Settings, Appearance. The menu is open with an
                             // empty chat for it; the chat actions above stay off until there is a chat.
@@ -657,6 +663,12 @@ extension ChatScreen {
                 }
             }
             .onReceive(AppNavigationRequest.shared.changes) { _ in
+                #if os(macOS)
+                    // Every window's chat hears this, and the one in front carries it out (2026-12-24).
+                    guard macShellCommands?.takesRequests ?? true else { return }
+                #elseif os(iOS)
+                    guard windowRequests?.takesRequests ?? true else { return }
+                #endif
                 takeNavigationRequest()
             }
             .onReceive(PlanAskService.shared.$wantsAsk) { wants in
@@ -763,6 +775,7 @@ extension ChatScreen {
                 }
                 // Seed screenshot demo FIRST before loading persisted history
                 seedScreenshotDemoIfNeeded()
+                TemporaryExports.sweepOnce()
                 entitlementStore.refreshTransientState()
                 isAppeared = true
                 // With `chat.disappear` and `library.setActive`, the event log shows whether the chat was on screen
@@ -795,6 +808,7 @@ extension ChatScreen {
                 isAppeared = false
                 VerificationJournal.record("chat.disappear", ["nav": NavigationProbe.summary()])
             }
+            .onReceive(NotificationCenter.default.publisher(for: .chatConversationSaved)) { takeSavedConversation($0) }
             #if os(macOS)
                 // A Mac keeps Chat alive behind the other areas (`MacShell`), so it neither appears nor disappears
                 // when another area is chosen; the area's being in front stands for both.
@@ -811,14 +825,22 @@ extension ChatScreen {
                         refreshDynamicQuestions()
                     }
                 }
+                // Tells the window which conversation is open here, for its sidebar.
+                .onChange(of: openThreadId, initial: true) { _, thread in macShellCommands?.openThread = thread }
                 // A conversation chosen in the window's sidebar, as the iPhone's conversation list opens one.
                 .onReceive(macShellCommands.map { $0.$threadToOpen.eraseToAnyPublisher() } ?? Just(nil).eraseToAnyPublisher()) {
                     threadId in
                     guard let threadId else { return }
                     macShellCommands?.clear(\.threadToOpen)
-                    guard !isProcessing else { return }
-                    let containerId = ragService.containerService.activeContainerId
-                    messages = ragService.loadThread(threadId, for: containerId)
+                    guard openConversation(threadId) else {
+                        // The sidebar has already moved to the row that was refused. On the next turn, as `clear` does,
+                        // because its selection is still changing.
+                        let commands = macShellCommands
+                        DispatchQueue.main.async {
+                            NotificationCenter.default.post(name: .macConversationRefused, object: commands)
+                        }
+                        return
+                    }
                     macShellCommands?.answerDetails = nil
                 }
                 .onReceive(macShellCommands.map { $0.$answerDetails.eraseToAnyPublisher() } ?? Just(nil).eraseToAnyPublisher()) {
@@ -864,10 +886,12 @@ extension ChatScreen {
             // MARK: - NSUserActivity / Handoff
             .userActivity(AppActivity.chat) { activity in
                 activity.title = "Chat with Documents"
-                activity.isEligibleForSearch = true
+                // Not a search result: libraries and documents have entries of their own, and a tap on a page that carries an
+                // app item can run an action on it instead of opening it (5.9.1). It still hands off.
+                activity.isEligibleForSearch = false
                 activity.isEligibleForHandoff = true
                 #if os(iOS)
-                    activity.isEligibleForPrediction = true
+                    activity.isEligibleForPrediction = false
                 #endif
                 activity.userInfo = AppActivity.userInfo(library: ragService.containerService.activeContainerId)
                 // What Siri and Apple Intelligence take "this" to mean here: the open conversation,
@@ -876,12 +900,27 @@ extension ChatScreen {
                     ragService.activeThreadId.map(EntityIdentifier.conversation)
                     ?? .library(ragService.containerService.activeContainerId)
             }
-            // MARK: - Translation Overlay
-            #if !targetEnvironment(macCatalyst)
-                .translationPresentation(isPresented: $showTranslation, text: translationText)
-            #endif
+            // MARK: - Translation Sheet
+            .sheet(item: $answerToTranslate) { asked in
+                AnswerTranslationSheet(answer: asked.text) { translated in
+                    SystemClipboard.copy(translated)
+                    DSHaptics.success()
+                    toastManager.show(
+                        ToastItem(title: "Copied to clipboard", icon: "doc.on.doc", tint: .green),
+                        duration: 1.5
+                    )
+                }
+                .presentationDetents([.medium, .large])
+            }
             // MARK: - WritingTools Result Sheet
-            .sheet(isPresented: $showWritingToolsResult) {
+            .sheet(
+                isPresented: $showWritingToolsResult,
+                onDismiss: {
+                    guard asksFeedbackAfterResult else { return }
+                    asksFeedbackAfterResult = false
+                    showFeedbackEmailPrompt = true
+                }
+            ) {
                 WritingToolsResultSheet(
                     title: writingToolsTitle,
                     result: writingToolsResult,
@@ -895,27 +934,29 @@ extension ChatScreen {
                     },
                     onInsertAsReply: {
                         showWritingToolsResult = false
-                        let writingMessage = ChatMessage(
+                        let library = ragService.containerService.activeContainerId
+                        var writingMessage = ChatMessage(
                             role: .assistant,
                             content: "**\(writingToolsTitle):**\n\n\(writingToolsResult)"
                         )
-                        messages.append(writingMessage)
+                        writingMessage.containerId = library
+                        appendAndPersistMessage(writingMessage, for: library)
                     },
                     onFeedback: { isPositive in
-                        // Log quality signal to pipeline observability.
-                        // When LanguageModelSession.logFeedbackAttachment is wired through the
-                        // service layer, re-route here for official Apple FM telemetry.
+                        // Nothing is stored or sent from here. Thumbs down closes this sheet and opens the feedback email
+                        // the answers' own thumbs down opens; an alert can't show over the sheet (2026-12-24).
                         let signal = isPositive ? "positive" : "negative"
                         Log.info("[AIHub] User feedback '\(signal)' for \(writingToolsTitle)", category: .pipeline)
                         DSHaptics.selection()
-                        toastManager.show(
-                            ToastItem(
-                                title: isPositive ? "Thanks for the feedback!" : "Got it — we'll improve",
-                                icon: isPositive ? "hand.thumbsup.fill" : "hand.thumbsdown.fill",
-                                tint: isPositive ? .green : .orange
-                            ),
-                            duration: 2.0
-                        )
+                        if isPositive {
+                            toastManager.show(
+                                ToastItem(title: "Glad it helped", icon: "hand.thumbsup.fill", tint: .green),
+                                duration: 2.0
+                            )
+                        } else {
+                            asksFeedbackAfterResult = true
+                            showWritingToolsResult = false
+                        }
                     }
                 )
                 .presentationDetents([.medium, .large])
@@ -1075,7 +1116,7 @@ extension ChatScreen {
         let retrievalConfig = audit?.retrievalConfig
         let vectorWt = Double(retrievalConfig?.vectorWeight ?? 0.6)
         let lexicalWt = Double(retrievalConfig?.lexicalWeight ?? 0.4)
-        let mmrLambdaVal = Double(retrievalConfig?.mmrLambda ?? 0.6)
+        let mmrLambdaVal = Double(audit?.mmrLambdaUsed ?? 0.6)
 
         // Case 1: Currently streaming
         if isProcessing, stage == .generating, !streamingText.isEmpty, generationStart != nil {
@@ -1094,7 +1135,7 @@ extension ChatScreen {
                 hierarchicalChunkingActive: isHierarchical,
                 parentChunksUsed: isHierarchical ? (audit?.contextChunksUsed ?? 0) : 0,
                 siblingChunksAdded: 0,
-                graphExpansionActive: effectiveQualityMode == .deepThink,
+                graphExpansionActive: ranGraphExpansion,
                 graphEntitiesExtracted: 0,
                 intentAwareWeightsActive: true,
                 queryIntent: queryIntentName,
@@ -1123,7 +1164,7 @@ extension ChatScreen {
                 hierarchicalChunkingActive: isHierarchical,
                 parentChunksUsed: isHierarchical ? (audit?.contextChunksUsed ?? 0) : 0,
                 siblingChunksAdded: 0,
-                graphExpansionActive: effectiveQualityMode == .deepThink,
+                graphExpansionActive: ranGraphExpansion,
                 graphEntitiesExtracted: 0,
                 intentAwareWeightsActive: true,
                 queryIntent: queryIntentName,
@@ -1136,6 +1177,12 @@ extension ChatScreen {
         }
 
         return nil
+    }
+
+    /// Whether this answer's own steps include the graph search. Deep Think and Maximum run it only when their first
+    /// search came back weak, and the header had shown it for every Deep Think answer (2026-12-24).
+    private var ranGraphExpansion: Bool {
+        thinkingEvents.contains { $0.title == "Graph expansion" }
     }
 
     /// Estimated context tokens based on retrieved chunks, conversation history, and current query
@@ -1169,8 +1216,9 @@ extension ChatScreen {
             messages.last(where: { $0.role == .user })?.content.count ?? 0
         )
 
-        // System prompt (if set)
-        let systemTokens = estimateTokens(systemPrompt.count)
+        // The saved system prompt goes only to a library with no documents: an answer from documents has its own
+        // instructions, which the overhead below stands for.
+        let systemTokens = activeDocCount > 0 ? 0 : estimateTokens(systemPrompt.count)
 
         // Buffer for instruction framing
         let templateOverheadTokens = 200
@@ -1654,7 +1702,7 @@ extension ChatScreen {
                 title: "Privacy Architecture",
                 page: 1,
                 snippet:
-                    "Privacy-first: reading and searching stay on the device; an answer goes to Apple's Private Cloud Compute only with permission. No third-party cloud.",
+                    "Privacy-first: reading and searching stay on the device. An answer goes to Apple's Private Cloud Compute only with permission. No third-party cloud.",
                 score: 0.88
             ),
             makeChunk(
@@ -1771,5 +1819,13 @@ extension ChatScreen {
                 }
             }
         }
+    }
+#endif
+
+#if os(macOS)
+    extension Notification.Name {
+        /// The conversation picked in the sidebar wasn't opened, because an answer was being written. Its object is the
+        /// window's `MacShellCommands`; the sidebar's selection goes back to the conversation that is open.
+        static let macConversationRefused = Notification.Name("OpenIntelligence.macConversationRefused")
     }
 #endif

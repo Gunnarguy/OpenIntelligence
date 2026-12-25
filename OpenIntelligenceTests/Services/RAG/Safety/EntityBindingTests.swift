@@ -13,15 +13,29 @@ import XCTest
 @testable import OpenIntelligence
 
 final class EntityBindingTests: XCTestCase {
-    /// The guide's passage as the owner's citation showed it: "### 8. Generate and verify" through the "Quality
-    /// modes" list.
+    /// The guide's passage as the owner's citation showed it on 2026-11-18: "### 8. Generate and verify" through the
+    /// "Quality modes" list. Kept here since 2026-12-24, when the guide's figures for Deep Think and Maximum came out
+    /// because neither mode reads them. As a passage it still holds one value per mode for four attributes.
+    static let guideModesPassage = """
+        ### 8. Generate and verify
+        The answer is generated from the packed evidence. Verification gates then check the answer's claims against the passages, and each claim's verdict is shown in the response details. Every mode runs the gates; the modes differ in how strict the confidence bar is.
+
+        ---
+
+        ## Quality modes
+
+        All three modes run the full pipeline above, including cross-encoder re-ranking, duplicate removal and verification. None of them changes where the model runs. What they change is how much evidence is gathered and how hard the app works on it.
+
+        - **Standard.** One retrieval pass. 30 candidate passages, a similarity floor of 0.28, no query expansion, and the surrounding passages of each hit included for context. Verification confidence threshold 0.50. Fast, and the right default for lookups and direct questions.
+        - **Deep Think.** A multi-step research loop run by an agentic orchestrator. Each step retrieves 35 candidates with a wider similarity floor of 0.25, the question is expanded into up to 8 variants plus a hypothetical answer used as an extra search probe, and retrieved passages are compressed to what bears on the question. Verification threshold 0.60. For synthesis across documents and questions with several parts.
+        - **Maximum.** The same loop with the widest net: 50 candidates per step, a similarity floor of 0.20 that lets the re-ranker decide, up to 12 query variants, passages kept in full rather than compressed, and a verification threshold of 0.80. Free plans get three Maximum runs a day; Pro and Lifetime are unlimited.
+
+        ---
+
+        """
+
     @MainActor
-    private func qualityModesPassage() throws -> String {
-        let body = try XCTUnwrap(SampleDocumentManager.shared.sampleBodiesByName["RAG Technical Architecture"])
-        let start = try XCTUnwrap(body.range(of: "### 8. Generate and verify"))
-        let end = try XCTUnwrap(body.range(of: "## Seeing the work"))
-        return String(body[start.lowerBound..<end.lowerBound])
-    }
+    private func qualityModesPassage() throws -> String { Self.guideModesPassage }
 
     private func values(_ text: String) -> [NumericValueExtractor.Mention] {
         NumericValueExtractor.mentions(inAnswer: text).filter(NumericValueExtractor.isCountedByGate)

@@ -13,7 +13,7 @@ final class DiagnosticsSettingsLoopUITests: XCTestCase {
     @MainActor
     func testStayingOnDeveloperDiagnostics() throws {
         let app = XCUIApplication()
-        app.launchArguments += ["--screenshot", "-showSiliconHUD", "NO"]
+        app.launchArguments += ["-uiTesting", "YES", "--screenshot", "-showSiliconHUD", "NO"]
         app.launch()
         let skip = app.buttons["Skip"]
         if skip.waitForExistence(timeout: 3) { skip.tap() }

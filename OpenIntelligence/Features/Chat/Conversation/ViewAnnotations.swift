@@ -44,11 +44,13 @@ private struct ActiveDocumentAnnotationModifier: ViewModifier {
             .userActivity(AppActivity.viewingDocument, element: document) { docEntity, activity in
                 activity.title = "Viewing \(docEntity.filename)"
                 activity.userInfo = AppActivity.userInfo(library: nil, document: docEntity.id)
-                // The title names the file, so it reaches Spotlight and Siri's suggestions only
-                // while the Spotlight switch is on (5.7).
-                activity.isEligibleForSearch = AppActivity.mayShareWithSystemSearch
+                // Not a search result or a suggestion (5.9.1; it was both from 5.7): the document has an entry of its
+                // own, and this one carries the document as its app item, which can take the tap
+                // (`SpotlightIndexService.documentItem`). Apple: false "if you are already indexing AppEntity types".
+                // What Siri knows of the screen comes from the two identifiers below, and Handoff needs neither.
+                activity.isEligibleForSearch = false
                 #if os(iOS)
-                    activity.isEligibleForPrediction = AppActivity.mayShareWithSystemSearch
+                    activity.isEligibleForPrediction = false
                 #endif
                 activity.appEntityIdentifier = EntityIdentifier(for: docEntity)
             }

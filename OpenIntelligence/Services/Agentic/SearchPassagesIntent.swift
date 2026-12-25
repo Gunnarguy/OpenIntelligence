@@ -22,6 +22,9 @@ struct SearchPassagesIntent: AppIntent {
 
     static var openAppWhenRun: Bool = false
 
+    // What it returns comes from the person's documents, so a locked device asks to be unlocked first (5.9.1).
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
+
     @Parameter(title: "Search", description: "Words or a question to match")
     var query: String
 
@@ -55,16 +58,19 @@ struct SearchPassagesIntent: AppIntent {
             Log.info("[Shortcuts] Find Passages invoked (queryChars=\(wanted.count), limit=\(cap))", category: .pipeline)
 
             let engine = await MainActor.run { IntentSupport.engine() }
-            let documentCount = await MainActor.run { engine.documents.count }
+            let (documentCount, isAdding) = await MainActor.run { (engine.documents.count, engine.isAddingDocuments) }
             guard documentCount > 0 else {
-                throw OIIntentError("There are no documents in the active library yet.")
+                throw OIIntentError(
+                    isAdding
+                        ? "Your documents are still being added. Search again when that's done."
+                        : "There are no documents in the active library yet.")
             }
 
             let chunks: [RetrievedChunk]
             do {
                 chunks = try await engine.searchDocumentsRaw(query: wanted, topK: cap)
             } catch {
-                throw OIIntentError("The search did not finish: \(error.localizedDescription)")
+                throw OIIntentError("The search didn't finish: \(error.localizedDescription)")
             }
 
             let passages = OIPassageEntity.handedOut(Array(chunks.prefix(cap)))

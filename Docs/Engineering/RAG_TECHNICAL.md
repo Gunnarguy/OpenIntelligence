@@ -78,7 +78,7 @@ This is Standard's path. Deep Think and Maximum leave it after the question is c
 |---|---|---|
 | `1.5` Query Expansion | not in Standard | Standard keeps the question's own words. Deep Think and Maximum add synonyms in their own search. |
 | `1.5b` Per-Container Vocabulary Expansion | not in Standard | Adds terms learned from this library during import. Deep Think's and Maximum's own search doesn't call it. |
-| `1.5c` Gazetteer Domain Vocabulary Enrichment | not in Standard | Adds prepared domain terms. Deep Think's and Maximum's own search adds up to 5 of them. |
+| `1.5c` Gazetteer Domain Vocabulary Enrichment | not in Standard | Adds names and terms collected from the documents at import. Deep Think's and Maximum's own search adds up to 5 of them. |
 | `3.5` Section Metadata Boost | runs | Raises passages whose section metadata matches the question, on the fused list and before reranking. The benchmark's `boosted` stage is recorded earlier, inside `HybridSearchService`, so it doesn't include this step. |
 | `4.6b` Cross-Reference Resolution | runs | Follows a reference inside the document, so a passage that points to another section brings that section in. The source also labels it 4.6. |
 | `4.7` Contextual Compression | never runs | Section 3 says why. |

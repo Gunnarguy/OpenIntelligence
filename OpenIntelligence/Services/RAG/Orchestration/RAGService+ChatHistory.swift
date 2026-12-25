@@ -31,23 +31,24 @@ extension RAGService {
     func chatHistory(for containerId: UUID?) -> [ChatMessage] {
         let resolvedId = containerId ?? containerService.activeContainerId
         if let cached = chatHistories[resolvedId] {
-            if let threadId = activeThreadIds[resolvedId] {
-                activeThreadId = threadId
-            }
+            openThreadChanged(in: resolvedId)
             return cached
         }
 
         do {
+            bringInChatFromBefore44(for: resolvedId)
             let threads = try threadStore.listThreads(containerId: resolvedId)
             if let fresh = Self.unsavedNewThread(for: resolvedId, savedThreadIds: threads.map(\.id)) {
-                activeThreadId = fresh
                 activeThreadIds[resolvedId] = fresh
+                openThreadChanged(in: resolvedId)
                 chatHistories[resolvedId] = []
                 return []
             }
             if let mostRecent = threads.first {
-                activeThreadId = mostRecent.id
                 activeThreadIds[resolvedId] = mostRecent.id
+                conversationDates[mostRecent.id] = mostRecent.updatedAt
+                rememberFile(of: mostRecent, modified: nil)
+                openThreadChanged(in: resolvedId)
                 let loaded = mostRecent.messages.map { $0.sanitizedForPersistence() }
                 chatHistories[resolvedId] = loaded
                 return loaded
@@ -56,8 +57,23 @@ extension RAGService {
             Log.error("[RAGService] Failed to load threads: \(error.localizedDescription)", category: .initialization)
         }
 
+        openThreadChanged(in: resolvedId)
         chatHistories[resolvedId] = []
         return []
+    }
+
+    /// Points `activeThreadId`, the open library's conversation, at `containerId`'s own one, or at none when it has
+    /// none yet. Every open conversation is `activeThreadIds[library]`; this one value follows the library on screen.
+    ///
+    /// Through 5.9 a library with no conversation left the previous library's id here, and its first question was saved
+    /// under it: two libraries then shared one conversation id, and deleting or clearing one hid the other's
+    /// conversation too (found 2026-12-24). Reading another library's history, as a shortcut's question does, moved it
+    /// as well, so only the open library's reading moves it now.
+    @MainActor
+    private func openThreadChanged(in containerId: UUID) {
+        guard containerId == containerService.activeContainerId else { return }
+        let own = activeThreadIds[containerId]
+        if activeThreadId != own { activeThreadId = own }
     }
 
     /// Preloads chat history without blocking the main actor on disk IO or JSON decoding.
@@ -65,23 +81,24 @@ extension RAGService {
         let resolvedId = containerId ?? self.containerService.activeContainerId
 
         if let cached = self.chatHistories[resolvedId] {
-            if let threadId = self.activeThreadIds[resolvedId] {
-                self.activeThreadId = threadId
-            }
+            self.openThreadChanged(in: resolvedId)
             return cached
         }
 
         do {
+            self.bringInChatFromBefore44(for: resolvedId)
             let threads = try self.threadStore.listThreads(containerId: resolvedId)
             if let fresh = Self.unsavedNewThread(for: resolvedId, savedThreadIds: threads.map(\.id)) {
-                self.activeThreadId = fresh
                 self.activeThreadIds[resolvedId] = fresh
+                self.openThreadChanged(in: resolvedId)
                 self.chatHistories[resolvedId] = []
                 return []
             }
             if let mostRecent = threads.first {
-                self.activeThreadId = mostRecent.id
                 self.activeThreadIds[resolvedId] = mostRecent.id
+                self.conversationDates[mostRecent.id] = mostRecent.updatedAt
+                self.rememberFile(of: mostRecent, modified: nil)
+                self.openThreadChanged(in: resolvedId)
                 let loaded = mostRecent.messages.map { $0.sanitizedForPersistence() }
                 self.chatHistories[resolvedId] = loaded
                 return loaded
@@ -91,60 +108,234 @@ extension RAGService {
                 "[RAGService] Failed to load threads for container \(resolvedId): \(error.localizedDescription)",
                 category: .initialization)
         }
+        self.openThreadChanged(in: resolvedId)
         return []
     }
 
-    /// Maximum messages to retain per container to prevent unbounded memory/disk growth.
-    /// With an average of ~500 chars per message, 200 messages ≈ 100KB per container.
-    private static let maxMessagesPerContainer = 200
-
     /// Persists chat history for a container and updates the in-memory cache.
-    /// Automatically trims to `maxMessagesPerContainer` to prevent runaway growth.
+    ///
+    /// Every message is kept. Through 5.9 only the newest 200 were saved, a limit from when a library had one history,
+    /// so a long conversation lost its first questions and answers and changed its title (found 2026-12-24).
+    /// - Parameters:
+    ///   - threadId: the conversation `messages` are, when the caller knows it. Every window shares this engine, so the
+    ///     library's open conversation is whichever window opened one last: a question asked in the first of two windows
+    ///     was saved over the conversation the second had opened (found 2026-12-24). nil is the library's open one.
+    ///   - writer: the window that saves, so the other windows showing this conversation take the new messages
+    ///     (`chatConversationSaved`) instead of saving over them with their older copy.
+    /// - Returns: the conversation the messages were saved as.
     @MainActor
-    func persistChatHistory(_ messages: [ChatMessage], for containerId: UUID?) {
+    @discardableResult
+    func persistChatHistory(
+        _ messages: [ChatMessage], for containerId: UUID?, threadId: UUID? = nil, writer: UUID? = nil
+    ) -> UUID {
         let resolvedId = containerId ?? containerService.activeContainerId
-        // Trim to max capacity, keeping most recent messages
-        let trimmedMessages =
-            messages.count > Self.maxMessagesPerContainer
-            ? Array(messages.suffix(Self.maxMessagesPerContainer))
-            : messages
-        chatHistories[resolvedId] = trimmedMessages
+        chatHistories[resolvedId] = messages
 
-        let threadIdToSave = activeThreadId ?? UUID()
-        activeThreadId = threadIdToSave
+        // The library's own open conversation, or a new one: never another library's (`openThreadChanged`), and never one
+        // deleted meanwhile in another window, whose file would stay hidden with everything asked from here on.
+        var threadIdToSave = threadId ?? activeThreadIds[resolvedId] ?? UUID()
+        if threadStore.isDeleted(threadIdToSave, in: resolvedId) { threadIdToSave = UUID() }
+        // Nor one that holds none of these messages: a window with an empty chat doesn't know the library has one open. A
+        // follow-up from Siri's card for another library was saved over that library's latest conversation (2026-12-24).
+        if threadId == nil, let open = Self.conversationFiles[conversationFileKey(threadIdToSave)]?.messages,
+            !open.isEmpty, open.isDisjoint(with: messages.map(\.id))
+        {
+            threadIdToSave = UUID()
+        }
         activeThreadIds[resolvedId] = threadIdToSave
+        openThreadChanged(in: resolvedId)
 
-        let firstUserMessage = trimmedMessages.first { $0.role == .user }?.content ?? "New Thread"
+        // What another device added since this copy was read is kept, whenever it was sent: a question asked there just
+        // before the last save here was dropped, and its answer kept (2026-12-24). A message this copy had and no longer
+        // has was removed here (Ask Again).
+        var messages = messages
+        var writer = writer
+        let file = conversationFileKey(threadIdToSave)
+        if conversationDates[threadIdToSave] == nil { Self.conversationFiles[file] = nil }
+        let lastSeen = Self.conversationFiles[file] ?? ConversationFile()
+        var removed = lastSeen.removed.union(lastSeen.messages.subtracting(messages.map(\.id)))
+        var restored = lastSeen.restored
+        if let known = conversationDates[threadIdToSave],
+            threadStore.modificationDate(id: threadIdToSave, containerId: resolvedId) != Self.conversationFiles[file]?.modified,
+            let onDisk = try? threadStore.getThread(id: threadIdToSave, containerId: resolvedId),
+            onDisk.updatedAt > known.addingTimeInterval(1) || Self.hasMore(onDisk, than: lastSeen)
+        {
+            let removedThere = Self.messageIds(ConversationJoin.removedMessagesKey, in: onDisk)
+            restored.formUnion(Self.messageIds(ConversationJoin.restoredMessagesKey, in: onDisk))
+            // Put back there, and not taken out again here since.
+            removed.subtract(restored.intersection(lastSeen.removed))
+            removed.formUnion(removedThere)
+            let held = Set(messages.map(\.id))
+            let added = onDisk.messages.filter { !held.contains($0.id) && !removed.contains($0.id) }
+            if !added.isEmpty || !held.isDisjoint(with: removedThere) {
+                messages = (messages.filter { !removedThere.contains($0.id) } + added.map { $0.sanitizedForPersistence() })
+                    .sorted { $0.timestamp < $1.timestamp }
+                chatHistories[resolvedId] = messages
+                writer = nil
+            }
+        }
+        // One put back, as when Ask Again couldn't start, is not removed. The file says so, or a device that took the
+        // removal in would keep it out (5.9.1).
+        restored.formUnion(removed.intersection(messages.map(\.id)))
+        removed.subtract(messages.map(\.id))
+        restored.subtract(removed)
+        let savedAt = Date()
+        conversationDates[threadIdToSave] = savedAt
+
+        let firstUserMessage = messages.first { $0.role == .user }?.content ?? "New Thread"
         let title = String(firstUserMessage.prefix(50)).trimmingCharacters(in: .whitespacesAndNewlines)
 
         let thread = EvidenceThread(
             id: threadIdToSave,
             containerId: resolvedId,
             title: title,
-            createdAt: Date(),
-            updatedAt: Date(),
-            messages: trimmedMessages.map { $0.sanitizedForPersistence() },
-            metadata: [:]
+            // When its first message was sent. Through 5.9 every save wrote its own time here (found 2026-12-24).
+            createdAt: messages.first?.timestamp ?? Date(),
+            updatedAt: savedAt,
+            messages: messages.map { $0.sanitizedForPersistence() },
+            metadata: [ConversationJoin.removedMessagesKey: removed, ConversationJoin.restoredMessagesKey: restored]
+                .filter { !$0.value.isEmpty }
+                .mapValues { $0.map(\.uuidString).sorted().joined(separator: " ") }
         )
 
         do {
             try threadStore.saveThread(thread)
+            // The next launch opens this conversation, not a New Chat left empty in another window (2026-12-24).
+            UserDefaults.standard.removeObject(forKey: Self.unsavedNewThreadKey(resolvedId))
+            // Dated before this save, the file is another device's, put there meanwhile.
+            let modified = threadStore.modificationDate(id: threadIdToSave, containerId: resolvedId)
+            Self.conversationFiles[file, default: ConversationFile()].modified = modified.flatMap { $0 >= savedAt ? $0 : nil }
+            Self.conversationFiles[file]?.messages = Set(messages.map(\.id))
+            Self.conversationFiles[file]?.removed = removed
+            Self.conversationFiles[file]?.restored = restored
         } catch {
             Log.error(
                 "[RAGService] Failed to save thread for container \(resolvedId): \(error.localizedDescription)",
                 category: .initialization)
         }
+        NotificationCenter.default.post(
+            name: .chatConversationSaved,
+            object: SavedConversation(threadId: threadIdToSave, messages: messages, writer: writer))
+        return threadIdToSave
     }
 
-    /// Clears chat history for a container both in memory and on disk.
+    /// Reads each open conversation again when its file is newer than the copy held here, which is what a sync pass
+    /// leaves when the conversation was continued on another device. Through 5.9 the older copy stayed open and the next
+    /// question saved it over the other device's turns, on both devices (found 2026-12-24). One whose last message is a
+    /// question still being answered is left: saving its answer keeps what was added (`persistChatHistory`).
+    ///
+    /// Turns asked here that the other device never received are kept, and saved with its own. A turn either device took
+    /// out (Ask Again) stays out. A conversation deleted on another device closes: left open, the next question saved
+    /// all of it again as a new conversation (2026-12-24).
     @MainActor
-    func clearChatHistory(for containerId: UUID?) {
+    func takeConversationsChangedElsewhere() {
+        let deleted = threadStore.deletedThreadIDs()
+        for (library, held) in chatHistories where held.last?.role != .user {
+            guard let threadId = activeThreadIds[library] else { continue }
+            if EvidenceThreadStore.isDeleted(threadId.uuidString, in: [library], entries: deleted) {
+                chatHistories[library] = []
+                activeThreadIds[library] = nil
+                conversationDates[threadId] = nil
+                Self.conversationFiles[conversationFileKey(threadId)] = nil
+                openThreadChanged(in: library)
+                NotificationCenter.default.post(
+                    name: .chatConversationSaved,
+                    object: SavedConversation(threadId: threadId, messages: [], writer: nil))
+                continue
+            }
+            let file = conversationFileKey(threadId)
+            // Read before the file is, so a change made between the two is read next time.
+            guard let known = conversationDates[threadId],
+                let modified = threadStore.modificationDate(id: threadId, containerId: library),
+                modified != Self.conversationFiles[file]?.modified,
+                let onDisk = try? threadStore.getThread(id: threadId, containerId: library)
+            else { continue }
+            let lastSeen = Self.conversationFiles[file] ?? ConversationFile()
+            Self.conversationFiles[file, default: ConversationFile()].modified = modified
+            // A sync pass that joined the two copies leaves the later one's date, which can be this device's own.
+            guard onDisk.updatedAt > known.addingTimeInterval(1) || Self.hasMore(onDisk, than: lastSeen) else { continue }
+            let received = Set(onDisk.messages.map(\.id))
+            let restoredThere = Self.messageIds(ConversationJoin.restoredMessagesKey, in: onDisk)
+            let removedHere = lastSeen.removed.subtracting(restoredThere)
+            let removedThere = Self.messageIds(ConversationJoin.removedMessagesKey, in: onDisk)
+            let loaded = onDisk.messages.filter { !removedHere.contains($0.id) }.map { $0.sanitizedForPersistence() }
+            let taken = Self.conversationFiles[file]?.taken ?? .distantPast
+            let unsent = held.filter {
+                !received.contains($0.id) && !removedThere.contains($0.id) && $0.timestamp > taken
+            }
+            Self.conversationFiles[file]?.messages = received
+            Self.conversationFiles[file]?.removed = removedHere.union(removedThere)
+            Self.conversationFiles[file]?.restored = lastSeen.restored.union(restoredThere).subtracting(removedThere)
+            if !unsent.isEmpty {
+                conversationDates[threadId] = onDisk.updatedAt
+                persistChatHistory((loaded + unsent).sorted { $0.timestamp < $1.timestamp }, for: library, threadId: threadId)
+                continue
+            }
+            Self.conversationFiles[file]?.taken = onDisk.updatedAt
+            chatHistories[library] = loaded
+            conversationDates[threadId] = onDisk.updatedAt
+            NotificationCenter.default.post(
+                name: .chatConversationSaved,
+                object: SavedConversation(threadId: threadId, messages: loaded, writer: nil))
+        }
+    }
+
+    /// What this engine knows of a conversation's file.
+    struct ConversationFile {
+        /// The file's modification date when it was last read or written here, so an unchanged one isn't decoded again
+        /// at each refresh. nil reads it.
+        var modified: Date?
+        /// The file's own date when it was last opened or taken from: later messages were asked here.
+        var taken: Date?
+        /// The messages the file held then, and the ones it says were removed or put back
+        /// (`ConversationJoin.removedMessagesKey`, `restoredMessagesKey`).
+        var messages: Set<UUID> = []
+        var removed: Set<UUID> = []
+        var restored: Set<UUID> = []
+    }
+
+    private static func messageIds(_ key: String, in thread: EvidenceThread) -> Set<UUID> {
+        Set(ConversationJoin.ids(thread.metadata[key]).compactMap { UUID(uuidString: $0) })
+    }
+
+    /// Whether a file holds a message, or says one was removed or put back, that it didn't when it was last read here.
+    private static func hasMore(_ thread: EvidenceThread, than seen: ConversationFile) -> Bool {
+        !Set(thread.messages.map(\.id)).subtracting(seen.messages).isSubset(of: seen.removed)
+            || !messageIds(ConversationJoin.removedMessagesKey, in: thread).isSubset(of: seen.removed)
+            || !messageIds(ConversationJoin.restoredMessagesKey, in: thread).isSubset(of: seen.restored)
+    }
+
+    /// Two engines can hold one conversation, and one has not seen what the other saved.
+    struct ConversationFileKey: Hashable {
+        let engine: ObjectIdentifier
+        let thread: UUID
+    }
+
+    @MainActor static var conversationFiles: [ConversationFileKey: ConversationFile] = [:]
+
+    private func conversationFileKey(_ threadId: UUID) -> ConversationFileKey {
+        ConversationFileKey(engine: ObjectIdentifier(self), thread: threadId)
+    }
+
+    @MainActor
+    private func rememberFile(of thread: EvidenceThread, modified: Date?) {
+        Self.conversationFiles[conversationFileKey(thread.id)] = ConversationFile(
+            modified: modified, taken: thread.updatedAt, messages: Set(thread.messages.map(\.id)),
+            removed: Self.messageIds(ConversationJoin.removedMessagesKey, in: thread),
+            restored: Self.messageIds(ConversationJoin.restoredMessagesKey, in: thread))
+    }
+
+    /// Clears chat history for a container both in memory and on disk. `threadId` is the conversation the window shows;
+    /// nil is the library's open one.
+    @MainActor
+    func clearChatHistory(for containerId: UUID?, threadId: UUID? = nil) {
         let resolvedId = containerId ?? containerService.activeContainerId
         chatHistories[resolvedId] = []
-        activeThreadIds[resolvedId] = nil
+        let libraryThread = activeThreadIds.removeValue(forKey: resolvedId)
+        let openThread = threadId ?? libraryThread
         UserDefaults.standard.removeObject(forKey: Self.unsavedNewThreadKey(resolvedId))
 
-        if let currentThread = activeThreadId {
+        if let currentThread = openThread {
             do {
                 try threadStore.deleteThread(id: currentThread, containerId: resolvedId)
                 Log.debug("[RAGService] Deleted thread \(currentThread)", category: .initialization)
@@ -152,8 +343,8 @@ extension RAGService {
                 Log.error(
                     "[RAGService] Failed to delete thread: \(error.localizedDescription)", category: .initialization)
             }
-            activeThreadId = nil
         }
+        openThreadChanged(in: resolvedId)
 
         // Reset Deep Think / Maximum mode live metrics to avoid stale UI
         resetDeepThinkLiveMetrics()
@@ -267,9 +458,15 @@ extension RAGService {
     @MainActor
     func loadThread(_ threadId: UUID, for containerId: UUID) -> [ChatMessage] {
         do {
+            let modified = threadStore.modificationDate(id: threadId, containerId: containerId)
             let thread = try threadStore.getThread(id: threadId, containerId: containerId)
+            // The conversation before this one ends here, as it does for a New Chat. Through 5.9 its turns stayed in the
+            // library's memory, and the next question was read against them (found 2026-12-24).
+            if activeThreadIds[containerId] != thread.id { forgetPreviousConversation(in: containerId) }
             activeThreadId = thread.id
             activeThreadIds[containerId] = thread.id
+            conversationDates[thread.id] = thread.updatedAt
+            rememberFile(of: thread, modified: modified)
             UserDefaults.standard.removeObject(forKey: Self.unsavedNewThreadKey(containerId))
             let loaded = thread.messages.map { $0.sanitizedForPersistence() }
             chatHistories[containerId] = loaded
@@ -278,12 +475,29 @@ extension RAGService {
             Log.error(
                 "[RAGService] Failed to load thread \(threadId): \(error.localizedDescription)",
                 category: .initialization)
-            return []
+            // A new conversation has no file yet, and `createNewThread` already made it the open one with nothing in it.
+            // Any other failure leaves the open conversation open, so its messages are what the chat goes on showing:
+            // an empty chat here was saved over that conversation by the next question.
+            if threadStore.isDeleted(threadId, in: containerId) {
+                // Deleted, and no new one could be made in its place (the plan's limit): nothing is open.
+                activeThreadIds[containerId] = nil
+                openThreadChanged(in: containerId)
+                chatHistories[containerId] = []
+            }
+            return chatHistories[containerId] ?? []
         }
     }
 
     func listThreads(for containerId: UUID) -> [EvidenceThread] {
+        bringInChatFromBefore44(for: containerId)
         return (try? threadStore.listThreads(containerId: containerId)) ?? []
+    }
+
+    /// A library's conversations as the plan's limit counts them, for the limit and for the plans screen. The chat from
+    /// before 4.4 that an update brought back takes no place of the plan's: nobody started it here.
+    func countedThreadCount(for containerId: UUID) -> Int {
+        let broughtIn = Self.idOfChatFromBefore44(for: containerId)
+        return listThreads(for: containerId).filter { $0.id != broughtIn }.count
     }
 
     @MainActor
@@ -292,9 +506,8 @@ extension RAGService {
         // kept in UserDefaults, so read it from there instead of treating a paying person as free.
         let tier = entitlementStore?.effectiveTier ?? EntitlementStore.currentEffectiveTier()
         let limit = QuotaPolicy.evidenceThreadLimit(for: tier)
-        let currentCount = listThreads(for: containerId).count
 
-        if currentCount >= limit {
+        if countedThreadCount(for: containerId) >= limit {
             throw EvidenceThreadQuotaError(limit: limit, tier: tier)
         }
 
@@ -303,6 +516,12 @@ extension RAGService {
         activeThreadIds[containerId] = newId
         chatHistories[containerId] = []
         UserDefaults.standard.set(newId.uuidString, forKey: Self.unsavedNewThreadKey(containerId))
+        forgetPreviousConversation(in: containerId)
+    }
+
+    /// Clears what the model keeps of a library's conversation when another one opens in it.
+    @MainActor
+    private func forgetPreviousConversation(in containerId: UUID) {
         // The model's saved transcript is kept per library, not per conversation: left on disk, the next launch would
         // restore the old conversation's context into the new chat (refuting review, 2026-11-10).
         TranscriptPersistenceService.shared.deleteTranscript(for: containerId)
@@ -379,16 +598,20 @@ extension RAGService {
     /// The query cache's key (5.7): the normalized question, then a digest of every library's
     /// documents with their passage counts, of the embedding model and of the app's version, so an
     /// import, a deletion, a re-import, a new model or an update gives a question a fresh search.
+    /// `weights` are the library's Exact Words and Meaning weights, which act inside the search a cached one replaces:
+    /// through 5.9 moving that slider changed nothing for a question already asked (found 2026-12-24).
     /// Pure, for `QueryCacheKeyTests`.
     nonisolated static func queryCacheKey(
         _ normalizedQuestion: String, documents: [(id: UUID, passages: Int)], embeddingProviderId: String,
-        dimension: Int, appVersion: String = RAGService.appVersionForQueryCache
+        dimension: Int, weights: (meaning: Float, words: Float)?,
+        appVersion: String = RAGService.appVersionForQueryCache
     ) -> String {
         var digest = SHA256()
         for document in documents.sorted(by: { $0.id.uuidString < $1.id.uuidString }) {
             digest.update(data: Data("\(document.id.uuidString):\(document.passages)\n".utf8))
         }
         digest.update(data: Data("\(embeddingProviderId):\(dimension)\n\(appVersion)".utf8))
+        if let weights { digest.update(data: Data("\n\(weights.meaning):\(weights.words)".utf8)) }
         let hex = digest.finalize().prefix(8).map { String(format: "%02x", $0) }.joined()
         return "\(normalizedQuestion) #libraries \(hex)"
     }
@@ -516,56 +739,76 @@ extension RAGService {
         return appleFMService.restoreFromTranscript(savedTranscript)
     }
 
-    @MainActor
-    private func loadChatHistoryFromDisk(for containerId: UUID) -> [ChatMessage] {
-        let url = AppSupportPaths.chatHistoryURL(containerId: containerId)
-        return Self.readChatHistoryFromDisk(at: url, containerId: containerId)
+    private static func idOfChatFromBefore44(for containerId: UUID) -> UUID {
+        UUID.deterministic(from: AppSupportPaths.chatHistoryURL(containerId: containerId).lastPathComponent)
     }
 
-    private nonisolated static func readChatHistoryFromDisk(at url: URL, containerId: UUID) -> [ChatMessage] {
-        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
-
-        if let fileSize = chatHistoryFileSize(at: url), fileSize > maxPersistedChatHistoryBytes {
-            quarantineOversizedChatHistory(at: url, containerId: containerId, fileSize: fileSize)
-            return []
+    /// Brings a library's chat from before 4.4, which was one file per library, in among its conversations, once. From
+    /// 4.4 to 5.9 nothing read that file, so the chat was gone after the update (found 2026-12-24). The file stays, and
+    /// the conversation's id comes from the library's, so two devices make one conversation of it.
+    @MainActor
+    private func bringInChatFromBefore44(for containerId: UUID) {
+        let done = "chatFromBefore44.\(containerId.uuidString)"
+        let url = AppSupportPaths.chatHistoryURL(containerId: containerId)
+        guard !UserDefaults.standard.bool(forKey: done), FileManager.default.fileExists(atPath: url.path) else { return }
+        let id = Self.idOfChatFromBefore44(for: containerId)
+        if threadStore.isDeleted(id, in: containerId)
+            || threadStore.modificationDate(id: id, containerId: containerId) != nil
+        {
+            UserDefaults.standard.set(true, forKey: done)
+            return
         }
+        guard (Self.chatHistoryFileSize(at: url) ?? 0) <= Self.maxPersistedChatHistoryBytes,
+            let messages = Self.readChatFromBefore44(at: url, containerId: containerId)
+        else { return }
+        if let first = messages.first, let last = messages.last {
+            let question = messages.first { $0.role == .user }?.content ?? "New Thread"
+            let thread = EvidenceThread(
+                id: id, containerId: containerId,
+                title: String(question.prefix(50)).trimmingCharacters(in: .whitespacesAndNewlines),
+                createdAt: first.timestamp, updatedAt: last.timestamp, messages: messages)
+            do {
+                try threadStore.saveThread(thread, modified: last.timestamp)
+            } catch {
+                Log.error(
+                    "[RAGService] Failed to bring in the older chat of container \(containerId): \(error.localizedDescription)",
+                    category: .initialization)
+                return
+            }
+        }
+        UserDefaults.standard.set(true, forKey: done)
+    }
 
+    /// The messages of a chat file from before 4.4, or nil when it can't be read. What an answer carried beside its text
+    /// is left out when it is not as this version writes it.
+    private static func readChatFromBefore44(at url: URL, containerId: UUID) -> [ChatMessage]? {
+        struct TextOnly: Decodable {
+            let id: UUID
+            let role: ChatMessage.Role
+            let content: String
+            let timestamp: Date?
+        }
         do {
             let data = try WorkspaceSyncService.coordinatedReadData(from: url)
-            let messages = try JSONDecoder().decode([ChatMessage].self, from: data)
-            return messages.map { $0.sanitizedForPersistence() }
+            if let messages = try? JSONDecoder().decode([ChatMessage].self, from: data) {
+                return messages.map { $0.sanitizedForPersistence() }
+            }
+            return try JSONDecoder().decode([TextOnly].self, from: data).map {
+                ChatMessage(
+                    id: $0.id, role: $0.role, content: $0.content, timestamp: $0.timestamp ?? Date(timeIntervalSince1970: 0),
+                    containerId: containerId)
+            }
         } catch {
             Log.error(
-                "[RAGService] Failed to load chat history for container \(containerId): \(error.localizedDescription)",
+                "[RAGService] Failed to read the older chat of container \(containerId): \(error.localizedDescription)",
                 category: .initialization)
-            return []
+            return nil
         }
     }
 
     private nonisolated static func chatHistoryFileSize(at url: URL) -> Int? {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
         return attrs[.size] as? Int
-    }
-
-    private nonisolated static func quarantineOversizedChatHistory(at url: URL, containerId: UUID, fileSize: Int) {
-        let quarantineURL = AppSupportPaths.baseDir().appendingPathComponent(
-            "chat_history_\(containerId.uuidString).oversized_\(Int(Date().timeIntervalSince1970)).json"
-        )
-
-        do {
-            try? WorkspaceSyncService.coordinatedRemoveItem(at: quarantineURL)
-            try FileManager.default.moveItem(at: url, to: quarantineURL)
-            Log.warning(
-                "[RAGService] Quarantined oversized chat history for container \(containerId) (\(fileSize) bytes)",
-                category: .initialization
-            )
-        } catch {
-            try? WorkspaceSyncService.coordinatedRemoveItem(at: url)
-            Log.warning(
-                "[RAGService] Removed oversized chat history for container \(containerId) after quarantine failed: \(error.localizedDescription)",
-                category: .initialization
-            )
-        }
     }
 
     @MainActor
@@ -585,21 +828,6 @@ extension RAGService {
         let containerIds = containerService.containers.map(\.id)
         for containerId in containerIds {
             syncContainerStats(for: containerId)
-        }
-    }
-
-    @MainActor
-    private func saveChatHistory(_ messages: [ChatMessage], for containerId: UUID) {
-        let url = AppSupportPaths.chatHistoryURL(containerId: containerId)
-        do {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try encoder.encode(messages)
-            try WorkspaceSyncService.coordinatedWriteData(data, to: url)
-        } catch {
-            Log.error(
-                "[RAGService] Failed to save chat history for container \(containerId): \(error.localizedDescription)",
-                category: .initialization)
         }
     }
 
@@ -675,9 +903,32 @@ extension RAGService {
             || reason.localizedCaseInsensitiveContains("empty vector store")
     }
 
+    /// The engines that have read the saved import queue, and those that saved over it without having read it. A file
+    /// added from Shortcuts with the app closed did that, and the files of an interrupted import left the queue for
+    /// good (2026-12-24). What they found there goes into each of their saves, for the next launch to offer.
+    @MainActor private static let enginesThatReadTheQueue = NSHashTable<AnyObject>.weakObjects()
+    @MainActor private static let enginesThatDidNot = NSHashTable<AnyObject>.weakObjects()
+    @MainActor static var queueLeftUnread: [(item: IngestionItem, context: IngestionContext)] = []
+
+    @MainActor
+    private func noteTheQueueLeftUnread(at url: URL) {
+        guard !Self.enginesThatReadTheQueue.contains(self), !Self.enginesThatDidNot.contains(self) else { return }
+        Self.enginesThatDidNot.add(self)
+        guard let data = try? WorkspaceSyncService.coordinatedReadData(from: url),
+            let state = try? Self.savedIngestionQueue(in: data, of: url)
+        else { return }
+        ingestionQueueTombstones = IngestionQueueTombstonePolicy.merged(ingestionQueueTombstones, state.tombstones)
+        let contexts = Dictionary(state.contexts.map { ($0.id, $0.context) }, uniquingKeysWith: { first, _ in first })
+        let known = Set(Self.queueLeftUnread.map(\.item.id))
+        for item in state.items where !item.stage.isTerminal && !known.contains(item.id) {
+            Self.queueLeftUnread.append((item, contexts[item.id] ?? .userInitiated))
+        }
+    }
+
     @MainActor
     func savePersistedIngestionQueueState() {
         let url = AppSupportPaths.ingestionQueueURL()
+        noteTheQueueLeftUnread(at: url)
         let tombstonedIds = Set(ingestionQueueTombstones.map(\.id))
         let activeItems = ingestionItems.filter { !$0.stage.isTerminal && !tombstonedIds.contains($0.id) }
         let recentTerminalItems = ingestionItems.filter { item in
@@ -689,19 +940,25 @@ extension RAGService {
             return false
         }
 
+        let ownIds = Set(ingestionItems.map(\.id))
+        let leftUnread =
+            Self.enginesThatReadTheQueue.contains(self)
+            ? []
+            : Self.queueLeftUnread.filter { !ownIds.contains($0.item.id) && !tombstonedIds.contains($0.item.id) }
         let itemsToPersist = activeItems + recentTerminalItems
         let state = PersistedIngestionQueueState(
-            items: itemsToPersist,
-            contexts: itemsToPersist.map {
-                PersistedIngestionContext(id: $0.id, context: ingestionContexts[$0.id] ?? .userInitiated)
-            },
+            items: leftUnread.map(\.item) + itemsToPersist,
+            contexts: leftUnread.map { PersistedIngestionContext(id: $0.item.id, context: $0.context) }
+                + itemsToPersist.map {
+                    PersistedIngestionContext(id: $0.id, context: ingestionContexts[$0.id] ?? .userInitiated)
+                },
             tombstones: ingestionQueueTombstones,
             updatedAt: Date()
         )
 
         do {
             let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.outputFormatting = [.sortedKeys]
             let data = try encoder.encode(state)
             try WorkspaceSyncService.coordinatedWriteData(data, to: url)
         } catch {
@@ -717,18 +974,31 @@ extension RAGService {
         // current device is actively importing. Restoring the persisted snapshot in
         // that moment incorrectly demotes same-device leased items back to
         // "Queued for pickup", even though the live task is still running.
-        let hasActiveRuntimeIngestion = ingestionTask != nil || ingestionItems.contains { !$0.stage.isTerminal }
+        // Another device's import shown here is not this device's work: counted, it froze its own row and stopped every
+        // reload until the app was reopened (found 2026-12-24).
+        let hasActiveRuntimeIngestion =
+            ingestionTask != nil
+            || ingestionItems.contains { !$0.stage.isTerminal && !Self.isAnotherDevicesItem($0) }
         guard !hasActiveRuntimeIngestion else { return }
 
         let url = AppSupportPaths.ingestionQueueURL()
         guard let data = try? WorkspaceSyncService.coordinatedReadData(from: url) else {
+            if !FileManager.default.fileExists(atPath: url.path) {
+                Self.enginesThatReadTheQueue.add(self)
+                // No queue, so another device's import has ended too. Its rows stayed until a relaunch (2026-12-24).
+                Self.librariesImportedElsewhere = []
+                if ingestionItems.contains(where: { Self.isAnotherDevicesItem($0) }) {
+                    ingestionItems.removeAll { Self.isAnotherDevicesItem($0) }
+                }
+                checkAgainAfterAnotherDevicesImport()
+            }
             IngestionRuntimeBridge.shared.endLiveActivity()
             return
         }
 
         do {
-            let decoder = JSONDecoder()
-            let state = try decoder.decode(PersistedIngestionQueueState.self, from: data)
+            let state = try Self.savedIngestionQueue(in: data, of: url)
+            Self.enginesThatReadTheQueue.add(self)
             ingestionQueueTombstones = IngestionQueueTombstonePolicy.merged(
                 ingestionQueueTombstones,
                 state.tombstones
@@ -749,10 +1019,30 @@ extension RAGService {
             // importing, so `WorkspaceSyncService` left that library's vector store unsynced on every pass. Only items
             // this device holds the lease on, or whose lease has run out: another device's live import is its own.
             var retired: [IngestionItem] = []
+            // A file waiting behind another device's import is that device's too (`deviceAtWork(onWaiting:)`).
+            let devicesAtWork = Self.otherDevicesAtWork(in: state.items, device: currentDeviceID, now: now)
+            let sharedLibraryIds = Set(containerService.containers.filter { $0.syncMode == .iCloudShared }.map(\.id))
+            func otherDevice(for item: IngestionItem) -> String? {
+                let library = item.containerId ?? defaultContainerId
+                return Self.deviceAtWork(
+                    onWaiting: item, among: devicesAtWork,
+                    libraryIsShared: library.map(sharedLibraryIds.contains) ?? false)
+            }
             func retire(_ item: IngestionItem) {
+                guard otherDevice(for: item) == nil else { return }
                 if item.isLeased(to: currentDeviceID, at: now) || !item.hasActiveLease(at: now) { retired.append(item) }
             }
             var rebuildItemsByLibrary: [UUID: [IngestionItem]] = [:]
+            var leftOutRowsPutAway = false
+            // Read from the whole queue, before any row is left out below.
+            Self.librariesImportedElsewhere = Set(
+                state.items.compactMap { item -> UUID? in
+                    guard !item.stage.isTerminal, !item.metrics.isRebuild, !tombstonedIds.contains(item.id),
+                        otherDevice(for: item) != nil
+                            || Self.isAnotherDevicesItem(item, device: currentDeviceID) && item.hasActiveLease(at: now)
+                    else { return nil }
+                    return item.containerId ?? defaultContainerId
+                })
 
             for item in state.items {
                 guard !tombstonedIds.contains(item.id) else { continue }
@@ -875,6 +1165,12 @@ extension RAGService {
 
                 if item.url.isFileURL {
                     let reachable = (try? item.url.checkResourceIsReachable()) ?? false
+                    if !reachable, Self.isAnotherDevicesItem(item) {
+                        // Its file is on the device that queued it. Through 5.9 an import paused there was taken off
+                        // that device's queue because the file was not here (2026-12-24).
+                        leftOutRowsPutAway = true
+                        continue
+                    }
                     if !reachable {
                         Log.warning(
                             "[RAGService] Skipping persisted ingestion item because file is unreachable: \(item.url.lastPathComponent)",
@@ -892,7 +1188,11 @@ extension RAGService {
                     resumedItem.events.removeFirst(resumedItem.events.count - 100)
                 }
 
-                if item.isLeased(to: currentDeviceID, at: now) || !item.hasActiveLease(at: now) {
+                if let device = otherDevice(for: item) {
+                    // It names the device, so nothing here waits for it, stops it or takes it.
+                    resumedItem.detail = "Waiting on another device"
+                    resumedItem.leaseOwnerDeviceId = device
+                } else if item.isLeased(to: currentDeviceID, at: now) || !item.hasActiveLease(at: now) {
                     resumedItem.stage = .paused
                     // A restart does not lose streamed-PDF progress: `importLargePDFStreamed` skips
                     // any batch whose `endPage <= lastCompletedPage`. Report what is preserved, so a
@@ -913,10 +1213,16 @@ extension RAGService {
                     resumedItem.finishedAt = nil
                     resumedItem.errorMessage = nil
                     resumedItem.clearLease()
+                    resumedItem.leaseOwnerDeviceId = currentDeviceID
                 } else {
                     resumedItem.detail = "Processing on another device"
                 }
 
+                // The person closed its row here, and it still runs there.
+                if Self.isAnotherDevicesItem(resumedItem), Self.otherDevicesImportsPutAway.contains(item.id) {
+                    leftOutRowsPutAway = true
+                    continue
+                }
                 restoredItems.append(resumedItem)
             }
 
@@ -943,11 +1249,21 @@ extension RAGService {
                 VerificationJournal.record("queue.retired", ["items": "\(retired.count)"])
             }
 
+            // Rows of another device's import that has ended there go.
+            let restoredIds = Set(restoredItems.map(\.id))
+            if ingestionItems.contains(where: { Self.isAnotherDevicesItem($0) && !restoredIds.contains($0.id) }) {
+                ingestionItems.removeAll { Self.isAnotherDevicesItem($0) && !restoredIds.contains($0.id) }
+            }
+            checkAgainAfterAnotherDevicesImport()
+
             guard !restoredItems.isEmpty else {
-                if ingestionQueueTombstones.isEmpty {
-                    try? WorkspaceSyncService.coordinatedRemoveItem(at: url)
-                } else {
-                    savePersistedIngestionQueueState()
+                // With another device's import in it, closed here, the saved queue stays as it is.
+                if !leftOutRowsPutAway || !retired.isEmpty {
+                    if ingestionQueueTombstones.isEmpty {
+                        try? WorkspaceSyncService.coordinatedRemoveItem(at: url)
+                    } else {
+                        savePersistedIngestionQueueState()
+                    }
                 }
                 IngestionRuntimeBridge.shared.endLiveActivity()
                 return
@@ -958,18 +1274,28 @@ extension RAGService {
                 restoredContexts[entry.id] = entry.context
             }
 
-            liveActivityTrackedIngestionIds = Set(
+            let otherDevicesIds = Set(restoredItems.filter { Self.isAnotherDevicesItem($0) }.map(\.id))
+            liveActivityTrackedIngestionIds.formUnion(
                 restoredContexts.compactMap { id, context in
-                    context == .userInitiated ? id : nil
+                    context == .userInitiated && !otherDevicesIds.contains(id) ? id : nil
                 }
             )
 
-            ingestionItems = restoredItems
-            ingestionContexts = restoredContexts
+            // Failed files stay until they are dismissed (`pruneCompletedIngestionItems`), and an import or a rebuild
+            // that began while this read the stores keeps its rows.
+            ingestionItems =
+                ingestionItems.filter {
+                    (!$0.stage.isTerminal || $0.stage == .failed) && !restoredIds.contains($0.id)
+                } + restoredItems
+            ingestionContexts.merge(restoredContexts) { _, restored in restored }
             Log.info(
                 "[RAGService] Restored \(restoredItems.count) queued ingestion item(s) after interruption; waiting for resume decision",
                 category: .ingestion)
-            savePersistedIngestionQueueState()
+            // Another device's running import alone is read again on every reload; saved each time, it would send iCloud
+            // a new copy of the queue each time.
+            if !retired.isEmpty || restoredItems.contains(where: { !Self.isAnotherDevicesItem($0) }) {
+                savePersistedIngestionQueueState()
+            }
             if restoredItems.contains(where: { $0.stage == .paused }) {
                 IngestionRuntimeBridge.shared.endLiveActivity()
                 NotificationCenter.default.post(
@@ -988,7 +1314,33 @@ extension RAGService {
             Log.error(
                 "[RAGService] Failed to restore persisted ingestion queue: \(error.localizedDescription)",
                 category: .ingestion)
-            try? WorkspaceSyncService.coordinatedRemoveItem(at: url)
+            // Kept beside the unreadable lists first; a file that can't be kept stays where it is.
+            if (try? UnreadableList.entries(IngestionItem.self, in: data, of: url)) != nil {
+                try? WorkspaceSyncService.coordinatedRemoveItem(at: url)
+            }
+        }
+    }
+
+    /// The saved queue, without the entries this version can't read: a newer version on another device can save an import
+    /// stage this one doesn't know. The entries are kept whole beside the unreadable lists first (`UnreadableList`).
+    /// Through 5.9 one such entry deleted every paused and waiting import (found 2026-12-24).
+    static func savedIngestionQueue(
+        in data: Data, of url: URL, keepingIn folder: URL = UnreadableList.folder
+    ) throws -> PersistedIngestionQueueState {
+        do {
+            return try JSONDecoder().decode(PersistedIngestionQueueState.self, from: data)
+        } catch {
+            guard let saved = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { throw error }
+            func entries<Entry: Decodable>(_ type: Entry.Type, _ key: String) throws -> [Entry] {
+                guard let list = saved[key] as? [Any] else { return [] }
+                let listData = try JSONSerialization.data(withJSONObject: list, options: .sortedKeys)
+                return try UnreadableList.entries(type, in: listData, of: url, keepingIn: folder)
+            }
+            return PersistedIngestionQueueState(
+                items: try entries(IngestionItem.self, "items"),
+                contexts: try entries(PersistedIngestionContext.self, "contexts"),
+                tombstones: try entries(IngestionQueueTombstone.self, "tombstones"),
+                updatedAt: Date())
         }
     }
 
@@ -1018,12 +1370,10 @@ extension RAGService {
             requestedIngestionCancellationIds.formUnion(
                 discardedItems.filter { !$0.stage.isTerminal && $0.stage != .queued && $0.stage != .paused }.map(\.id))
         }
-        for item in discardedItems where item.stage == .queued || item.stage == .paused {
-            purgeStreamedTextImport(for: item.url, containerId: item.containerId ?? containerService.containers.first?.id)
-        }
         cancelIngestionTaskAndSetItAside()
         isProcessing = false
         ingestionItems.removeAll()
+        removeCommittedPieces(of: discardedItems.filter { $0.stage == .queued || $0.stage == .paused })
         ingestionContexts.removeAll()
         liveActivityTrackedIngestionIds.removeAll()
         syncIngestionLiveActivity()
@@ -1039,27 +1389,42 @@ extension RAGService {
     /// which the paused item says. Every file still waiting is paused too. The queue then waits for
     /// Continue (`continuePausedIngestionQueue`) or Discard, as it does after the app was closed in
     /// the middle of an import.
+    ///
+    /// A rebuild's document in hand finishes first and its row says so: the rebuild is not this queue's
+    /// task, and stopping one part-way would leave the document with some of its passages.
     @MainActor
     func pauseIngestionQueue() {
         let activeIndices = ingestionItems.indices.filter {
             !ingestionItems[$0].stage.isTerminal && ingestionItems[$0].stage != .paused
+                && !Self.isAnotherDevicesItem(ingestionItems[$0]) && Self.rebuildsInHand[ingestionItems[$0].id] == nil
         }
-        guard !activeIndices.isEmpty else { return }
+        let finishingFirst = ingestionItems.filter { !$0.stage.isTerminal && Self.rebuildsInHand[$0.id] != nil }.map(\.id)
+        guard !activeIndices.isEmpty || !finishingFirst.isEmpty else { return }
         ingestionPausedByPerson = true
         cancelIngestionTaskAndSetItAside()
-        isProcessing = false
-        processingStatus = ""
+        if finishingFirst.isEmpty {
+            isProcessing = false
+            processingStatus = ""
+        }
+        for id in finishingFirst { sayItFinishesFirst(id) }
 
         for index in activeIndices {
             let restored = documentProcessor.restoredIngestionProgress(
                 for: ingestionItems[index].url, knownPageCount: ingestionItems[index].metrics.pageCount)
+            // Only a file that has started can have pages read; one still waiting is not looked up.
+            let keepsPages = restored == nil && ingestionItems[index].stage != .queued
+                && hasReadPages(of: ingestionItems[index].url)
             ingestionItems[index].stage = .paused
-            ingestionItems[index].detail = restored == nil ? Self.pausedStartsOverDetail : Self.pausedKeepsPlaceDetail
+            ingestionItems[index].detail =
+                restored != nil
+                ? Self.pausedKeepsPlaceDetail
+                : keepsPages ? Self.pausedKeepsPagesDetail : Self.pausedStartsOverDetail
             ingestionItems[index].progress = restored?.fraction
             ingestionItems[index].startedAt = nil
             ingestionItems[index].finishedAt = nil
             ingestionItems[index].errorMessage = nil
             ingestionItems[index].clearLease()
+            ingestionItems[index].leaseOwnerDeviceId = WorkspaceSyncService.currentDeviceID()
             ingestionItems[index].events.append(
                 IngestionEvent(stage: .paused, title: "Paused", detail: ingestionItems[index].detail))
         }
@@ -1072,18 +1437,35 @@ extension RAGService {
     /// What a paused import says about continuing (5.7).
     static let pausedKeepsPlaceDetail = "Paused. Continues from where it stopped"
     static let pausedStartsOverDetail = "Paused. Starts over when you continue"
+    static let pausedKeepsPagesDetail = "Paused. Pages already read are kept"
+
+    /// Whether a PDF of 10 MB or less has pages read already. Each one is kept in the file's checkpoint folder as it is
+    /// read, whatever the file's size, and the next run loads it; through 5.9 such a file said it starts over.
+    @MainActor
+    private func hasReadPages(of url: URL) -> Bool {
+        guard url.pathExtension.lowercased() == "pdf" else { return false }
+        // The folder is looked for and not made, as `restoredIngestionProgress` does.
+        let folder = AppSupportPaths.localCacheDir()
+            .appendingPathComponent("IngestionCheckpoints", isDirectory: true)
+            .appendingPathComponent(documentProcessor.computeDocumentFingerprint(at: url), isDirectory: true)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        return names.contains { $0.hasPrefix("page_") && $0.hasSuffix(".json") }
+    }
 
     @MainActor
     func handleContinuedIngestionExpiration(backgroundTimeRanOut: Bool = false) {
-        // A queue the person paused stays paused: the import their pause stopped ends through here.
-        guard !ingestionPausedByPerson else {
-            savePersistedIngestionQueueState()
-            syncIngestionLiveActivity()
-            return
+        // A paused file stays paused: the import the person's pause stopped ends through here. A file added after the
+        // pause is running, and is set aside like any other (through 5.9 a paused file kept it from that). A rebuild's
+        // document that finishes after the pause goes on.
+        let activeIndices = ingestionItems.indices.filter {
+            !ingestionItems[$0].stage.isTerminal && ingestionItems[$0].stage != .paused
+                && !Self.isAnotherDevicesItem(ingestionItems[$0])
+                && !(ingestionPausedByPerson && Self.rebuildsInHand[ingestionItems[$0].id] != nil)
+                && !waitsForItsLibrary(ingestionItems[$0])
         }
-        let activeIndices = ingestionItems.indices.filter { !ingestionItems[$0].stage.isTerminal }
         guard !activeIndices.isEmpty else {
             savePersistedIngestionQueueState()
+            syncIngestionLiveActivity()
             return
         }
 
@@ -1121,8 +1503,9 @@ extension RAGService {
             ingestionItems[index].startedAt = nil
             ingestionItems[index].finishedAt = nil
             ingestionItems[index].errorMessage = nil
-            ingestionItems[index].metrics = .init()
+            ingestionItems[index].metrics = Self.metricsKeptForResume(ingestionItems[index].metrics)
             ingestionItems[index].clearLease()
+            ingestionItems[index].leaseOwnerDeviceId = WorkspaceSyncService.currentDeviceID()
         }
 
         Log.warning(
@@ -1130,6 +1513,17 @@ extension RAGService {
             category: .ingestion)
         savePersistedIngestionQueueState()
         syncIngestionLiveActivity()
+    }
+
+    /// What a file set aside for later still has to say about itself: that it is a rebuild and why, and its page count.
+    /// Through 5.9 a rebuild's files lost their mark here and waited as new imports of documents already in the library.
+    static func metricsKeptForResume(_ metrics: PipelineMetrics) -> PipelineMetrics {
+        var kept = PipelineMetrics()
+        kept.isRebuild = metrics.isRebuild
+        kept.rebuildReason = metrics.rebuildReason
+        kept.isAutoAdaptive = metrics.isAutoAdaptive
+        kept.pageCount = metrics.pageCount
+        return kept
     }
 
     /// Starts the queue again after a background window ran out. Called when the app comes back
@@ -1142,12 +1536,12 @@ extension RAGService {
         ingestionStoppedByBackgroundExpiry = false
         guard ingestionTask == nil else { return }
         let waiting = ingestionItems.filter { $0.stage == .queued }
-        guard !waiting.isEmpty, !ingestionItems.contains(where: { $0.stage == .paused }) else { return }
+        guard !waiting.isEmpty else { return }
         Log.info(
             "[RAGService] Back in front: continuing \(waiting.count) import(s) that a background limit stopped",
             category: .ingestion)
         resumeUserInitiatedIngestionBackgroundSupportIfNeeded(
-            restoredItems: ingestionItems.filter { !$0.stage.isTerminal })
+            restoredItems: ingestionItems.filter { !$0.stage.isTerminal && $0.stage != .paused })
         syncIngestionLiveActivity()
         // The new task waits for the cancelled one to end (`startIngestionTaskIfNeeded`).
         startIngestionTaskIfNeeded()
@@ -1160,6 +1554,7 @@ extension RAGService {
         task.cancel()
         ingestionTaskUnwinding = task
         ingestionTask = nil
+        importInHand = nil
     }
 
     /// Whether the person asked for this queue item to be cancelled, as opposed to the system
@@ -1190,9 +1585,21 @@ extension RAGService {
             ? resumedUserInitiatedItems[0].filename
             : "\(resumedUserInitiatedItems.count) documents"
         IngestionRuntimeBridge.shared.beginUserInitiatedIngestion(
-            title: "Importing documents",
+            title: ImportProgress.title(of: resumedUserInitiatedItems),
             subtitle: subtitle
         )
     }
 
+}
+
+/// A conversation as it was just saved, for the other windows that show it (`chatConversationSaved`).
+struct SavedConversation {
+    let threadId: UUID
+    let messages: [ChatMessage]
+    let writer: UUID?
+}
+
+extension Notification.Name {
+    /// `persistChatHistory` saved a conversation; the object is a `SavedConversation`.
+    static let chatConversationSaved = Notification.Name("OpenIntelligence.chatConversationSaved")
 }

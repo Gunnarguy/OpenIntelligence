@@ -5,6 +5,7 @@
 //  Where the reranker is loaded from, so Core ML's compiled Neural Engine form is found again (5.8).
 //
 
+import CoreML
 import CryptoKit
 import Foundation
 
@@ -27,17 +28,23 @@ nonisolated enum RerankerModelLocation {
     /// Files up to this size are hashed whole; larger ones (the weights) by name and size, which change with them.
     private static let hashWholeUnderBytes = 1_048_576
 
-    /// The model to load: the fixed-path copy of a compiled `.mlmodelc`, or `bundled` itself when it is anything else,
-    /// Application Support cannot be found, or the copy cannot be made.
+    /// The model to load: the fixed-path copy of a compiled `.mlmodelc`, or of what an `.mlpackage` compiles to. `bundled`
+    /// itself when it is anything else, Application Support cannot be found, or the copy cannot be made. The Swift package
+    /// ships the `.mlpackage`, which Core ML doesn't load, so through 5.9 every import in it failed (2026-12-24).
     static func loadURL(for bundled: URL, fileManager: FileManager = .default) -> (url: URL, fixedPath: Bool) {
         // The app group's folder first (2026-11-13): the app's own data folder gets a new address at each install (five
         // in one day's trace on the owner's iPhone), so a copy in Application Support was at a new path after every
         // install and Core ML compiled again, 36 to 90 s each time, with nothing clearing its cache. Whether the group
         // folder's address survives an install is being measured on his iPhone (`reranker.load` after two installs).
-        guard bundled.pathExtension == "mlmodelc",
-            let root = fileManager.containerURL(forSecurityApplicationGroupIdentifier: appGroup)?
+        #if OPENINTELLIGENCE_ENGINE_SDK
+            // The group is the app's own, and another app on a Mac can't write in it.
+            let group: URL? = nil
+        #else
+            let group = fileManager.containerURL(forSecurityApplicationGroupIdentifier: appGroup)?
                 .appendingPathComponent("Library/Application Support", isDirectory: true)
-                ?? fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+        #endif
+        guard ["mlmodelc", "mlpackage"].contains(bundled.pathExtension),
+            let root = group ?? fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
             let copy = stableCopy(of: bundled, under: root, fileManager: fileManager)
         else { return (bundled, false) }
         return (copy, true)
@@ -48,7 +55,7 @@ nonisolated enum RerankerModelLocation {
         guard let fingerprint = fingerprint(of: bundled, fileManager: fileManager) else { return nil }
         let base = bundled.deletingPathExtension().lastPathComponent
         let folder = root.appendingPathComponent(folderName, isDirectory: true)
-        let name = "\(base)-\(fingerprint).\(bundled.pathExtension)"
+        let name = "\(base)-\(fingerprint).mlmodelc"
         let target = folder.appendingPathComponent(name, isDirectory: true)
         // A marker beside the copy, written last, so a copy cut short by the app ending is never loaded.
         let marker = folder.appendingPathComponent(name + completeSuffix)
@@ -60,7 +67,11 @@ nonisolated enum RerankerModelLocation {
             var folderURL = folder
             try? folderURL.setResourceValues(excluded)
             let staging = folder.appendingPathComponent(stagingPrefix + UUID().uuidString, isDirectory: true)
-            try fileManager.copyItem(at: bundled, to: staging)
+            if bundled.pathExtension == "mlpackage" {
+                try fileManager.moveItem(at: MLModel.compileModel(at: bundled), to: staging)
+            } else {
+                try fileManager.copyItem(at: bundled, to: staging)
+            }
             if fileManager.fileExists(atPath: target.path) { try fileManager.removeItem(at: target) }
             try fileManager.moveItem(at: staging, to: target)
             guard fileManager.createFile(atPath: marker.path, contents: Data()) else { return nil }

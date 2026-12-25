@@ -7,8 +7,8 @@
 //  Replaces YOLODetectionService, which could never run. See the type documentation below.
 //
 
-// Debug builds only (5.7): its one caller is the camera's `DocumentCaptureView`, which compiles only in
-// Debug, so a Release build carries none of it.
+// Debug builds only (5.7), so a Release build carries none of it. Its one caller, the camera's
+// `DocumentCaptureView`, was deleted on 2026-11-06; only `LiveObjectDetectionTests` uses it now.
 #if DEBUG
 
 import CoreImage

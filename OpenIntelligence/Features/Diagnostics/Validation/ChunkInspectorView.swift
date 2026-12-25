@@ -24,7 +24,7 @@ struct ChunkInspectorView: View {
 
     enum InspectionMode: String, CaseIterable {
         case semantic = "Semantic Search"
-        case exactMatch = "Exact Match (FTS5)"
+        case exactMatch = "Keyword Search (FTS5)"
         case browseAll = "Browse All Chunks"
     }
 
@@ -116,7 +116,7 @@ struct ChunkInspectorView: View {
             HStack(spacing: DSSpacing.sm) {
                 Image(systemName: inspectionMode == .exactMatch ? "textformat.abc" : "magnifyingglass")
                     .foregroundStyle(.secondary)
-                TextField(inspectionMode == .exactMatch ? "Exact phrase..." : "Semantic query...", text: $searchQuery)
+                TextField(inspectionMode == .exactMatch ? "Words to find..." : "Semantic query...", text: $searchQuery)
                     .textFieldStyle(.plain)
                     .submitLabel(.search)
                     .onSubmit { performSearch() }
@@ -244,7 +244,7 @@ struct ChunkInspectorView: View {
         var chunks = allDocumentChunks
         if let f = filterStructureType { chunks = chunks.filter { $0.structureType == f } }
         switch sortOrder {
-        case .relevance: chunks.sort { ($0.similarity ?? 0) > ($1.similarity ?? 0) }
+        case .relevance: chunks.sort { ($0.similarity ?? $0.bm25Score ?? 0) > ($1.similarity ?? $1.bm25Score ?? 0) }
         case .pageNumber: chunks.sort { ($0.pageNumber ?? 0) < ($1.pageNumber ?? 0) }
         case .chunkIndex: chunks.sort { $0.chunkIndex < $1.chunkIndex }
         case .wordCount: chunks.sort { $0.wordCount > $1.wordCount }
@@ -339,7 +339,7 @@ struct ChunkInspectorView: View {
                 sectionTitle: nil,
                 structureType: nil,
                 wordCount: f.content.split(separator: " ").count,
-                similarity: Double(-f.bm25Score),
+                similarity: nil,
                 bm25Score: -f.bm25Score,
                 entities: [],
                 keywords: [],
@@ -354,25 +354,27 @@ struct ChunkInspectorView: View {
     private func loadChunksForDocument(_ doc: Document) {
         Task {
             do {
-                let all = try await ragService.searchDocumentsRaw(query: doc.filename, topK: 500, minSimilarity: 0.0)
-                let docChunks = all.filter { $0.chunk.documentId == doc.id }
-                let results = docChunks.map { r in
+                // Every passage, from the document's own library. This was a search for the file name in the open one.
+                // A document from before libraries names none and is the first one's.
+                let db = try await ragService.dbForContainer(
+                    doc.containerId ?? containerService.containers.first?.id ?? containerService.activeContainerId)
+                let results = try await db.chunks(forDocument: doc.id).map { chunk in
                     ChunkInspectionResult(
-                        id: r.chunk.id,
-                        chunkIndex: r.chunk.metadata.chunkIndex,
-                        content: r.chunk.content,
-                        snippet: String(r.chunk.content.prefix(300)),
-                        pageNumber: r.chunk.metadata.pageNumber,
-                        sectionTitle: r.chunk.metadata.sectionTitle,
-                        structureType: r.chunk.metadata.structureType,
-                        wordCount: r.chunk.metadata.wordCount,
+                        id: chunk.id,
+                        chunkIndex: chunk.metadata.chunkIndex,
+                        content: chunk.content,
+                        snippet: String(chunk.content.prefix(300)),
+                        pageNumber: chunk.metadata.pageNumber,
+                        sectionTitle: chunk.metadata.sectionTitle,
+                        structureType: chunk.metadata.structureType,
+                        wordCount: chunk.metadata.wordCount,
                         similarity: nil,
                         bm25Score: nil,
-                        entities: r.chunk.metadata.entities,
-                        keywords: r.chunk.metadata.keywords,
-                        sectionPath: r.chunk.metadata.sectionPath,
+                        entities: chunk.metadata.entities,
+                        keywords: chunk.metadata.keywords,
+                        sectionPath: chunk.metadata.sectionPath,
                         documentName: doc.filename,
-                        contextualPrefix: r.chunk.contextualPrefix
+                        contextualPrefix: chunk.contextualPrefix
                     )
                 }.sorted { $0.chunkIndex < $1.chunkIndex }
                 await MainActor.run { allDocumentChunks = results }
@@ -417,6 +419,12 @@ struct ChunkRowView: View {
                             .monospacedDigit()
                     }
                     .foregroundStyle(DSColors.readable(sim >= 0.6 ? .green : sim >= 0.4 ? .orange : .red))
+                } else if let bm25 = chunk.bm25Score {
+                    // A keyword score has no top, so it isn't a percentage.
+                    Text(String(format: "score %.1f", bm25))
+                        .font(.caption2.weight(.bold))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
                 }
                 Text("\(chunk.wordCount)w")
                     .font(.caption2)

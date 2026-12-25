@@ -107,7 +107,19 @@ import SwiftUI
     @MainActor
     enum MacSharing {
         static func present(_ items: [Any]) {
-            guard let window = NSApp.keyWindow, let view = window.contentView, !items.isEmpty else { return }
+            guard NSApp.mainWindow?.attachedSheet != nil else { return show(items) }
+            // The dialog that asked first is still closing, and a menu opened over it would go with it.
+            Task {
+                for _ in 0..<20 where NSApp.mainWindow?.attachedSheet != nil {
+                    try? await Task.sleep(for: .milliseconds(50))
+                }
+                show(items)
+            }
+        }
+
+        private static func show(_ items: [Any]) {
+            guard let window = NSApp.keyWindow ?? NSApp.mainWindow, let view = window.contentView, !items.isEmpty
+            else { return }
             let point = view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
             let picker = NSSharingServicePicker(items: items)
             picker.show(relativeTo: NSRect(origin: point, size: CGSize(width: 1, height: 1)), of: view, preferredEdge: .minY)
@@ -125,19 +137,26 @@ import SwiftUI
             panel.canCreateDirectories = true
             panel.isExtensionHidden = false
             let finish: (NSApplication.ModalResponse) -> Void = { response in
+                // AppKit's answer when it can't show the panel at all. It read as Cancel, so nothing was saved and
+                // nothing said so (5.9.1).
+                if didNotOpen(response) {
+                    Log.error("[MacSavePanel] The Save panel didn't open", category: .ui)
+                    VerificationJournal.record("export.saved", .failed, ["panel": "didNotOpen"])
+                    return warn(about: file.lastPathComponent, reason: "macOS didn't open the Save panel. Try exporting again.")
+                }
                 guard response == .OK, let destination = panel.url else {
                     VerificationJournal.record("export.saved", .cancelled, [:])
                     return
                 }
                 do {
-                    if FileManager.default.fileExists(atPath: destination.path) {
-                        try FileManager.default.removeItem(at: destination)
-                    }
-                    try FileManager.default.copyItem(at: file, to: destination)
+                    // Written beside the old file and then swapped in. The old one was removed first, so a save that
+                    // then failed lost it (2026-12-24).
+                    try Data(contentsOf: file).write(to: destination, options: .atomic)
                     VerificationJournal.record("export.saved", .ok, ["ext": destination.pathExtension])
                 } catch {
                     Log.error("[MacSavePanel] Save failed: \(error.localizedDescription)", category: .ui)
                     VerificationJournal.record("export.saved", .failed, ["ext": destination.pathExtension])
+                    warn(about: destination.lastPathComponent, reason: error.localizedDescription)
                 }
             }
             if let window = NSApp.keyWindow ?? NSApp.mainWindow {
@@ -145,6 +164,19 @@ import SwiftUI
             } else {
                 panel.begin { response in MainActor.assumeIsolated { finish(response) } }
             }
+        }
+
+        /// `NSSavePanel` answers `.abort` "if the panel fails to display" (NSSavePanel.h), which is what an app without
+        /// the read-write file entitlement gets.
+        static func didNotOpen(_ response: NSApplication.ModalResponse) -> Bool { response == .abort }
+
+        /// Says that a file wasn't saved, and why, once the panel has closed.
+        private static func warn(about name: String, reason: String) {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "\u{201C}\(name)\u{201D} couldn't be saved"
+            alert.informativeText = reason
+            DispatchQueue.main.async { _ = alert.runModal() }
         }
     }
 #endif

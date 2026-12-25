@@ -82,6 +82,14 @@ enum MarkdownParserTesting {
             }
         }
     }
+
+    /// The rows under the header of each table in `text`.
+    static func tableRows(_ text: String) -> [[[String]]] {
+        MarkdownParser.parse(text).compactMap { block in
+            if case .table(_, _, let rows) = block { return rows }
+            return nil
+        }
+    }
 }
 #endif
 
@@ -91,110 +99,153 @@ private struct MarkdownParser {
     /// Pre-process text to split inline markdown blocks onto separate lines.
     /// LLMs (especially small on-device models) sometimes emit markdown syntax
     /// all on one line, e.g. "### Title - **bullet**: text. - **bullet**: text."
-    /// This normalizer inserts newlines so the block parser can handle them.
+    /// This normalizer inserts newlines so the block parser can handle them. Code and whole table rows are left as they
+    /// are: through 5.9 it broke `cat a | grep b` in a code block and every `| a | b |` row (found 2026-12-24).
     private static func normalizeInlineMarkdown(_ text: String) -> String {
-        var result = text
+        // Insert newline before code fences (``` or ~~~) that appear mid-line
+        var result = replacing(#"(?<=\S) +(```)"#, in: text)
+        result = replacing(#"(?<=\S) +(~~~)"#, in: result)
 
-        // Insert newline before markdown headers that appear mid-line
-        // Match: non-newline char followed by `#{1,6} ` (header)
-        result = result.replacingOccurrences(
-            of: #"(?<=\S) +(#{1,6} )"#,
-            with: "\n$1",
-            options: .regularExpression
-        )
+        // A header after text first, so that its table is seen as one and an empty cell in it is left alone. Then rows
+        // written on one line, so that each is seen as a row after.
+        var lines = result.components(separatedBy: "\n")
+        lines = rewriting(lines, except: codeAndTables(in: lines)) { splittingHeaderFromText($0) }
+        lines = rewriting(lines, except: codeAndTables(in: lines)) { splittingJoinedRows($0) }
+        lines = rewriting(lines, except: codeAndTables(in: lines, everyRow: true)) { splittingInlineBlocks($0) }
+        return lines.joined(separator: "\n")
+    }
+
+    /// The lines that are code, or a table's as `parseUncached` reads one; with `everyRow`, any whole row.
+    private static func codeAndTables(in lines: [String], everyRow: Bool = false) -> IndexSet {
+        var kept = IndexSet()
+        var fence: String?
+        var inTable = false
+        for (index, line) in lines.enumerated() {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if let open = fence {
+                kept.insert(index)
+                if trimmed.hasPrefix(open) { fence = nil }
+                continue
+            }
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                fence = String(trimmed.prefix(3))
+                kept.insert(index)
+                inTable = false
+                continue
+            }
+            let isRow = isTableRow(trimmed)
+            let next = index + 1 < lines.count ? lines[index + 1].trimmingCharacters(in: .whitespaces) : ""
+            inTable = isRow && (inTable || isTableSeparator(next))
+            if inTable || (everyRow && isRow) { kept.insert(index) }
+        }
+        return kept
+    }
+
+    /// `lines` with `change` made to the text between the kept ones.
+    private static func rewriting(
+        _ lines: [String], except kept: IndexSet, _ change: @MainActor (String) -> String
+    ) -> [String] {
+        var out: [String] = []
+        var open: [String] = []
+        for (index, line) in lines.enumerated() {
+            guard kept.contains(index) else {
+                open.append(line)
+                continue
+            }
+            if !open.isEmpty { out += change(open.joined(separator: "\n")).components(separatedBy: "\n") }
+            open = []
+            out.append(line)
+        }
+        if !open.isEmpty { out += change(open.joined(separator: "\n")).components(separatedBy: "\n") }
+        return out
+    }
+
+    private static func replacing(_ pattern: String, in text: String, with template: String = "\n$1") -> String {
+        text.replacingOccurrences(of: pattern, with: template, options: .regularExpression)
+    }
+
+    /// Splits adjacent table rows that the model emitted on one line:
+    /// `| a | b | |---|---| | c | d |` -> each row on its own line.
+    private static func splittingJoinedRows(_ text: String) -> String {
+        var result = replacing(#"(\|) +(\|)"#, in: text, with: "$1\n$2")
+        // Also split when the next row starts with a compact separator row or compact data row.
+        result = replacing(#"(?<=\|) +(\|[:\-][^\n]*\|)"#, in: result)
+        result = replacing(#"(?<=\|) +(\|\s*[^\n|][^\n]*\|)"#, in: result)
+        return splittingHeaderFromText(result)
+    }
+
+    /// A header row that starts after text on its line, with its separator row on the next line, gets its own line.
+    private static func splittingHeaderFromText(_ text: String) -> String {
+        replacing(#"(?m)^([^|\n]*[^|\s]) +(\|[^\n]*\|) *(?=\n *\|[-:| ]*-[-:| ]*\| *$)"#, in: text, with: "$1\n$2")
+    }
+
+    private static func splittingInlineBlocks(_ text: String) -> String {
+        // Insert newline before markdown headers that appear mid-line. Not a single `#`, which in a sentence is a
+        // number sign ("invoice # 12345").
+        var result = replacing(#"(?<=\S) +(#{2,6} )"#, in: text)
 
         // Insert newline before bold bullet items (` - **text**`) anywhere mid-line.
         // This is safe — a dash immediately followed by bold is always a list item.
-        result = result.replacingOccurrences(
-            of: #"(?<=\S) +(- \*\*)"#,
-            with: "\n$1",
-            options: .regularExpression
-        )
+        result = replacing(#"(?<=\S) +(- \*\*)"#, in: result)
 
-        // Insert newline before plain bullet items after sentence-ending punctuation.
-        // Only after punctuation to avoid breaking em-dashes in prose.
-        result = result.replacingOccurrences(
-            of: #"(?<=[.!?:]) +(- [A-Z])"#,
-            with: "\n$1",
-            options: .regularExpression
-        )
-
-        // Insert newline before numbered list items that appear mid-line
-        // Match: text followed by ` 1. ` or ` 2) ` etc.
-        result = result.replacingOccurrences(
-            of: #"(?<=[.!?:]) +(\d+[.)]\s)"#,
-            with: "\n$1",
-            options: .regularExpression
-        )
+        result = splittingRunsOfItems(result)
 
         // Insert newline before numbered items with bold (` 1. **text**`)
-        result = result.replacingOccurrences(
-            of: #"(?<=\S) +(\d+[.)]\s+\*\*)"#,
-            with: "\n$1",
-            options: .regularExpression
-        )
+        result = replacing(#"(?<=\S) +(\d+[.)]\s+\*\*)"#, in: result)
 
-        // Insert newline before block quotes that appear mid-line
-        result = result.replacingOccurrences(
-            of: #"(?<=\S) +(> )"#,
-            with: "\n$1",
-            options: .regularExpression
-        )
-
-        // Insert newline before code fences (``` or ~~~) that appear mid-line
-        result = result.replacingOccurrences(
-            of: #"(?<=\S) +(```)"#,
-            with: "\n$1",
-            options: .regularExpression
-        )
-        result = result.replacingOccurrences(
-            of: #"(?<=\S) +(~~~)"#,
-            with: "\n$1",
-            options: .regularExpression
-        )
-
-        // Split adjacent table rows that the model emitted on one line:
-        // `| a | b | |---|---| | c | d |` -> each row on its own line.
-        result = result.replacingOccurrences(
-            of: #"(\|) +(\|)"#,
-            with: "$1\n$2",
-            options: .regularExpression
-        )
-
-        // Also split when the next row starts with a compact separator row or compact data row.
-        result = result.replacingOccurrences(
-            of: #"(?<=\|) +(\|[:\-][^\n]*\|)"#,
-            with: "\n$1",
-            options: .regularExpression
-        )
-        result = result.replacingOccurrences(
-            of: #"(?<=\|) +(\|\s*[^\n|][^\n]*\|)"#,
-            with: "\n$1",
-            options: .regularExpression
-        )
-
-        // Insert newline before table rows that appear mid-line
-        // Matches: text followed by ` | ` then word chars (table header/data row)
-        // or separator rows like `|---|---|`
-        result = result.replacingOccurrences(
-            of: #"(?<=\S) +(\|[- :]+\|)"#,
-            with: "\n$1",
-            options: .regularExpression
-        )
-        result = result.replacingOccurrences(
-            of: #"(?<=\S) +(\| \S)"#,
-            with: "\n$1",
-            options: .regularExpression
-        )
+        // Insert newline before a table's separator row that appears mid-line. A `>` in a sentence is a comparison, so
+        // nothing splits there: "BMI > 30" was drawn as a quote, without its sign.
+        result = replacing(#"(?<=\S) +(\|[- :]+\|)"#, in: result)
 
         // Insert newline before horizontal rules (---, ***, ___) mid-line
-        result = result.replacingOccurrences(
-            of: #"(?<=\S) +(---+|___+|\*\*\*+)\s*(?=$|\s)"#,
-            with: "\n$1",
-            options: .regularExpression
-        )
+        return replacing(#"(?<=\S) +(---+|___+|\*\*\*+)\s*(?=$|\s)"#, in: result)
+    }
 
-        return result
+    /// A plain bullet or a number after a sentence's end, where a list written on one line has its next item. Not after
+    /// "a.m." or "p.m.": "9 a.m. - Midnight".
+    private static let itemAfterSentence = try? NSRegularExpression(
+        pattern: #"(?<=[.!?:])(?<![aApP]\.[mM]\.) +(?:(- )[A-Z]|(\d+)[.)]\s)"#)
+
+    /// Gives each item of a list written on one line a line of its own, when there is a list: two bullets, or a number
+    /// beside the one before or after it, with the lines above and below counted. One alone is prose ("was: 45. Then").
+    private static func splittingRunsOfItems(_ text: String) -> String {
+        guard let itemAfterSentence,
+            itemAfterSentence.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+        else { return text }
+        let lines = text.components(separatedBy: "\n")
+        return lines.indices.map { index -> String in
+            let line = lines[index] as NSString
+            // The space after a number may be the end of the line.
+            let found = itemAfterSentence.matches(in: lines[index] + " ", range: NSRange(location: 0, length: line.length + 1))
+            guard !found.isEmpty else { return lines[index] }
+            let start = lines[index].trimmingCharacters(in: .whitespaces)
+            let next = lines[(index + 1)...].lazy.map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
+
+            let bullets = found.filter { $0.range(at: 1).location != NSNotFound }
+            let bulletCount = bullets.count + (isBulletLine(start) ? 1 : 0) + (isBulletLine(next) ? 1 : 0)
+            var splits = bulletCount >= 2 ? bullets.map(\.range.location) : []
+
+            let numbered = found.filter { $0.range(at: 2).location != NSNotFound }
+            let numbers =
+                [parseNumberedLine(start)?.0] + numbered.map { Int(line.substring(with: $0.range(at: 2))) }
+                + [parseNumberedLine(next)?.0]
+            for (place, match) in numbered.enumerated() {
+                guard let number = numbers[place + 1] else { continue }
+                if numbers[place] == number - 1 || numbers[place + 2] == number + 1 { splits.append(match.range.location) }
+            }
+
+            var pieces: [String] = []
+            var from = 0
+            for split in splits.sorted() {
+                pieces.append(line.substring(with: NSRange(location: from, length: split - from)))
+                from = split
+            }
+            pieces.append(line.substring(from: from))
+            return pieces.enumerated()
+                .map { $0.offset == 0 ? $0.element : $0.element.trimmingCharacters(in: .whitespaces) }
+                .joined(separator: "\n")
+        }
+        .joined(separator: "\n")
     }
 
     /// `promotesLabelBullets` (answers only, 5.8): a list item that is only a bold label, such as
@@ -314,6 +365,8 @@ private struct MarkdownParser {
                     let cells = parseTableCells(tableLine)
                     if cells.count == header.count {
                         rows.append(cells)
+                    } else if let joined = rowsJoinedOnOneLine(cells, columns: header.count) {
+                        rows += joined
                     } else if !cells.isEmpty {
                         let padded = cells + Array(repeating: "", count: max(0, header.count - cells.count))
                         rows.append(Array(padded.prefix(header.count)))
@@ -339,7 +392,8 @@ private struct MarkdownParser {
                         // Allow one blank line between list items
                         i += 1
                         continue
-                    } else if !bl.isEmpty && !items.isEmpty && !bl.hasPrefix("#") && !isNumberedLine(bl) {
+                    } else if !bl.isEmpty && !items.isEmpty && !bl.hasPrefix("#") && !isNumberedLine(bl)
+                        && !startsOwnBlock(lines, at: i) {
                         // Continuation line for multi-line list item
                         if !items.isEmpty {
                             items[items.count - 1] += " " + bl
@@ -368,7 +422,8 @@ private struct MarkdownParser {
                     } else if nl.isEmpty && i + 1 < lines.count && isNumberedLine(lines[i + 1].trimmingCharacters(in: .whitespaces)) {
                         i += 1
                         continue
-                    } else if !nl.isEmpty && !items.isEmpty && !nl.hasPrefix("#") && !isBulletLine(nl) {
+                    } else if !nl.isEmpty && !items.isEmpty && !nl.hasPrefix("#") && !isBulletLine(nl)
+                        && !startsOwnBlock(lines, at: i) {
                         // Continuation line
                         if !items.isEmpty {
                             items[items.count - 1].text += " " + nl
@@ -390,6 +445,13 @@ private struct MarkdownParser {
             var paraLines: [String] = []
             while i < lines.count {
                 let pl = lines[i].trimmingCharacters(in: .whitespaces)
+                // The first line always belongs to the paragraph: no branch above took it. Through 5.9 a line such as
+                // "#1 question" or "###" was refused here too, and this loop never ended (2026-12-24).
+                if paraLines.isEmpty, !pl.isEmpty {
+                    paraLines.append(pl)
+                    i += 1
+                    continue
+                }
                 if pl.isEmpty || pl.hasPrefix("#") || pl.hasPrefix("```") || pl.hasPrefix("~~~") ||
                     pl.hasPrefix("> ") || isBulletLine(pl) || isNumberedLine(pl) ||
                     isHorizontalRule(pl) ||
@@ -399,12 +461,23 @@ private struct MarkdownParser {
                 paraLines.append(pl)
                 i += 1
             }
-            if !paraLines.isEmpty {
+            if paraLines.isEmpty {
+                i += 1
+            } else {
                 blocks.append(.paragraph(text: paraLines.joined(separator: "\n")))
             }
         }
 
         return blocks
+    }
+
+    /// Whether a line under a list item is a block of its own, not the item's text going on. Through 5.9 a code block, a
+    /// table, a quote or a rule written straight after an item was joined to it as running text (2026-12-24).
+    private static func startsOwnBlock(_ lines: [String], at index: Int) -> Bool {
+        let line = lines[index].trimmingCharacters(in: .whitespaces)
+        return line.hasPrefix("```") || line.hasPrefix("~~~") || line.hasPrefix("> ") || isHorizontalRule(line)
+            || (index + 1 < lines.count && isTableRow(line)
+                && isTableSeparator(lines[index + 1].trimmingCharacters(in: .whitespaces)))
     }
 
     /// A bullet list, with each label item turned into a `###` heading when `promotesLabelBullets` is on.
@@ -537,6 +610,14 @@ private struct MarkdownParser {
         return parseTableCells(trimmed).count >= 2
     }
 
+    /// The rows on a line that holds several, `| a | b | | c | d |`: an empty cell stands between each two.
+    private static func rowsJoinedOnOneLine(_ cells: [String], columns: Int) -> [[String]]? {
+        guard cells.count > columns, (cells.count + 1).isMultiple(of: columns + 1) else { return nil }
+        let starts = Array(stride(from: 0, to: cells.count, by: columns + 1))
+        guard starts.dropFirst().allSatisfy({ cells[$0 - 1].isEmpty }) else { return nil }
+        return starts.map { Array(cells[$0..<($0 + columns)]) }
+    }
+
     private static func isTableSeparator(_ line: String) -> Bool {
         let cells = parseTableCells(line)
         guard !cells.isEmpty else { return false }
@@ -584,6 +665,29 @@ private struct MarkdownParser {
 
 // MARK: - Inline Markdown Renderer
 
+/// Signs in the text that inline Markdown would read as marks.
+nonisolated enum InlineMarkdownSigns {
+    private static let betweenDigitsOrSkipped = try? NSRegularExpression(
+        pattern: #"(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|\]\([^)\n]*\)|(?i:https?://|www\.)\S+|(?<=[0-9])[*~]+(?=[0-9])"#)
+
+    /// `text` with each `*` and `~` between two digits escaped, for a Markdown parser: "2*3*4" was drawn as "234" and
+    /// "5~10 mg, 20~30 mg" as "510 mg, 2030 mg" (2026-12-24). Inline code, links and web addresses are left as they are.
+    static func escapingBetweenDigits(_ text: String) -> String {
+        guard text.contains("*") || text.contains("~"), let betweenDigitsOrSkipped else { return text }
+        let whole = text as NSString
+        var result = ""
+        var copied = 0
+        for match in betweenDigitsOrSkipped.matches(in: text, range: NSRange(location: 0, length: whole.length)) {
+            let found = whole.substring(with: match.range)
+            guard found.hasPrefix("*") || found.hasPrefix("~") else { continue }
+            result += whole.substring(with: NSRange(location: copied, length: match.range.location - copied))
+            result += found.map { "\\\($0)" }.joined()
+            copied = NSMaxRange(match.range)
+        }
+        return result + whole.substring(from: copied)
+    }
+}
+
 /// Renders inline markdown (bold, italic, code, links) using AttributedString
 private struct InlineMarkdownText: View {
     let text: String
@@ -592,7 +696,7 @@ private struct InlineMarkdownText: View {
 
     var body: some View {
         if let attributed = try? AttributedString(
-            markdown: text,
+            markdown: InlineMarkdownSigns.escapingBetweenDigits(text),
             options: AttributedString.MarkdownParsingOptions(
                 allowsExtendedAttributes: true,
                 interpretedSyntax: .inlineOnlyPreservingWhitespace

@@ -1,0 +1,87 @@
+//
+//  Night591SpotlightTapTests.swift
+//  OpenIntelligenceTests
+//
+//  The owner searched for a document from the Home Screen on 2026-12-24 and tapped it, and something started in the
+//  background. Why isn't proven. A document's Spotlight entry carried the document as its app item, and in the
+//  Simulator a tap on such an entry never opened the document, while a passage, which carries none, did (2026-10-20).
+//  A library's entry carried its app item the same way.
+//  Covers what the app writes; not covered: what the system does with a tap (`Night591SpotlightTapUITests`), and the
+//  "Viewing ..." activity, which SwiftUI builds.
+//
+
+import AppIntents
+import CoreSpotlight
+import XCTest
+
+@testable import OpenIntelligence
+
+@MainActor
+final class Night591SpotlightTapTests: XCTestCase {
+    /// Whether an entry names a document or a library as its app item: by the system's own property, or in what the entry
+    /// archives.
+    private func carriesAnAppItem(_ item: CSSearchableItem) throws -> Bool {
+        if #available(iOS 27.0, macOS 27.0, *) {
+            if item.relatedAppEntityIdentifier != nil || item.attributeSet.relatedAppEntityIdentifier != nil { return true }
+        }
+        let archived = try NSKeyedArchiver.archivedData(withRootObject: item, requiringSecureCoding: true)
+        return ["OIDocumentEntity", "OILibraryEntity"].contains { archived.range(of: Data($0.utf8)) != nil }
+    }
+
+    func testADocumentsEntryLeavesTheTapToTheApp() throws {
+        let document = OIDocumentEntity(id: UUID(), filename: "Lease.pdf", totalChunks: 4, libraryName: "Home")
+        let linked = SpotlightIndexService.documentItem(document, domain: "oi.docs.home")
+        linked.associateAppEntity(document)
+        XCTAssertTrue(try carriesAnAppItem(linked), "this check can't see an app item, so the next one shows nothing")
+
+        let entry = SpotlightIndexService.documentItem(document, domain: "oi.docs.home")
+        XCTAssertFalse(try carriesAnAppItem(entry), "the entry carries an app item, which takes the tap")
+        XCTAssertEqual(AppLink.destination(forSpotlightIdentifier: entry.uniqueIdentifier), .document(document.id))
+    }
+
+    func testALibrarysEntryLeavesTheTapToTheApp() throws {
+        let library = KnowledgeContainer(name: "Home")
+        let linked = SpotlightIndexService.libraryItem(library, domain: "oi.docs")
+        linked.associateAppEntity(OILibraryEntityQuery.entity(for: library))
+        XCTAssertTrue(try carriesAnAppItem(linked), "this check can't see an app item, so the next one shows nothing")
+
+        let entry = SpotlightIndexService.libraryItem(library, domain: "oi.docs")
+        XCTAssertFalse(try carriesAnAppItem(entry), "the entry carries an app item, which takes the tap")
+        XCTAssertEqual(AppLink.destination(forSpotlightIdentifier: entry.uniqueIdentifier), .library(library.id))
+        XCTAssertEqual(entry.attributeSet.title, "Home")
+        XCTAssertEqual(entry.expirationDate, .distantFuture)
+        XCTAssertEqual(entry.attributeSet.keywords?.contains("home"), true, "the rewrite dropped these through 5.9")
+    }
+
+    /// A document of more than 2,000 passages had no first lines after a re-index, so Spotlight found it by name only.
+    func testALongDocumentsFirstLinesAreReadWithoutTheRest() async throws {
+        let index = SQLiteFullTextService.shared
+        let document = UUID()
+        let start = "Bail résidentiel, 住宅租賃契約. The larkspur deposit is 500 dollars. "
+        let text = start + String(repeating: "The rent is due on the fifth of each month. ", count: 5_000)
+        await index.store(text: text, for: document, containerId: UUID())
+        let first = await SpotlightIndexService.beginningOfText(of: document)
+        let unknown = await SpotlightIndexService.beginningOfText(of: UUID())
+        await index.delete(for: document)
+
+        XCTAssertEqual(first, String(text.prefix(500)).trimmingCharacters(in: .whitespacesAndNewlines))
+        XCTAssertNil(unknown)
+    }
+
+    /// The entries 5.7 to 5.9 made are on people's devices with the app item in them.
+    func testEntriesMadeBeforeAreWrittenAgainOnce() throws {
+        let suite = "Night591SpotlightTapTests"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        defaults.set(true, forKey: "spotlightEntriesRefreshedFor57")
+        XCTAssertTrue(SpotlightIndexService.shouldRewriteEntries(in: defaults), "5.7's own rewrite doesn't count")
+        defaults.set(false, forKey: "enableSpotlightIndexing")
+        XCTAssertFalse(SpotlightIndexService.shouldRewriteEntries(in: defaults), "nothing is listed with the switch off")
+        defaults.set(true, forKey: "enableSpotlightIndexing")
+        XCTAssertTrue(SpotlightIndexService.shouldRewriteEntries(in: defaults))
+        defaults.set(true, forKey: SpotlightIndexService.rewrittenKey)
+        XCTAssertFalse(SpotlightIndexService.shouldRewriteEntries(in: defaults))
+    }
+}

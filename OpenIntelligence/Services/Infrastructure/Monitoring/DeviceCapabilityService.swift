@@ -1121,7 +1121,8 @@ final class DeviceCapabilityService: @unchecked Sendable {
 
     /// Whether large searches use Metal (`searchesLargeLibrariesOnGPU(for:)`).
     var useMetalForVectorOps: Bool {
-        if isBackgroundCPUSafeIngestionActive {
+        // iOS gives an app in the background no GPU.
+        if isBackgroundCPUSafeIngestionActive || Self.isAppInBackground {
             return false
         }
 

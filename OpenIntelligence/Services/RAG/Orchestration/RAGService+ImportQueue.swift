@@ -55,10 +55,18 @@ extension RAGService {
         if context == .userInitiated {
             clearSelfHealingSuppression(for: activeContainerId)
         }
+        // A failed file's row stays until the panel is dismissed. With nothing importing, this starts a new import, and
+        // those rows are not part of it (`currentImportItems`).
+        if !ingestionItems.contains(where: { !$0.stage.isTerminal && !Self.isAnotherDevicesItem($0) }) {
+            Self.failedInEarlierImports.formUnion(ingestionItems.filter { $0.stage == .failed }.map(\.id))
+        }
+        let device = WorkspaceSyncService.currentDeviceID()
         let newItems = urls.map { url in
+            // It names this device from the start, with no live lease until its turn (`deviceAtWork(onWaiting:)`).
             let item = IngestionItem(
                 url: url,
                 containerId: activeContainerId,
+                leaseOwnerDeviceId: device,
                 stage: .queued,
                 detail: "Queued"
             )
@@ -66,7 +74,7 @@ extension RAGService {
             return item
         }
         ingestionItems.append(contentsOf: newItems)
-        if ingestionItems.count > 1 {
+        if ingestionItems.filter({ $0.stage != .failed }).count > 1 {
             suppressProcessingSummary = true
         }
         savePersistedIngestionQueueState()
@@ -104,31 +112,37 @@ extension RAGService {
         ingestionLoopID += 1
         let loopID = ingestionLoopID
         let unwinding = ingestionTaskUnwinding
-        ingestionTaskUnwinding = nil
         ingestionTask = Task.detached(priority: .userInitiated) { [weak self] in
             // A cancelled loop is still inside its import until the next cancellation check.
             // Starting before it has ended would put two loops on the same queued file.
             await unwinding?.value
             guard let self else { return }
+            // Kept until here: a Cancel on the new queue waits for the old loop too (`removeCommittedPieces`).
+            await MainActor.run {
+                if self.ingestionTaskUnwinding == unwinding { self.ingestionTaskUnwinding = nil }
+            }
             await self.runIngestionLoop(loopID: loopID)
         }
     }
 
     @MainActor
     func runPendingIngestionQueue() async -> Bool {
-        guard !ingestionItems.contains(where: { $0.stage == .paused }) else {
+        // Paused files wait for the person. A file added after the pause runs, and counted with them it lost its
+        // background time at once (found 2026-12-24).
+        let ids =
+            ingestionItems
+            .filter {
+                !$0.stage.isTerminal && $0.stage != .paused && !Self.isAnotherDevicesItem($0) && !waitsForItsLibrary($0)
+            }
+            .map(\.id)
+
+        guard !ids.isEmpty else {
+            guard ingestionItems.contains(where: { $0.stage == .paused }) else { return true }
             Log.info(
-                "[RAGService] Pending ingestion queue is paused after restart; waiting for user decision",
+                "[RAGService] Pending ingestion queue is paused; waiting for user decision",
                 category: .ingestion)
             return false
         }
-
-        let ids =
-            ingestionItems
-            .filter { !$0.stage.isTerminal }
-            .map(\.id)
-
-        guard !ids.isEmpty else { return true }
         startIngestionTaskIfNeeded()
         let result = await waitForIngestionCompletion(ids: ids)
         return result.failureCount == 0 && result.completedIds.count == ids.count
@@ -138,33 +152,150 @@ extension RAGService {
     func cancelIngestionItem(_ id: UUID) {
         guard let index = ingestionItems.firstIndex(where: { $0.id == id }) else { return }
         let item = ingestionItems[index]
-        guard !item.stage.isTerminal else { return }
+        // Another device's import is that device's to cancel: taken here, this stopped whatever this device was importing.
+        guard !item.stage.isTerminal, !Self.isAnotherDevicesItem(item) else { return }
         recordIngestionQueueTombstones(for: [item])
         if Self.isAutomaticSelfHealingItem(item), let containerId = item.containerId {
             suppressSelfHealing(for: [containerId])
         }
 
-        if item.stage == .queued || item.stage == .paused {
-            // A file that was part-way through an import in pieces: its committed pieces go.
-            purgeStreamedTextImport(for: item.url, containerId: item.containerId ?? containerService.containers.first?.id)
+        if isWaiting(item) {
             updateIngestionItem(
                 id: id,
                 filename: item.filename,
                 stage: .cancelled,
                 detail: "Cancelled"
             )
+            removeWhatCancelledImportsLeft([item])
             finalizeCancelledIngestionTracking(for: [id])
             pruneCompletedIngestionItems()
             return
         }
 
         requestedIngestionCancellationIds.insert(id)
-        ingestionTask?.cancel()
+        // A rebuild is not the queue's task: it reads the request before it clears a document's passages or stores new
+        // ones (`reembedDocuments`). A document whose passages are cleared has to finish, and its row says so.
+        if !item.metrics.isRebuild {
+            ingestionTask?.cancel()
+        } else if Self.rebuildsInHand[id]?.passagesCleared == true {
+            sayItFinishesFirst(id)
+        }
+    }
+
+    /// Whether nothing is working on a queue item, so it can be taken off at once. A document in hand can read Queued for
+    /// a moment, and is not waiting: through 5.9 Cancel in that moment marked the row, and the import went on.
+    @MainActor
+    private func isWaiting(_ item: IngestionItem) -> Bool {
+        (item.stage == .queued || item.stage == .paused) && Self.rebuildsInHand[item.id] == nil && importInHand != item.id
+    }
+
+    /// Whether an import waits for a library this device doesn't list yet. Only a reload can bring it, so nothing here
+    /// waits for the file, and it keeps saying what it waits for (`resumeImportsWaitingForTheirLibrary` looks for that).
+    @MainActor
+    func waitsForItsLibrary(_ item: IngestionItem) -> Bool {
+        guard item.stage == .queued, item.detail == Self.waitingForLibraryDetail, importInHand != item.id,
+            let library = item.containerId
+        else { return false }
+        return !containerService.containers.contains { $0.id == library }
+            && !ContainerService.deletedContainerIds().contains(library)
+    }
+
+    /// Takes out what stopped imports stored before they were listed, with their page checkpoints. An import set aside
+    /// may still be in its last save, which lists the document, and nothing stops that save. So this waits for it to end
+    /// and looks at the documents again (`purgeStreamedImport`): a document that arrived keeps its pages.
+    /// Returns that wait. The checkpoint is found by the file's own contents, so nothing may remove the file before it
+    /// ends: removed first, the passages and the checkpoint stayed (found 2026-12-24, before it shipped).
+    @MainActor
+    @discardableResult
+    func removeCommittedPieces(of items: [IngestionItem]) -> Task<Void, Never>? {
+        let imports = items.filter { !$0.metrics.isRebuild }
+        guard !imports.isEmpty else { return nil }
+        guard let unwinding = ingestionTaskUnwinding else {
+            for item in imports { removeStoredPieces(of: item) }
+            return nil
+        }
+        let removal = Task { @MainActor [weak self] in
+            await unwinding.value
+            guard let self else { return }
+            // A file queued again in the meantime goes on from what is stored.
+            for item in imports where !ingestionItems.contains(where: { !$0.stage.isTerminal && $0.url == item.url }) {
+                await removeStoredPieces(of: item)?.value
+            }
+        }
+        Self.keepUntilDone(removal)
+        return removal
+    }
+
+    /// The removals of stopped imports' passages that haven't ended. Deleting a library waits for them, because nothing
+    /// can reach its stores afterwards and the passages would stay for good (found 2026-12-24).
+    @MainActor private static var removalsOfPieces: Task<Void, Never>?
+
+    @MainActor
+    private static func keepUntilDone(_ removal: Task<Void, Never>) {
+        let earlier = removalsOfPieces
+        removalsOfPieces = Task {
+            await earlier?.value
+            await removal.value
+        }
+    }
+
+    /// Takes out what a stopped import stored before it was listed, and then its page checkpoint. A rebuild's item is a
+    /// document the person already has, under the id its checkpoint names, so its passages stay. Before the stored
+    /// documents are read nothing says whether that document is listed, so the passages stay, and a launch that has read
+    /// them takes out what no document names (`removeTextOfUnfinishedImports`, which passes over anything a checkpoint
+    /// names). Returns the removal of the passages.
+    @MainActor
+    @discardableResult
+    private func removeStoredPieces(of item: IngestionItem) -> Task<Void, Never>? {
+        guard !item.metrics.isRebuild else { return nil }
+        defer { documentProcessor.cleanCheckpoints(for: item.url) }
+        guard hasAppliedLoadedDocuments else {
+            Log.info("[RAGService] Kept a stopped import's passages: the documents are not loaded yet", category: .ingestion)
+            return nil
+        }
+        let removal = purgeStreamedImport(
+            for: item.url, containerId: item.containerId ?? containerService.containers.first?.id)
+        if let removal { Self.keepUntilDone(removal) }
+        return removal
+    }
+
+    /// A rebuild's document in hand, by the row that shows it. A rebuild is its own task, so Pause doesn't stop one
+    /// part-way, and Cancel only until its old passages are cleared.
+    struct RebuildInHand {
+        var passagesCleared = false
+        /// Pause or Cancel was tapped and the document finishes all the same.
+        var finishesFirst = false
+    }
+    @MainActor static var rebuildsInHand: [UUID: RebuildInHand] = [:]
+
+    /// What the row of a rebuild's document in hand says when the document goes on after Pause or Cancel.
+    static let finishesDocumentFirstDetail = "Finishing this document first"
+
+    @MainActor
+    func sayItFinishesFirst(_ id: UUID) {
+        guard Self.rebuildsInHand[id] != nil, let index = ingestionItems.firstIndex(where: { $0.id == id }),
+            !ingestionItems[index].stage.isTerminal
+        else { return }
+        Self.rebuildsInHand[id]?.finishesFirst = true
+        let stage = ingestionItems[index].stage
+        ingestionItems[index].detail = Self.finishesDocumentFirstDetail
+        ingestionItems[index].events.append(
+            IngestionEvent(stage: stage, title: stage.displayName, detail: Self.finishesDocumentFirstDetail))
+    }
+
+    /// What a cancelled import leaves once nothing reads its file: its stored pages, their checkpoints and the app's own
+    /// copy. Through 5.9 Cancel left the last two, as Stop once did, so the same file added again came in as
+    /// "Report-2.pdf" (found 2026-12-24). A rebuild's file is its document's own.
+    @MainActor
+    private func removeWhatCancelledImportsLeft(_ items: [IngestionItem]) {
+        let pieces = removeCommittedPieces(of: items)
+        removeImportedCopies(
+            of: items.filter { !$0.metrics.isRebuild }.map(\.url), after: pieces ?? ingestionTaskUnwinding)
     }
 
     @MainActor
     func cancelAllIngestion() {
-        let activeItems = ingestionItems.filter { !$0.stage.isTerminal }
+        let activeItems = ingestionItems.filter { !$0.stage.isTerminal && !Self.isAnotherDevicesItem($0) }
         let activeIds =
             activeItems
             .map(\.id)
@@ -177,8 +308,8 @@ extension RAGService {
                     Self.isAutomaticSelfHealingItem(item) ? item.containerId : nil
                 }))
 
-        for item in ingestionItems where item.stage == .queued || item.stage == .paused {
-            purgeStreamedTextImport(for: item.url, containerId: item.containerId ?? containerService.containers.first?.id)
+        let waitingItems = activeItems.filter { isWaiting($0) }
+        for item in waitingItems {
             updateIngestionItem(
                 id: item.id,
                 filename: item.filename,
@@ -186,10 +317,11 @@ extension RAGService {
                 detail: "Cancelled"
             )
         }
+        removeWhatCancelledImportsLeft(waitingItems)
 
         let activeNonQueuedIds =
-            ingestionItems
-            .filter { !$0.stage.isTerminal && $0.stage != .queued && $0.stage != .paused }
+            activeItems
+            .filter { !isWaiting($0) }
             .map(\.id)
 
         if activeNonQueuedIds.isEmpty {
@@ -199,13 +331,20 @@ extension RAGService {
         }
 
         requestedIngestionCancellationIds.formUnion(activeNonQueuedIds)
-        ingestionTask?.cancel()
+        for id in activeNonQueuedIds where Self.rebuildsInHand[id]?.passagesCleared == true { sayItFinishesFirst(id) }
+        // A rebuild is not the queue's task (`cancelIngestionItem`).
+        if activeItems.contains(where: { activeNonQueuedIds.contains($0.id) && !$0.metrics.isRebuild }) {
+            ingestionTask?.cancel()
+        }
     }
 
     @MainActor
     func continuePausedIngestionQueue() {
         let continuedFromPause = ingestionPausedByPerson
         ingestionPausedByPerson = false
+        for item in ingestionItems where !requestedIngestionCancellationIds.contains(item.id) {
+            Self.rebuildsInHand[item.id]?.finishesFirst = false
+        }
         let pausedIndices = ingestionItems.indices.filter { ingestionItems[$0].stage == .paused }
         guard !pausedIndices.isEmpty else {
             startIngestionTaskIfNeeded()
@@ -224,6 +363,7 @@ extension RAGService {
             item.finishedAt = nil
             item.errorMessage = nil
             item.clearLease()
+            item.leaseOwnerDeviceId = WorkspaceSyncService.currentDeviceID()
             item.events.append(
                 IngestionEvent(
                     stage: .queued, title: "Queued",
@@ -260,45 +400,11 @@ extension RAGService {
 
         Log.info("[RAGService] User discarded \(pausedIds.count) interrupted ingestion item(s)", category: .ingestion)
 
-        // Nuke any document records or files corresponding to these discarded items
-        for item in pausedItems {
-            let resolvedContainerId =
-                item.containerId ?? self.containerService.containers.first?.id
-                ?? self.containerService.activeContainerId
-
-            // 1. Clean up temporary page checkpoints, and for a file that was being imported in
-            // pieces the chunks its committed pieces already stored. Before the file is deleted:
-            // the checkpoint folder is named from the file's path, size and date, and with the
-            // file gone that name comes out different, so nothing was found and nothing removed.
-            let fileURL = item.url
-            purgeStreamedTextImport(for: fileURL, containerId: resolvedContainerId)
-            documentProcessor.cleanCheckpoints(for: fileURL)
-
-            // 1.5 Delete physical file if it's in our internal storage
-            if fileURL.path.contains("ImportedDocuments") {
-                try? FileManager.default.removeItem(at: fileURL)
-            }
-
-            // 2. Remove document record from the catalog if it exists
-            if let existingDoc = existingImportedDocument(
-                in: resolvedContainerId,
-                storageRelativePath: item.storageRelativePath,
-                fileHash: item.documentHash
-            ) {
-                Task {
-                    do {
-                        try await removeDocument(existingDoc)
-                        Log.info(
-                            "[RAGService] Completely nuked document '\(existingDoc.filename)' corresponding to discarded ingestion item",
-                            category: .ingestion)
-                    } catch {
-                        Log.error(
-                            "[RAGService] Failed to remove document '\(existingDoc.filename)' during discard: \(error)",
-                            category: .ingestion)
-                    }
-                }
-            }
-        }
+        // Takes out the files still waiting, as Cancel does, and nothing that is in the library. Through 5.9 this also
+        // deleted a listed document with the same contents or file: every document a paused rebuild had not reached,
+        // here and on synced devices, and one added again and finished while its interrupted row was still here. During
+        // an import's last save it left a document without its file (all found 2026-12-24).
+        removeWhatCancelledImportsLeft(pausedItems)
 
         savePersistedIngestionQueueState()
         syncIngestionLiveActivity()
@@ -308,7 +414,11 @@ extension RAGService {
     /// resurrect the exact discarded work item on another workspace reload.
     @MainActor
     func stopAndDismissIngestionQueue() {
-        let activeItems = ingestionItems.filter { !$0.stage.isTerminal }
+        // Another device's import leaves this screen and goes on there: it is not stopped or retired from here, and the
+        // next reload does not bring it back.
+        Self.otherDevicesImportsPutAway.formUnion(
+            ingestionItems.filter { Self.isAnotherDevicesItem($0) }.map(\.id))
+        let activeItems = ingestionItems.filter { !$0.stage.isTerminal && !Self.isAnotherDevicesItem($0) }
         guard !activeItems.isEmpty else {
             clearRuntimeIngestionQueueState()
             savePersistedIngestionQueueState()
@@ -327,13 +437,13 @@ extension RAGService {
         }
         cancelIngestionTaskAndSetItAside()
 
-        for item in activeItems where item.stage == .queued || item.stage == .paused {
-            purgeStreamedTextImport(
-                for: item.url, containerId: item.containerId ?? containerService.containers.first?.id)
-            documentProcessor.cleanCheckpoints(for: item.url)
-        }
+        // Not a rebuild's: its passages are its document's, and a rebuild may be reading its file from that folder.
+        let stopped = activeItems.filter { isWaiting($0) }
 
-        ingestionItems.removeAll { activeIds.contains($0.id) }
+        // The whole panel is dismissed, so its finished and failed rows go too.
+        ingestionItems.removeAll {
+            activeIds.contains($0.id) || $0.stage.isTerminal || Self.isAnotherDevicesItem($0)
+        }
         ingestionContexts = ingestionContexts.filter { id, _ in !activeIds.contains(id) }
         liveActivityTrackedIngestionIds.subtract(activeIds)
         isProcessing = false
@@ -347,17 +457,22 @@ extension RAGService {
             "[RAGService] User stopped and dismissed \(activeIds.count) ingestion item(s); automatic self-healing is suppressed for \(selfHealingContainerIds.count) library/libraries",
             category: .ingestion
         )
-        removeImportedCopies(of: activeItems.map(\.url), after: ingestionTaskUnwinding)
+        let pieces = removeCommittedPieces(of: stopped)
+        // Not a rebuild's file, which is its document's own.
+        removeImportedCopies(
+            of: activeItems.filter { !$0.metrics.isRebuild }.map(\.url), after: pieces ?? ingestionTaskUnwinding)
     }
 
     /// The app's own copies of files whose imports were stopped, once the import that was running has stopped
     /// reading its file (5.7). "Discard" on interrupted imports always removed them; Stop and dismiss did not, so the
     /// copy stayed in ImportedDocuments with no document, and the same file chosen again came in as "Support
     /// Tickets-2.jsonl" (demo copy of 37330a9 in the iOS 27 Simulator, 2026-10-20). A copy that a stored document or a
-    /// queued import still names stays: a rebuild's item points at its document's own file.
+    /// queued import still names stays, and so does that of a document deleted a moment ago that Undo can still bring
+    /// back: through 5.9 it came back without its file (found 2026-12-24).
     @MainActor
     func removeImportedCopies(of urls: [URL], after unwinding: Task<Void, Never>?) {
-        let copies = urls.filter { $0.path.contains("ImportedDocuments") }
+        // A file in that folder, never the folder.
+        let copies = urls.filter { $0.deletingLastPathComponent().path.contains("ImportedDocuments") }
         guard !copies.isEmpty else { return }
         Task { @MainActor [weak self] in
             await unwinding?.value
@@ -374,7 +489,8 @@ extension RAGService {
                 let path = url.standardizedFileURL.path
                 let named =
                     documents.contains { $0.fileURL.standardizedFileURL.path == path }
-                    || ingestionItems.contains { $0.url.standardizedFileURL.path == path }
+                    || pendingRemovals.contains { $0.documents.contains { $0.fileURL.standardizedFileURL.path == path } }
+                    || ingestionItems.contains { !$0.stage.isTerminal && $0.url.standardizedFileURL.path == path }
                 guard !named, FileManager.default.fileExists(atPath: url.path) else { continue }
                 do {
                     try FileManager.default.removeItem(at: url)
@@ -394,6 +510,40 @@ extension RAGService {
     /// disk, and without a tombstone.
     nonisolated static func isThisDevicesItem(_ item: IngestionItem, device: String) -> Bool {
         item.leaseOwnerDeviceId == device
+    }
+
+    /// Whether a queue item is an import running on another of the person's devices, shown here while it runs
+    /// ("Processing on another device"). It is not this device's work: nothing here waits for it, pauses it or stops it.
+    nonisolated static func isAnotherDevicesItem(
+        _ item: IngestionItem, device: String = WorkspaceSyncService.currentDeviceID()
+    ) -> Bool {
+        guard let owner = item.leaseOwnerDeviceId, !owner.isEmpty else { return false }
+        return owner != device
+    }
+
+    /// Another device's imports whose rows the person closed here. They go on there, so they get no tombstone.
+    @MainActor static var otherDevicesImportsPutAway: Set<UUID> = []
+
+    /// The other devices importing from a saved queue: each holds the live lease of the file it is on.
+    static func otherDevicesAtWork(in items: [IngestionItem], device: String, now: Date) -> Set<String> {
+        var devices = Set<String>()
+        for item in items where !item.stage.isTerminal && item.hasActiveLease(at: now) {
+            if let owner = item.leaseOwnerDeviceId, owner != device { devices.insert(owner) }
+        }
+        return devices
+    }
+
+    /// The other device whose turn a saved waiting import is waiting for, if there is one. Only the file being imported
+    /// has a live lease, so the rest of a Mac's import showed here as interrupted imports (found 2026-12-24). An item
+    /// 5.9 or earlier queued names no device: in a library that syncs, it goes with the device at work.
+    static func deviceAtWork(
+        onWaiting item: IngestionItem, among devicesAtWork: Set<String>, libraryIsShared: Bool
+    ) -> String? {
+        guard item.stage == .queued else { return nil }
+        guard let owner = item.leaseOwnerDeviceId, !owner.isEmpty else {
+            return libraryIsShared ? devicesAtWork.sorted().first : nil
+        }
+        return devicesAtWork.contains(owner) ? owner : nil
     }
 
     /// Removes the waiting imports (queued or paused) of libraries known to be deleted (5.8) that carry this device's
@@ -431,7 +581,8 @@ extension RAGService {
     /// What a queued item that waits for its library says (5.8), and how `resumeImportsWaitingForTheirLibrary` knows it.
     nonisolated static let waitingForLibraryDetail = "Waiting for its library to arrive on this device"
 
-    /// Puts an item whose library isn't on this device yet back in the queue, unleased, to wait (5.8).
+    /// Puts an item whose library isn't on this device yet back in the queue, unleased, to wait (5.8). It names this
+    /// device, whose file it is, so no other device takes it off the queue.
     @MainActor
     func returnToQueueToWaitForItsLibrary(id: UUID) {
         guard let index = ingestionItems.firstIndex(where: { $0.id == id }) else { return }
@@ -442,7 +593,9 @@ extension RAGService {
         item.startedAt = nil
         item.errorMessage = nil
         item.clearLease()
+        item.leaseOwnerDeviceId = WorkspaceSyncService.currentDeviceID()
         ingestionItems[index] = item
+        if importInHand == id { importInHand = nil }
         savePersistedIngestionQueueState()
     }
 
@@ -461,8 +614,25 @@ extension RAGService {
         if ready { startIngestionTaskIfNeeded() }
     }
 
+    /// Ends a library's imports before the library is deleted, and takes out what the unfinished ones had stored: their
+    /// passages, which nothing else removes (`deleteContainer` leaves the stores), their page checkpoints and the app's
+    /// copies of their files. All of it stayed through 5.9 (found 2026-12-24).
     @MainActor
     func cancelAndPurgeIngestion(for containerId: UUID) async {
+        // An import set aside may still be in its last save, which would list its document after the library is gone.
+        // Its row can be gone already: Discard and X take it out at once.
+        await ingestionTaskUnwinding?.value
+        await Self.removalsOfPieces?.value
+        let unfinished = ingestionItems.filter {
+            $0.containerId == containerId && !$0.stage.isTerminal && !$0.metrics.isRebuild && !Self.isAnotherDevicesItem($0)
+        }
+        await endImports(ofLibrary: containerId)
+        for item in unfinished { await removeStoredPieces(of: item)?.value }
+        removeImportedCopies(of: unfinished.map(\.url), after: ingestionTaskUnwinding)
+    }
+
+    @MainActor
+    private func endImports(ofLibrary containerId: UUID) async {
         let matchingItems = ingestionItems.filter { $0.containerId == containerId }
         guard !matchingItems.isEmpty else { return }
         recordIngestionQueueTombstones(for: matchingItems)
@@ -470,7 +640,12 @@ extension RAGService {
 
         let immediateRemovalIds = Set(
             matchingItems
-                .filter { $0.stage == .queued || $0.stage == .paused || $0.stage.isTerminal }
+                // Nothing here runs another device's import, so nothing here would ever end it: through 5.9 deleting its
+                // library waited for it, and with it this device's own queue (2026-12-24).
+                .filter {
+                    ($0.stage == .queued && $0.id != importInHand) || $0.stage == .paused || $0.stage.isTerminal
+                        || Self.isAnotherDevicesItem($0)
+                }
                 .map(\.id)
         )
 
@@ -491,7 +666,9 @@ extension RAGService {
         }
 
         requestedIngestionCancellationIds.formUnion(activeIds)
-        ingestionTask?.cancel()
+        // A rebuild is not the queue's task. Through 5.9 deleting a library while it was being rebuilt also stopped an
+        // import into another one (found 2026-12-24).
+        if matchingItems.contains(where: { activeIds.contains($0.id) && !$0.metrics.isRebuild }) { ingestionTask?.cancel() }
 
         _ = await waitForIngestionCompletion(ids: activeIds)
 
@@ -508,10 +685,16 @@ extension RAGService {
     private func runIngestionLoop(loopID: Int) async {
         await MainActor.run { self.isProcessing = true }
 
-        var shouldRestartQueueAfterUserCancellation = false
-
-        while let next = await MainActor.run(body: { self.nextQueuedIngestionItem() }) {
-            if Task.isCancelled { break }
+        while true {
+            guard let next = await MainActor.run(body: { self.nextQueuedIngestionItem(orEndingLoop: loopID) }) else { return }
+            if Task.isCancelled {
+                // Stopped before this file began.
+                await MainActor.run {
+                    if self.isIngestionCancellationRequested(next.id) { self.removeStoredPieces(of: next) }
+                    self.endCancelledIngestionLoop(loopID, at: next.id)
+                }
+                return
+            }
             let context = await MainActor.run { self.ingestionContexts[next.id] ?? .userInitiated }
             do {
                 try await addDocument(
@@ -521,55 +704,84 @@ extension RAGService {
                     manageProcessingState: false,
                     containerId: next.containerId
                 )
-                if Task.isCancelled { break }
+                if Task.isCancelled {
+                    // The person's Cancel can land while the file is being stored, which then finishes. The rest of the
+                    // queue goes on, as after any Cancel (through 5.9 it stayed at Queued).
+                    await MainActor.run { self.endCancelledIngestionLoop(loopID, at: next.id) }
+                    return
+                }
             } catch let error where error is CancellationError || Task.isCancelled {
                 // Any error thrown once the task is cancelled is the cancellation, whatever a
                 // layer below has dressed it as. An import that was stopped is never "failed".
-                let userInitiatedCancellation = await MainActor.run {
-                    self.handleUserRequestedIngestionCancellation(activeItemId: next.id)
-                }
-                if userInitiatedCancellation {
-                    shouldRestartQueueAfterUserCancellation = true
-                    break
-                } else {
-                    await MainActor.run {
-                        // Not when a later loop has been started: the items are queued for it.
-                        if self.ingestionLoopID == loopID {
-                            self.handleContinuedIngestionExpiration()
-                        }
-                    }
-                    break
-                }
+                await MainActor.run { self.endCancelledIngestionLoop(loopID, at: next.id, unfinished: true) }
+                return
             } catch RAGServiceError.importLibraryNotHereYet {
                 // Its library isn't on this device yet (5.8): the item waits, queued and marked, and the next reload
                 // that lists the library starts it (`resumeImportsWaitingForTheirLibrary`). `nextQueuedIngestionItem`
                 // passes a marked item over until then, so this loop doesn't take it again.
-                await MainActor.run { self.returnToQueueToWaitForItsLibrary(id: next.id) }
+                let ended = await MainActor.run {
+                    guard !self.isIngestionCancellationRequested(next.id) else {
+                        self.endCancelledIngestionLoop(loopID, at: next.id)
+                        return true
+                    }
+                    self.returnToQueueToWaitForItsLibrary(id: next.id)
+                    return false
+                }
+                if ended { return }
             } catch {
                 await MainActor.run {
                     self.markIngestionFailed(id: next.id, error: error)
                 }
             }
         }
+    }
 
-        await MainActor.run {
-            // A loop that was cancelled and set aside may end after a later one was started.
-            // The queue's task is the later loop's then, and this one must not clear it.
-            let isLatestLoop = self.ingestionLoopID == loopID
-            self.isProcessing = false
-            self.processingStatus = ""
-            if isLatestLoop { self.ingestionTask = nil }
-            self.suppressProcessingSummary = false
-            self.savePersistedIngestionQueueState()
-            self.syncIngestionLiveActivity()
-            self.pruneCompletedIngestionItems()
-            self.kickPendingReembedIfNeeded()
-            self.runDeferredEnrichmentsIfNeeded()
-            if isLatestLoop, shouldRestartQueueAfterUserCancellation,
-                self.ingestionItems.contains(where: { $0.stage == .queued && !$0.metrics.isRebuild })
-            {
-                self.startIngestionTaskIfNeeded()
-            }
+    /// Ends a loop whose task was cancelled, in one step, so a Cancel on the next file can't land in between. Set aside
+    /// (a pause, a stop, the end of the background time), the queue waits for the person or the app. After the person's
+    /// Cancel the rest of the queue goes on.
+    /// - Parameter unfinished: the file at hand was given up part-way.
+    @MainActor
+    private func endCancelledIngestionLoop(_ loopID: Int, at id: UUID, unfinished: Bool = false) {
+        let cancelled = handleUserRequestedIngestionCancellation(activeItemId: id)
+        // Not when a later loop has been started: the items are queued for it.
+        if unfinished, !cancelled, ingestionLoopID == loopID { handleContinuedIngestionExpiration() }
+        endIngestionLoop(loopID, startsAgain: cancelled || ingestionTask != nil)
+    }
+
+    /// The next file to import. When none is waiting, the loop ends in this same step. Through 5.9 it ended in a later
+    /// one, and a file added between the two saw a loop still running: nothing started it, and it stayed at "Queued"
+    /// until something else started the queue (found 2026-12-24).
+    @MainActor
+    private func nextQueuedIngestionItem(orEndingLoop loopID: Int) -> IngestionItem? {
+        if let next = nextQueuedIngestionItem() {
+            importInHand = next.id
+            return next
+        }
+        endIngestionLoop(loopID, startsAgain: false)
+        return nil
+    }
+
+    @MainActor
+    private func endIngestionLoop(_ loopID: Int, startsAgain: Bool) {
+        // A loop that was cancelled and set aside may end after a later one was started.
+        // The queue's task is the later loop's then, and this one must not clear it.
+        let isLatestLoop = ingestionLoopID == loopID
+        isProcessing = false
+        processingStatus = ""
+        if isLatestLoop {
+            ingestionTask = nil
+            importInHand = nil
+        }
+        suppressProcessingSummary = false
+        savePersistedIngestionQueueState()
+        syncIngestionLiveActivity()
+        pruneCompletedIngestionItems()
+        kickPendingReembedIfNeeded()
+        runDeferredEnrichmentsIfNeeded()
+        if isLatestLoop, startsAgain,
+            ingestionItems.contains(where: { $0.stage == .queued && !$0.metrics.isRebuild })
+        {
+            startIngestionTaskIfNeeded()
         }
     }
 
@@ -646,6 +858,7 @@ extension RAGService {
                 {
                     return false
                 }
+                guard !Self.isAnotherDevicesItem(item, device: currentDeviceID) else { return false }
                 return !item.hasActiveLease(at: now) || item.isLeased(to: currentDeviceID, at: now)
             })
         else {
@@ -687,6 +900,9 @@ extension RAGService {
         {
             return
         }
+        // Progress keeps coming for a rebuild's document that finishes after Pause or Cancel; the row keeps saying so.
+        let finishesFirst = !stage.isTerminal && id.flatMap { Self.rebuildsInHand[$0] }?.finishesFirst == true
+        let detail = finishesFirst ? Self.finishesDocumentFirstDetail : detail
         processingStatus = "\(filename) • \(detail)"
         guard let id, let index = ingestionItems.firstIndex(where: { $0.id == id }) else { return }
 
@@ -741,7 +957,9 @@ extension RAGService {
             }
             item.clearLease()
         } else if stage == .queued || stage == .paused {
+            // No lease, but still this device's: its file may be on no other.
             item.clearLease()
+            item.leaseOwnerDeviceId = currentDeviceID
         } else {
             item.claimLease(ownerDeviceId: currentDeviceID, duration: Self.ingestionLeaseDuration)
         }
@@ -769,9 +987,10 @@ extension RAGService {
                 queueSaveCoalescer.schedule { [weak self] in self?.savePersistedIngestionQueueState() }
             }
         }
-        let importFraction = ImportProgress.fraction(of: currentImportItems)
+        let importItems = currentImportItems
+        let importFraction = ImportProgress.fraction(of: importItems)
         IngestionRuntimeBridge.shared.updateContinuedIngestionProgress(
-            title: "Importing documents",
+            title: ImportProgress.title(of: importItems),
             subtitle: "\(filename) • \(stage.displayName)",
             fraction: importFraction
         )
@@ -794,7 +1013,9 @@ extension RAGService {
     private func triggerIngestionHaptic(for stage: IngestionStage, item id: UUID) {
         switch stage {
         case .complete:
-            let othersInFlight = ingestionItems.contains { $0.id != id && !$0.stage.isTerminal && $0.stage != .paused }
+            let othersInFlight = ingestionItems.contains {
+                $0.id != id && !$0.stage.isTerminal && $0.stage != .paused && !Self.isAnotherDevicesItem($0)
+            }
             if othersInFlight { DSHaptics.tick() } else { DSHaptics.documentIngested() }
         case .failed:
             DSHaptics.warning()
@@ -818,20 +1039,28 @@ extension RAGService {
 
     @MainActor
     private func handleUserRequestedIngestionCancellation(activeItemId: UUID) -> Bool {
-        guard !requestedIngestionCancellationIds.isEmpty else { return false }
+        // A request for a rebuild's document is the rebuild's to read (`reembedDocuments`), and stays until the rebuild
+        // ends, after its document has finished too.
+        let rebuildIds = ingestionItems.filter { $0.metrics.isRebuild }.map(\.id)
+        let idsToFinalize = requestedIngestionCancellationIds.subtracting(rebuildIds)
+        guard !idsToFinalize.isEmpty else { return false }
+        requestedIngestionCancellationIds.subtract(idsToFinalize)
 
-        let idsToFinalize = requestedIngestionCancellationIds
-        requestedIngestionCancellationIds.removeAll()
-
+        // The import has often marked its row Cancelled itself by now (`addDocument`), and its copy still has to go.
         if idsToFinalize.contains(activeItemId),
-            let activeItem = ingestionItems.first(where: { $0.id == activeItemId && !$0.stage.isTerminal })
+            let activeItem = ingestionItems.first(where: {
+                $0.id == activeItemId && (!$0.stage.isTerminal || $0.stage == .cancelled)
+            })
         {
-            updateIngestionItem(
-                id: activeItemId,
-                filename: activeItem.filename,
-                stage: .cancelled,
-                detail: "Cancelled"
-            )
+            if !activeItem.stage.isTerminal {
+                updateIngestionItem(
+                    id: activeItemId,
+                    filename: activeItem.filename,
+                    stage: .cancelled,
+                    detail: "Cancelled"
+                )
+            }
+            removeWhatCancelledImportsLeft([activeItem])
         }
 
         finalizeCancelledIngestionTracking(for: Array(idsToFinalize))
@@ -859,6 +1088,9 @@ extension RAGService {
                 completedIds: []
             )
         }
+        // A set, and five looks a second: 500 queued files were compared with 500 ids twenty times a second on the main
+        // thread.
+        let ids = Set(ids)
         while true {
             if Task.isCancelled {
                 let snapshot = await MainActor.run {
@@ -874,7 +1106,10 @@ extension RAGService {
             let snapshot = await MainActor.run {
                 ingestionItems.filter { ids.contains($0.id) }
             }
-            let allDone = snapshot.allSatisfy { $0.stage.isTerminal }
+            // A file that waits for a library this device doesn't list yet won't end here.
+            let allDone = await MainActor.run {
+                snapshot.allSatisfy { $0.stage.isTerminal || self.waitsForItsLibrary($0) }
+            }
             if allDone {
                 let successCount = snapshot.filter { $0.stage == .complete }.count
                 let failureCount = snapshot.filter { $0.stage == .failed }.count
@@ -882,34 +1117,45 @@ extension RAGService {
                     successCount: successCount,
                     failureCount: failureCount,
                     totalCount: snapshot.count,
-                    completedIds: snapshot.map { $0.id }
+                    completedIds: snapshot.filter { $0.stage.isTerminal }.map(\.id)
                 )
             }
-            try? await Task.sleep(nanoseconds: 50_000_000)  // 50ms poll interval (was 200ms)
+            try? await Task.sleep(for: .milliseconds(200))
         }
     }
 
     /// The import the person is watching: the documents they started that the Live Activity follows,
     /// finished ones included until the whole import has finished, or every document in the queue
-    /// when none is followed (an import resumed in the background). The background task, the Live
-    /// Activity and "Check Import Status" all count this list (`ImportProgress`), so a document
+    /// when none is followed (an import resumed in the background), without those that failed in an
+    /// earlier import. The background task, the Live Activity and "Check Import Status" all count this
+    /// list (`ImportProgress`), so a document
     /// finished in an earlier import and not yet cleared from the queue is not counted as done.
     @MainActor
     var currentImportItems: [IngestionItem] {
         let followed = ingestionItems.filter { liveActivityTrackedIngestionIds.contains($0.id) }
-        return followed.isEmpty ? ingestionItems : followed
+        guard followed.isEmpty else { return followed }
+        let current = ingestionItems.filter { !Self.failedInEarlierImports.contains($0.id) }
+        return current.isEmpty ? ingestionItems : current
     }
 
+    /// Files that failed in an import before the latest one, whose rows are still on screen.
+    @MainActor static var failedInEarlierImports: Set<UUID> = []
+
+    /// Clears the finished rows once nothing is importing. A failed file stays until the person dismisses the panel: the
+    /// notification says to open the app to see which file failed, and through 5.9 its row was gone 4 seconds after the
+    /// import ended (found 2026-12-24).
     @MainActor
     func pruneCompletedIngestionItems(delay: TimeInterval = 4.0) {
-        guard ingestionItems.contains(where: { $0.stage.isTerminal }) else { return }
+        guard ingestionItems.contains(where: { $0.stage.isTerminal && $0.stage != .failed }) else { return }
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             await MainActor.run { [weak self] in
                 guard let self else { return }
-                let hasActive = self.ingestionItems.contains { !$0.stage.isTerminal }
+                let hasActive = self.ingestionItems.contains {
+                    !$0.stage.isTerminal && !Self.isAnotherDevicesItem($0)
+                }
                 if hasActive { return }
-                self.ingestionItems.removeAll { $0.stage.isTerminal }
+                self.ingestionItems.removeAll { $0.stage.isTerminal && $0.stage != .failed }
                 self.ingestionContexts = self.ingestionContexts.filter { key, _ in
                     self.ingestionItems.contains(where: { $0.id == key })
                 }
@@ -929,7 +1175,10 @@ extension RAGService {
         if !trackedSnapshot.isEmpty, trackedSnapshot.allSatisfy({ $0.stage.isTerminal }) {
             let success = trackedSnapshot.allSatisfy { $0.stage == .complete }
             IngestionRuntimeBridge.shared.finishLiveActivity(items: trackedSnapshot, containerName: containerName)
-            IngestionRuntimeBridge.shared.completeUserInitiatedIngestion(success: success)
+            IngestionRuntimeBridge.shared.completeUserInitiatedIngestion(
+                success: success,
+                stoppedByPerson: !trackedSnapshot.contains { $0.stage == .failed }
+                    && trackedSnapshot.contains { $0.stage == .cancelled })
             liveActivityTrackedIngestionIds.removeAll()
             return
         }

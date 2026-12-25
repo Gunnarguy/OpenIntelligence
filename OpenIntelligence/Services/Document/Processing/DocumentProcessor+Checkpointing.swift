@@ -76,6 +76,20 @@ extension DocumentProcessor {
         return sample
     }
 
+    /// The documents of large imports that stopped before they finished. Their stored passages belong to no listed
+    /// document, and they are not left over: the import goes on after them.
+    func unfinishedImportDocumentIds() -> Set<UUID> {
+        let folders = (try? FileManager.default.contentsOfDirectory(at: checkpointsDirectoryURL, includingPropertiesForKeys: nil)) ?? []
+        return Set(
+            folders.flatMap { folder in
+                [
+                    StreamingIngestionState.read(at: folder.appendingPathComponent(StreamingIngestionState.fileName))?.documentId,
+                    TextStreamingIngestionState.read(at: folder.appendingPathComponent(TextStreamingIngestionState.fileName))?
+                        .documentId,
+                ].compactMap { $0 }
+            })
+    }
+
     /// Clean up any checkpoint files for the given document URL
     func cleanCheckpoints(for url: URL) {
         let fingerprint = computeDocumentFingerprint(at: url)
@@ -116,9 +130,9 @@ extension DocumentProcessor {
                 return "Paused after app restart. \(pagesCompleted) of \(totalPages) parts are already indexed, and it resumes from there"
             }
             if let totalPages, totalPages > 0 {
-                return "Paused after app restart — \(pagesCompleted) of \(totalPages) pages already indexed, resuming from there"
+                return "Paused after app restart. \(pagesCompleted) of \(totalPages) pages are already indexed, and it resumes from there"
             }
-            return "Paused after app restart — \(pagesCompleted) page\(pagesCompleted == 1 ? "" : "s") already indexed, resuming from there"
+            return "Paused after app restart. \(pagesCompleted) page\(pagesCompleted == 1 ? " is" : "s are") already indexed, and it resumes from there"
         }
     }
 
@@ -266,6 +280,10 @@ extension DocumentProcessor {
         let listItems: [String]?
         let extractionSource: String?
         let qualityScore: Double?
+        /// Nil in a checkpoint written before 2026-12-24, as are the next two.
+        let marginalLines: [String]?
+        let edgesCleaned: Bool?
+        let isWholePage: Bool?
 
         init(_ wrapper: DocumentProcessor.StructuredElementWrapper) {
             self.text = wrapper.text
@@ -277,11 +295,14 @@ extension DocumentProcessor {
             self.listItems = wrapper.listItems
             self.extractionSource = wrapper.extractionSource
             self.qualityScore = wrapper.qualityScore
+            self.marginalLines = wrapper.marginalLines
+            self.edgesCleaned = wrapper.edgesCleaned
+            self.isWholePage = wrapper.isWholePage
         }
 
         func toWrapper() -> DocumentProcessor.StructuredElementWrapper {
             let entities = self.detectedEntities.map { (type: $0.type, value: $0.value) }
-            return DocumentProcessor.StructuredElementWrapper(
+            var wrapper = DocumentProcessor.StructuredElementWrapper(
                 text: self.text,
                 elementType: self.elementType,
                 pageNumber: self.pageNumber,
@@ -292,6 +313,10 @@ extension DocumentProcessor {
                 extractionSource: self.extractionSource,
                 qualityScore: self.qualityScore
             )
+            wrapper.marginalLines = self.marginalLines ?? []
+            wrapper.edgesCleaned = self.edgesCleaned ?? false
+            wrapper.isWholePage = self.isWholePage ?? false
+            return wrapper
         }
     }
 
@@ -304,5 +329,21 @@ extension DocumentProcessor {
         let tablesFound: Int
         let listsFound: Int
         let headersFound: Int
+    }
+
+    /// The page an interrupted import saved at this place, or nil when there is none or nothing was read on it. Through
+    /// 5.9 a page that failed was saved empty, and the import that went on took it for done (2026-12-24).
+    static func savedPage(at url: URL) -> IngestionCheckpointPage? {
+        guard let data = try? Data(contentsOf: url),
+            let page = try? JSONDecoder().decode(IngestionCheckpointPage.self, from: data),
+            isWorthSaving(elements: page.elements.prefix(1).map { $0.toWrapper() }, pageText: page.pageText)
+        else { return nil }
+        return page
+    }
+
+    /// Whether `savedPage` finds one. Only a file small enough to be an empty page is opened to tell.
+    static func hasSavedPage(at url: URL) -> Bool {
+        let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+        return bytes > 1_000 || savedPage(at: url) != nil
     }
 }

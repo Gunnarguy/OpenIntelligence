@@ -84,7 +84,6 @@ final class SettingsStore: ObservableObject {
         static let fmPreference = "foundationModelPreference" // FoundationModelPreference.rawValue
 
         // Reviewer & consent
-        static let reviewerModeEnabled = "reviewerModeEnabled"
         static let applePCCConsent = "cloudConsent.applePCC"
         static let pccSetting = "pcc.setting"
 
@@ -94,7 +93,6 @@ final class SettingsStore: ObservableObject {
 
         // Embedding provider
         static let defaultEmbeddingProvider = "defaultEmbeddingProvider"
-        static let useHighAccuracyEmbeddings = "useHighAccuracyEmbeddings"
 
         // Quality mode - "standard" | "deepThink" (legacy: "fast" | "balanced" | "thorough" | "agentic")
         static let ragQualityMode = "ragQualityMode"
@@ -132,15 +130,7 @@ final class SettingsStore: ObservableObject {
         static let enableContentTagging = "enableContentTagging" // Bool
         static let enableSpotlightIndexing = "enableSpotlightIndexing" // Bool
         static let enableBackgroundMaintenance = "enableBackgroundMaintenance" // Bool
-        static let enableWritingTools = "enableWritingTools" // Bool
-        static let enableTranslation = "enableTranslation" // Bool
-        static let enableSpeechAnalysis = "enableSpeechAnalysis" // Bool
         static let smartReplyCount = "smartReplyCount" // Int (1-5)
-        
-        // 4.3 Features
-        static let enableScreenAwareness = "enableScreenAwareness" // Bool
-        static let enableADM3Visuals = "enableADM3Visuals" // Bool
-        static let enableRAGEvaluations = "enableRAGEvaluations" // Bool
 
         // Shared Workspace Sync
         static let enableSharedWorkspaceSync = WorkspaceSyncService.syncEnabledDefaultsKey
@@ -197,8 +187,6 @@ final class SettingsStore: ObservableObject {
     /// Secondary fallback when both primary and first fallback are unavailable.
     @Published var secondFallback: LLMModelType
 
-    /// Reviewer utilities toggle (exposes advanced controls in Settings).
-    @Published var reviewerModeEnabled: Bool
     /// Saved consent preference for Apple PCC transmissions.
     @Published var applePCCConsent: CloudConsentState
     @Published var pccSetting: PCCSettings
@@ -214,9 +202,6 @@ final class SettingsStore: ObservableObject {
     /// Primary: "coreml_sentence_embedding" (384D, Neural Engine accelerated)
     /// Legacy: "nl_embedding", "nl_contextual_embedding" (for existing containers)
     @Published var defaultEmbeddingProvider: String
-    /// Legacy setting - no longer affects provider selection (CoreML is always used).
-    /// Kept for backward compatibility with existing user defaults.
-    @Published var useHighAccuracyEmbeddings: Bool
 
     // MARK: - Advanced RAG Intelligence
 
@@ -274,9 +259,6 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    /// Enable RAG Evaluations Suite for validating output precision.
-    @Published var enableRAGEvaluations: Bool
-
     // MARK: - Quality Mode
 
     /// Controls the accuracy/speed tradeoff for RAG queries.
@@ -326,21 +308,6 @@ final class SettingsStore: ObservableObject {
 
     /// Enable background maintenance tasks (index compaction, stale cleanup).
     @Published var enableBackgroundMaintenance: Bool
-
-    /// Enable Writing Tools integration (summarize, rewrite, proofread).
-    @Published var enableWritingTools: Bool
-
-    /// Enable Translation service for multilingual document queries.
-    @Published var enableTranslation: Bool
-
-    /// Enable Speech Analysis for audio transcription and voice queries.
-    @Published var enableSpeechAnalysis: Bool
-
-    /// Enable Screen Awareness via Shortcuts AppIntents.
-    @Published var enableScreenAwareness: Bool
-
-    /// Enable Image Playground features (the stored key keeps its old name).
-    @Published var enableADM3Visuals: Bool
 
     /// Number of smart reply suggestions to generate (1-5).
     @Published var smartReplyCount: Int
@@ -426,10 +393,11 @@ final class SettingsStore: ObservableObject {
         isApplyingProgrammaticSelection = false
     }
 
-    /// Whether Quotes only is in use only because Apple's model was not ready when the app started: the person never
-    /// chose a model, and the launch check found none (5.8, 2026-11-13).
+    /// Whether Quotes only is in use only because Apple's model was not ready when the app started (5.8, 2026-11-13).
+    /// No screen lets a person choose it, so that is always why. Through 5.9 `hasUserPrimaryOverride`, which 5.7 and
+    /// earlier saved at every launch, counted as their choice and kept them on excerpts for good (2026-12-24).
     var quotesOnlyOnlyBecauseModelWasNotReady: Bool {
-        selectedModel == .onDeviceAnalysis && !hasUserPrimaryOverride
+        selectedModel == .onDeviceAnalysis
     }
 
     /// Moves to Apple Intelligence once its model has become ready, when Quotes only was picked only because it was not
@@ -525,13 +493,6 @@ final class SettingsStore: ObservableObject {
             secondFallback = .onDeviceAnalysis
         }
 
-        reviewerModeEnabled =
-            defaults.object(forKey: Keys.reviewerModeEnabled) as? Bool ?? false
-        #if !DEBUG
-            // Release builds must never persist reviewer mode; force-disable.
-            reviewerModeEnabled = false
-            defaults.set(false, forKey: Keys.reviewerModeEnabled)
-        #endif
         let consentResolution = PCCConsentPreferenceMigration.resolve(
             canonicalRaw: defaults.string(forKey: Keys.applePCCConsent),
             legacyRaw: defaults.string(forKey: Keys.pccSetting)
@@ -576,8 +537,6 @@ final class SettingsStore: ObservableObject {
             defaultEmbeddingProvider = savedProvider ?? preferredProvider
         }
 
-        useHighAccuracyEmbeddings = defaults.object(forKey: Keys.useHighAccuracyEmbeddings) as? Bool ?? true
-
         // Advanced RAG Intelligence settings
         // Query rewriting defaults to true (enabled) for better understanding
         enableQueryRewriting = defaults.object(forKey: Keys.enableQueryRewriting) as? Bool ?? true
@@ -592,7 +551,13 @@ final class SettingsStore: ObservableObject {
         // Conversation memory defaults to true - enables multi-turn context awareness
         enableConversationMemory = defaults.object(forKey: Keys.enableConversationMemory) as? Bool ?? true
         // Force reasoning chain defaults to false - enable for testing multi-session chaining
-        forceReasoningChain = defaults.object(forKey: Keys.forceReasoningChain) as? Bool ?? false
+        #if DEBUG
+            forceReasoningChain = defaults.object(forKey: Keys.forceReasoningChain) as? Bool ?? false
+        #else
+            // Its switch and Pipeline Trace's have been in development builds only since 5.8; one left on in 5.7 stayed on
+            // with no way to turn it off (2026-12-24).
+            forceReasoningChain = false
+        #endif
 
         // RAPTOR-lite: Document summaries default to true - massive token savings for overview queries
         enableDocumentSummaries = defaults.object(forKey: Keys.enableDocumentSummaries) as? Bool ?? true
@@ -600,8 +565,11 @@ final class SettingsStore: ObservableObject {
         enableQueryRouting = defaults.object(forKey: Keys.enableQueryRouting) as? Bool ?? true
 
         // Developer: Pipeline trace defaults to false - enable to see step-by-step RAG execution
-        enablePipelineTrace = defaults.object(forKey: Keys.enablePipelineTrace) as? Bool ?? false
-        enableRAGEvaluations = defaults.object(forKey: Keys.enableRAGEvaluations) as? Bool ?? false
+        #if DEBUG
+            enablePipelineTrace = defaults.object(forKey: Keys.enablePipelineTrace) as? Bool ?? false
+        #else
+            enablePipelineTrace = false
+        #endif
 
         // Appearance settings
         // Accent color - nil means use system default
@@ -633,11 +601,6 @@ final class SettingsStore: ObservableObject {
         enableContentTagging = defaults.object(forKey: Keys.enableContentTagging) as? Bool ?? true
         enableSpotlightIndexing = defaults.object(forKey: Keys.enableSpotlightIndexing) as? Bool ?? true
         enableBackgroundMaintenance = defaults.object(forKey: Keys.enableBackgroundMaintenance) as? Bool ?? true
-        enableWritingTools = defaults.object(forKey: Keys.enableWritingTools) as? Bool ?? true
-        enableTranslation = defaults.object(forKey: Keys.enableTranslation) as? Bool ?? true
-        enableSpeechAnalysis = defaults.object(forKey: Keys.enableSpeechAnalysis) as? Bool ?? true
-        enableScreenAwareness = defaults.object(forKey: Keys.enableScreenAwareness) as? Bool ?? true
-        enableADM3Visuals = defaults.object(forKey: Keys.enableADM3Visuals) as? Bool ?? true
         smartReplyCount = defaults.object(forKey: Keys.smartReplyCount) as? Int ?? 3
         enableSharedWorkspaceSync = defaults.object(forKey: Keys.enableSharedWorkspaceSync) as? Bool ?? false
 
@@ -651,6 +614,13 @@ final class SettingsStore: ObservableObject {
             defaults.set(RAGQualityMode.standard.rawValue, forKey: Keys.ragQualityMode)
         }
         defaults.removeObject(forKey: "ingestionFidelityMode")
+        // Saved by earlier versions and read by nothing; the properties went on 2026-12-24.
+        for unread in [
+            "reviewerModeEnabled", "useHighAccuracyEmbeddings", "enableRAGEvaluations", "enableWritingTools",
+            "enableTranslation", "enableSpeechAnalysis", "enableScreenAwareness", "enableADM3Visuals",
+        ] {
+            defaults.removeObject(forKey: unread)
+        }
         lenientRetrievalMode = false
         defaults.set(false, forKey: Keys.lenient)
 
@@ -664,7 +634,7 @@ final class SettingsStore: ObservableObject {
         // have answered every question with excerpts. Found 2026-11-13 in a Simulator nobody had touched:
         // `primaryModelUserOverride` true with `on_device_analysis`. Clearing the flag lets the check below, or
         // `RAGService.reconnectAppleModelIfNowAvailable` once the model is ready, move them to Apple Intelligence,
-        // which is what they were getting in 5.7. Someone who wants Quotes only picks it again, and that choice stays.
+        // which is what they were getting in 5.7. The check below no longer reads the flag (2026-12-24).
         if !defaults.bool(forKey: Keys.quotesOnlyOverrideReviewed58) {
             defaults.set(true, forKey: Keys.quotesOnlyOverrideReviewed58)
             if selectedModel == .onDeviceAnalysis, hasUserPrimaryOverride {
@@ -676,7 +646,6 @@ final class SettingsStore: ObservableObject {
 
         // Auto-upgrade from On-Device Analysis to Apple Intelligence if device is capable
         if selectedModel == .onDeviceAnalysis,
-           !hasUserPrimaryOverride,
            isPrimarySelectionAvailable(.appleIntelligence)
         {
             setSelectedModelProgrammatically(.appleIntelligence)
@@ -722,12 +691,10 @@ final class SettingsStore: ObservableObject {
             $enableSecondFallback.map { _ in "enableSecondFallback" }.eraseToAnyPublisher(),
             $firstFallback.map { _ in "firstFallback" }.eraseToAnyPublisher(),
             $secondFallback.map { _ in "secondFallback" }.eraseToAnyPublisher(),
-            $reviewerModeEnabled.map { _ in "reviewerModeEnabled" }.eraseToAnyPublisher(),
             $applePCCConsent.map { _ in "applePCCConsent" }.eraseToAnyPublisher(),
             $pccSetting.map { _ in "pccSetting" }.eraseToAnyPublisher(),
             $reliabilityModeEnabled.map { _ in "reliabilityModeEnabled" }.eraseToAnyPublisher(),
             $defaultEmbeddingProvider.map { _ in "defaultEmbeddingProvider" }.eraseToAnyPublisher(),
-            $useHighAccuracyEmbeddings.map { _ in "useHighAccuracyEmbeddings" }.eraseToAnyPublisher(),
             $enableQueryRewriting.map { _ in "enableQueryRewriting" }.eraseToAnyPublisher(),
             $enableIterativeRetrieval.map { _ in "enableIterativeRetrieval" }.eraseToAnyPublisher(),
             $enableHyDE.map { _ in "enableHyDE" }.eraseToAnyPublisher(),
@@ -745,12 +712,6 @@ final class SettingsStore: ObservableObject {
             $enableContentTagging.map { _ in "enableContentTagging" }.eraseToAnyPublisher(),
             $enableSpotlightIndexing.map { _ in "enableSpotlightIndexing" }.eraseToAnyPublisher(),
             $enableBackgroundMaintenance.map { _ in "enableBackgroundMaintenance" }.eraseToAnyPublisher(),
-            $enableWritingTools.map { _ in "enableWritingTools" }.eraseToAnyPublisher(),
-            $enableTranslation.map { _ in "enableTranslation" }.eraseToAnyPublisher(),
-            $enableSpeechAnalysis.map { _ in "enableSpeechAnalysis" }.eraseToAnyPublisher(),
-            $enableScreenAwareness.map { _ in "enableScreenAwareness" }.eraseToAnyPublisher(),
-            $enableADM3Visuals.map { _ in "enableADM3Visuals" }.eraseToAnyPublisher(),
-            $enableRAGEvaluations.map { _ in "enableRAGEvaluations" }.eraseToAnyPublisher(),
             $smartReplyCount.map { _ in "smartReplyCount" }.eraseToAnyPublisher(),
             $enableSharedWorkspaceSync.map { _ in "enableSharedWorkspaceSync" }.eraseToAnyPublisher(),
             $fmPreference.map { _ in "fmPreference" }.eraseToAnyPublisher(),
@@ -780,13 +741,6 @@ final class SettingsStore: ObservableObject {
                 VerificationJournal.record("settings.set", ["key": key])
                 self.persistAll()
                 self.applySubject.send()
-            }
-            .store(in: &cancellables)
-
-        $reviewerModeEnabled
-            .dropFirst()
-            .sink { [weak self] _ in
-                self?.sanitizeModelSelectionForPlatform()
             }
             .store(in: &cancellables)
 
@@ -881,29 +835,6 @@ final class SettingsStore: ObservableObject {
             }
             .store(in: &cancellables)
 
-        #if !DEBUG
-            // Guardrail: ignore any reviewer mode toggles in release builds.
-            $reviewerModeEnabled
-                .dropFirst()
-                .sink { [weak self] enabled in
-                    guard let self, enabled else { return }
-                    self.reviewerModeEnabled = false
-                }
-                .store(in: &cancellables)
-        #endif
-
-        // Sync high-accuracy toggle with embedding provider selection
-        // CoreML Sentence Embedding is the only provider, so this is a no-op now
-        // Kept for backward compatibility with existing settings
-        $useHighAccuracyEmbeddings
-            .dropFirst()
-            .sink { [weak self] _ in
-                guard let self else { return }
-                let resolvedProvider = EmbeddingProviderDefaults.preferredSentenceProviderId
-                self.defaultEmbeddingProvider = resolvedProvider
-            }
-            .store(in: &cancellables)
-
         // Debounced apply (lightweight for now; can be expanded to actually swap services)
         applySubject
             .debounce(for: .milliseconds(300), scheduler: RunLoop.main)
@@ -951,7 +882,6 @@ final class SettingsStore: ObservableObject {
         defaults.set(enableSecondFallback, forKey: Keys.enableFB2)
         defaults.set(firstFallback.rawValue, forKey: Keys.firstFB)
         defaults.set(secondFallback.rawValue, forKey: Keys.secondFB)
-        defaults.set(reviewerModeEnabled, forKey: Keys.reviewerModeEnabled)
         // Only persist consent if user has explicitly chosen (allowed/denied)
         // Never persist .notDetermined - that should trigger the consent popup
         if applePCCConsent != .notDetermined {
@@ -965,7 +895,6 @@ final class SettingsStore: ObservableObject {
 
         // Embedding provider settings
         defaults.set(defaultEmbeddingProvider, forKey: Keys.defaultEmbeddingProvider)
-        defaults.set(useHighAccuracyEmbeddings, forKey: Keys.useHighAccuracyEmbeddings)
 
         // Quality mode
         defaults.set(ragQualityMode.rawValue, forKey: Keys.ragQualityMode)
@@ -986,7 +915,6 @@ final class SettingsStore: ObservableObject {
 
         // Developer / Debug
         defaults.set(enablePipelineTrace, forKey: Keys.enablePipelineTrace)
-        defaults.set(enableRAGEvaluations, forKey: Keys.enableRAGEvaluations)
 
         // Appearance
         defaults.set(appAccentColorHex, forKey: Keys.appAccentColorHex)
@@ -1002,11 +930,6 @@ final class SettingsStore: ObservableObject {
         defaults.set(enableContentTagging, forKey: Keys.enableContentTagging)
         defaults.set(enableSpotlightIndexing, forKey: Keys.enableSpotlightIndexing)
         defaults.set(enableBackgroundMaintenance, forKey: Keys.enableBackgroundMaintenance)
-        defaults.set(enableWritingTools, forKey: Keys.enableWritingTools)
-        defaults.set(enableTranslation, forKey: Keys.enableTranslation)
-        defaults.set(enableSpeechAnalysis, forKey: Keys.enableSpeechAnalysis)
-        defaults.set(enableScreenAwareness, forKey: Keys.enableScreenAwareness)
-        defaults.set(enableADM3Visuals, forKey: Keys.enableADM3Visuals)
         defaults.set(smartReplyCount, forKey: Keys.smartReplyCount)
         defaults.set(enableSharedWorkspaceSync, forKey: Keys.enableSharedWorkspaceSync)
     }
@@ -1096,8 +1019,7 @@ private extension SettingsStore {
             } else {
                 setSelectedModelProgrammatically(fallbackUniverse.first ?? .onDeviceAnalysis)
             }
-        } else if !hasUserPrimaryOverride,
-                  selectedModel != .appleIntelligence,
+        } else if selectedModel != .appleIntelligence,
                   isPrimarySelectionAvailable(.appleIntelligence)
         {
             setSelectedModelProgrammatically(.appleIntelligence)
@@ -1209,7 +1131,7 @@ extension SettingsStore {
             case .privateCloudCompute:
                 return neverAllowed
                     ? "Private Cloud Compute is set to Never, so every answer is written on this device."
-                    : "Private Cloud Compute writes answers drawn from your documents when you are online and within its allowance; otherwise this device writes them."
+                    : "Private Cloud Compute writes answers drawn from your documents when you are online and within its allowance. Otherwise this device writes them."
             }
         }
     }

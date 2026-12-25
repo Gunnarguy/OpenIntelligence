@@ -408,12 +408,12 @@ extension RAGService {
     /// Step SC (write): stores a live search's passages in the semantic query cache.
     /// Moved unchanged from `queryInternal` on 2026-11-06 (`BenchmarkRuns/2026-11-06-decomposition`).
     func writeSemanticQueryCache(
-        exactCacheHit: Bool, isDocumentScoped: Bool, retrievedChunks: [RetrievedChunk], cacheKey: String,
+        exactCacheHit: Bool, skipsCache: Bool, retrievedChunks: [RetrievedChunk], cacheKey: String,
         selectedId: UUID, queryEmbedding: [Float], normalizedQueryText: String
     ) async {
         // ─ Write to Semantic Cache ─────────────────────────────────────────────────────
         // Only persist when we actually ran the live search (not on cache hits)
-        if !exactCacheHit && !retrievedChunks.isEmpty && !isDocumentScoped {
+        if !exactCacheHit && !retrievedChunks.isEmpty && !skipsCache {
             await SQLiteFullTextService.shared.cacheQuery(
                 normalizedQuery: cacheKey,
                 containerId: selectedId,
@@ -508,7 +508,7 @@ extension RAGService {
         if demotedCount > 0 {
             chunksWithSources.sort { $0.similarityScore > $1.similarityScore }
             Log.info(
-                "[RAG] Demoted \(demotedCount) interrogative FAQ chunks to prevent context poisoning.",
+                "[RAG] Moved \(demotedCount) interrogative FAQ chunks down (the reranker scores them again).",
                 category: .retrieval)
         }
 
@@ -590,7 +590,7 @@ extension RAGService {
                     ("candidates", "\(chunksWithSources.count)")
                 ])
 
-            // The reranker's first load after an install compiles it for the Neural Engine (5.8); this search waits.
+            // Only while the reranker's CPU form is still loading (5.9); the Neural Engine form comes in behind it.
             if RerankerSetupStatus.shared.isPreparing {
                 emitThinkingEvent(
                     .rerank, title: "Preparing search",
@@ -961,6 +961,11 @@ extension RAGService {
         )
     }
 
+    /// The weight MMR gives to the best matches: the library's own setting, and at least 0.85 for a question about steps.
+    nonisolated static func mmrLambda(for config: RetrievalConfig, isProceduralQuery: Bool) -> Float {
+        isProceduralQuery ? max(config.mmrLambda, 0.85) : config.mmrLambda
+    }
+
     /// Step 4.5: diversifies the filtered passages with MMR (or takes the top K when MMR is off).
     /// Moved unchanged from `queryInternal` on 2026-11-06 (`BenchmarkRuns/2026-11-06-decomposition`).
     func diversifyWithMMR(
@@ -1003,7 +1008,7 @@ extension RAGService {
             // Consecutive chunks from same document are valuable context, not redundant
             // Note: isProceduralQuery already defined in Step 4.3.
             // Use the library's retrieval config as the base, override for procedural queries.
-            mmrLambda = isProceduralQuery ? max(retrievalConfig.mmrLambda, 0.85) : retrievalConfig.mmrLambda
+            mmrLambda = Self.mmrLambda(for: retrievalConfig, isProceduralQuery: isProceduralQuery)
             if isProceduralQuery {
                 Log.info(
                     "[RAG] Procedural query - boosting MMR lambda to \(mmrLambda) (favor sequential chunks)",
@@ -1159,6 +1164,17 @@ extension RAGService {
                     .retrieval, title: "Cross-ref resolved",
                     detail: "+\(newChunks.count) chunks from referenced sections")
             }
+        }
+    }
+
+    /// With an empty library the only passages are the ones sent with the question, such as the text read from a photo.
+    /// They keep the full score they came in with: the reranker marks a lone passage 0.5 and takes more off a page of
+    /// prices, and a receipt was then refused as not in the person's documents (2026-12-24).
+    nonisolated static func asSentWithTheQuestion(_ passages: [RetrievedChunk]) -> [RetrievedChunk] {
+        passages.map {
+            RetrievedChunk(
+                chunk: $0.chunk, similarityScore: 1.0, rank: $0.rank, sourceDocument: $0.sourceDocument,
+                pageNumber: $0.pageNumber)
         }
     }
 

@@ -32,7 +32,7 @@ extension SQLiteFullTextService {
         if containerId != nil {
             sql = """
                 SELECT document_id, content, bm25(documents) as score,
-                       snippet(documents, 2, '<b>', '</b>', '...', 32) as snip
+                       snippet(documents, 2, '<b>', '</b>', '...', \(Self.snippetLength(32, for: query))) as snip
                 FROM documents
                 WHERE documents MATCH ? AND container_id = ?
                 ORDER BY bm25(documents), document_id
@@ -41,7 +41,7 @@ extension SQLiteFullTextService {
         } else {
             sql = """
                 SELECT document_id, content, bm25(documents) as score,
-                       snippet(documents, 2, '<b>', '</b>', '...', 32) as snip
+                       snippet(documents, 2, '<b>', '</b>', '...', \(Self.snippetLength(32, for: query))) as snip
                 FROM documents
                 WHERE documents MATCH ?
                 ORDER BY bm25(documents), document_id
@@ -75,9 +75,9 @@ extension SQLiteFullTextService {
                 continue
             }
 
-            let content = sqlite3_column_text(statement, 1).map { String(cString: $0) } ?? ""
+            let content = sqlite3_column_text(statement, 1).map { KeywordText.original(String(cString: $0)) } ?? ""
             let score = sqlite3_column_double(statement, 2)
-            let snippet = sqlite3_column_text(statement, 3).map { String(cString: $0) }
+            let snippet = sqlite3_column_text(statement, 3).map { KeywordText.piece(String(cString: $0)) }
 
             results.append(FTS5SearchResult(
                 documentId: docId,
@@ -103,7 +103,7 @@ extension SQLiteFullTextService {
         if containerId != nil {
             sql = """
                 SELECT document_id, content, bm25(documents) as score,
-                       snippet(documents, 2, '<b>', '</b>', '...', 32) as snip
+                       snippet(documents, 2, '<b>', '</b>', '...', \(Self.snippetLength(32, for: query))) as snip
                 FROM documents
                 WHERE documents MATCH ? AND container_id = ?
                 ORDER BY bm25(documents), document_id
@@ -112,7 +112,7 @@ extension SQLiteFullTextService {
         } else {
             sql = """
                 SELECT document_id, content, bm25(documents) as score,
-                       snippet(documents, 2, '<b>', '</b>', '...', 32) as snip
+                       snippet(documents, 2, '<b>', '</b>', '...', \(Self.snippetLength(32, for: query))) as snip
                 FROM documents
                 WHERE documents MATCH ?
                 ORDER BY bm25(documents), document_id
@@ -143,9 +143,9 @@ extension SQLiteFullTextService {
                 continue
             }
 
-            let content = sqlite3_column_text(statement, 1).map { String(cString: $0) } ?? ""
+            let content = sqlite3_column_text(statement, 1).map { KeywordText.original(String(cString: $0)) } ?? ""
             let score = sqlite3_column_double(statement, 2)
-            let snippet = sqlite3_column_text(statement, 3).map { String(cString: $0) }
+            let snippet = sqlite3_column_text(statement, 3).map { KeywordText.piece(String(cString: $0)) }
 
             results.append(FTS5SearchResult(
                 documentId: docId,
@@ -191,7 +191,11 @@ extension SQLiteFullTextService {
         }
 
         var results: [UUID: Int] = [:]
-        let lowercasedPattern = pattern.lowercased()
+        let lowercasedPattern = KeywordText.plainDigits(pattern.lowercased())
+        // "CO2" counts CO₂ as well (5.9.1).
+        let plain = { (text: String) in
+            KeywordText.canHaveSmallDigits(lowercasedPattern) ? KeywordText.plainDigits(text) : text
+        }
 
         while sqlite3_step(statement) == SQLITE_ROW {
             guard let docIdPtr = sqlite3_column_text(statement, 0),
@@ -200,7 +204,7 @@ extension SQLiteFullTextService {
                 continue
             }
 
-            let content = String(cString: contentPtr).lowercased()
+            let content = plain(KeywordText.original(String(cString: contentPtr)).lowercased())
 
             // Count exact occurrences (FTS5 MATCH may use stemming)
             var count = 0
@@ -251,7 +255,7 @@ extension SQLiteFullTextService {
         if containerId != nil {
             sql = """
                 SELECT document_id, content,
-                       snippet(documents, 2, '>>>>', '<<<<', '...', \(contextChars / 6)) as snip
+                       snippet(documents, 2, '>>>>', '<<<<', '...', \(Self.snippetLength(contextChars / 6, for: pattern))) as snip
                 FROM documents
                 WHERE documents MATCH ? AND container_id = ?
                 ORDER BY bm25(documents), document_id
@@ -260,7 +264,7 @@ extension SQLiteFullTextService {
         } else {
             sql = """
                 SELECT document_id, content,
-                       snippet(documents, 2, '>>>>', '<<<<', '...', \(contextChars / 6)) as snip
+                       snippet(documents, 2, '>>>>', '<<<<', '...', \(Self.snippetLength(contextChars / 6, for: pattern))) as snip
                 FROM documents
                 WHERE documents MATCH ?
                 ORDER BY bm25(documents), document_id
@@ -284,7 +288,11 @@ extension SQLiteFullTextService {
         }
 
         var results: [(documentId: UUID, count: Int, context: String)] = []
-        let lowercasedPattern = pattern.lowercased()
+        let lowercasedPattern = KeywordText.plainDigits(pattern.lowercased())
+        // "CO2" counts CO₂ as well (5.9.1).
+        let plain = { (text: String) in
+            KeywordText.canHaveSmallDigits(lowercasedPattern) ? KeywordText.plainDigits(text) : text
+        }
 
         while sqlite3_step(statement) == SQLITE_ROW {
             guard let docIdPtr = sqlite3_column_text(statement, 0),
@@ -293,8 +301,8 @@ extension SQLiteFullTextService {
                 continue
             }
 
-            let content = String(cString: contentPtr).lowercased()
-            let snippet = sqlite3_column_text(statement, 2).map { String(cString: $0) } ?? ""
+            let content = plain(KeywordText.original(String(cString: contentPtr)).lowercased())
+            let snippet = sqlite3_column_text(statement, 2).map { KeywordText.piece(String(cString: $0)) } ?? ""
 
             // Count occurrences
             var count = 0
@@ -315,14 +323,25 @@ extension SQLiteFullTextService {
     // MARK: - Semantic Cache & Vocab Check
 
     /// Normalize a query for exact text matching
+    ///
+    /// A point or a comma before a digit stays: through 5.9 it was dropped, so "1.5 mg" and "15 mg" shared one saved
+    /// search and the second question got the first one's passages (2026-12-24).
     static func normalizeQuery(_ query: String) -> String {
-        return query.trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .replacingOccurrences(of: "?", with: "")
-            .replacingOccurrences(of: ".", with: "")
-            .replacingOccurrences(of: ",", with: "")
-            .replacingOccurrences(of: "!", with: "")
-            .replacingOccurrences(of: "\n", with: " ")
+        let text = Array(query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        var normalized = ""
+        for (place, character) in text.enumerated() {
+            switch character {
+            case "?", "!":
+                continue
+            case ".", ",":
+                if place + 1 < text.count, text[place + 1].isNumber { normalized.append(character) }
+            case "\n":
+                normalized.append(" ")
+            default:
+                normalized.append(character)
+            }
+        }
+        return normalized
     }
 
     /// Retrieve a cached query by exact text match
@@ -536,10 +555,15 @@ extension SQLiteFullTextService {
         var existingTerms = Set<String>()
 
         if let containerId {
-            for term in termsArray where termExistsInContainer(term, containerId: containerId, db: db) {
+            for term in termsArray where termExists(term, inContainer: containerId, db: db) {
                 existingTerms.insert(term)
             }
         } else {
+            // The word list below holds one entry for each letter or way of writing of these.
+            for term in termsArray
+            where !Self.isLookedUpAsTyped(term) && termExists(term, inContainer: nil, db: db) {
+                existingTerms.insert(term)
+            }
             execute(sql: "CREATE VIRTUAL TABLE IF NOT EXISTS documents_vocab USING fts5vocab(documents, 'row')")
 
             let chunkSize = 100
@@ -577,8 +601,16 @@ extension SQLiteFullTextService {
         return results
     }
 
-    private func termExistsInContainer(_ term: String, containerId: UUID, db: OpaquePointer) -> Bool {
-        let sql = "SELECT 1 FROM documents WHERE documents MATCH ? AND container_id = ? LIMIT 1"
+    /// Whether the index holds a word just as it is typed. One in a language without spaces is held as its letters, and
+    /// one with digits can stand there with small ones (`keywordTerm`).
+    nonisolated private static func isLookedUpAsTyped(_ term: String) -> Bool {
+        !KeywordText.isUnspaced(term) && !KeywordText.canHaveSmallDigits(term)
+    }
+
+    private func termExists(_ term: String, inContainer containerId: UUID?, db: OpaquePointer) -> Bool {
+        let sql =
+            "SELECT 1 FROM documents WHERE documents MATCH ?" + (containerId == nil ? "" : " AND container_id = ?")
+            + " LIMIT 1"
         var statement: OpaquePointer?
 
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
@@ -586,8 +618,8 @@ extension SQLiteFullTextService {
         }
         defer { sqlite3_finalize(statement) }
 
-        sqlite3_bind_text(statement, 1, term, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_text(statement, 2, containerId.uuidString, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(statement, 1, Self.isLookedUpAsTyped(term) ? term : Self.keywordTerm(term), -1, SQLITE_TRANSIENT)
+        if let containerId { sqlite3_bind_text(statement, 2, containerId.uuidString, -1, SQLITE_TRANSIENT) }
 
         return sqlite3_step(statement) == SQLITE_ROW
     }

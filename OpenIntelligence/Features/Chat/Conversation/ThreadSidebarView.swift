@@ -9,6 +9,10 @@ import SwiftUI
 struct ThreadSidebarView: View {
     @ObservedObject var ragService: RAGService
     @Binding var isPresented: Bool
+    /// The conversation this window shows. The engine's `activeThreadId` is the one any window opened last.
+    let openThreadId: UUID?
+    /// Asked before a new conversation is made: false while an answer is being written into the open one.
+    var mayLeaveConversation: () -> Bool
     var onThreadSelected: (UUID) -> Void
     
     @State private var threads: [EvidenceThread] = []
@@ -23,6 +27,7 @@ struct ThreadSidebarView: View {
                         .font(DSTypography.title)
                     Spacer()
                     Button {
+                        guard mayLeaveConversation() else { return }
                         let containerId = ragService.containerService.activeContainerId
                         do {
                             try ragService.createNewThread(for: containerId)
@@ -39,6 +44,7 @@ struct ThreadSidebarView: View {
                         Image(systemName: "square.and.pencil")
                             .imageScale(.large)
                             .foregroundStyle(DSColors.accent)
+                            .accessibilityLabel("New Conversation")
                     }
                 }
                 .padding(DSSpacing.lg)
@@ -60,7 +66,8 @@ struct ThreadSidebarView: View {
                             }
                             .padding(.vertical, DSSpacing.xs)
                         }
-                        .listRowBackground(ragService.activeThreadId == thread.id ? DSColors.accent.opacity(0.1) : Color.clear)
+                        .accessibilityAddTraits(openThreadId == thread.id ? .isSelected : [])
+                        .listRowBackground(openThreadId == thread.id ? DSColors.accent.opacity(0.1) : Color.clear)
                         .listRowSeparator(.hidden)
                         .tour(.threadSwipe, in: Tour.threads, when: thread.id == threads.first?.id)
                     }
@@ -69,14 +76,33 @@ struct ThreadSidebarView: View {
                         let containerId = ragService.containerService.activeContainerId
                         for index in indexSet {
                             let thread = threads[index]
+                            // Its unanswered question goes with it, not kept to be asked again.
+                            if let pending = PendingAnswerStore.current?.messageId,
+                                thread.messages.contains(where: { $0.id == pending })
+                            {
+                                PendingAnswerStore.clear()
+                            }
                             try? ragService.threadStore.deleteThread(id: thread.id, containerId: containerId)
-                            if ragService.activeThreadId == thread.id {
+                            // Either window's: a deleted one must leave this screen and the engine, which saves by it.
+                            if openThreadId == thread.id || ragService.activeThreadId == thread.id {
                                 try? ragService.createNewThread(for: containerId)
-                                onThreadSelected(ragService.activeThreadId ?? UUID())
+                                if let openThreadId, openThreadId != thread.id,
+                                    (try? ragService.threadStore.getThread(id: openThreadId, containerId: containerId)) != nil
+                                {
+                                    // Another window's was deleted, and this one's stays open.
+                                    _ = ragService.loadThread(openThreadId, for: containerId)
+                                } else {
+                                    // This window's, or this window shows a New Chat with nothing asked in it, which has
+                                    // no file to load: it takes the new one, or the next launch opens that one, empty.
+                                    onThreadSelected(ragService.activeThreadId ?? UUID())
+                                }
                             }
                         }
-                        // The "Your Library" widget drops a deleted conversation's last answer (5.7).
-                        WidgetSnapshot.forgetAnswer(inLibrary: containerId)
+                        // The "Your Library" widget drops a deleted conversation's last answer (5.7), and keeps one from
+                        // a conversation that is still here (2026-12-24).
+                        WidgetSnapshot.forgetAnswer(unlessConversationExists: { threadId, libraryId in
+                            (try? ragService.threadStore.getThread(id: threadId, containerId: libraryId)) != nil
+                        })
                         loadThreads()
                     }
                 }
@@ -107,13 +133,19 @@ struct ThreadSidebarView: View {
                 }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        // VoiceOver stays in the panel while it is open, and its escape gesture closes it, as a tap beside it does.
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape) {
+            withAnimation(DSAnimations.snappySpring) { isPresented = false }
+        }
         .onAppear {
             loadThreads()
         }
         .onChange(of: ragService.containerService.activeContainerId) { _, _ in
             loadThreads()
         }
-        .alert("Thread Limit Reached", isPresented: $showQuotaAlert, presenting: errorMessage) { _ in
+        .alert("Conversation Limit Reached", isPresented: $showQuotaAlert, presenting: errorMessage) { _ in
             Button("OK", role: .cancel) {}
         } message: { detail in
             Text(detail)

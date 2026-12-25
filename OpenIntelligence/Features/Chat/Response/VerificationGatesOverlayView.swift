@@ -1,13 +1,11 @@
 import SwiftUI
 
-/// A sleek HUD overlay that visualizes the 7 Verification Gates of the RAG pipeline.
-/// The gates light up sequentially as the query is processed. If the pipeline abstains
-/// (e.g. fails a gate), that specific gate flashes red to prove active rejection of bad context.
+/// A HUD overlay that shows an answer's steps, four in Standard and seven or eight in the deeper modes. They light up in
+/// turn as the question is processed, and a step that reports a failure turns red. The app may still give the answer.
 struct VerificationGatesOverlayView: View {
     let events: [ThinkingEvent]
     var qualityMode: RAGQualityMode? = nil
 
-    // The 7 Gates defined for the visualization
     enum GateStatus: Equatable {
         case pending
         case processing
@@ -60,8 +58,8 @@ struct VerificationGatesOverlayView: View {
                 VerificationGate(id: 4, title: "RRF Fusion", kind: .rrf, secondaryKind: nil),
                 VerificationGate(id: 5, title: "MMR & Re-rank", kind: .mmr, secondaryKind: .rerank),
                 VerificationGate(id: 6, title: "Semantic Grounding", kind: .grounding, secondaryKind: .verification),
-                VerificationGate(id: 7, title: "Maximum Confidence", kind: .gating, secondaryKind: .confidence),
-                VerificationGate(id: 8, title: "Agentic Policy", kind: .agentic, secondaryKind: .iterative)
+                // A "Maximum Confidence" row stood here through 5.9 for events only Standard sends, so it never ran.
+                VerificationGate(id: 7, title: "Agentic Policy", kind: .agentic, secondaryKind: .iterative)
             ]
         default:
             return [
@@ -86,7 +84,8 @@ struct VerificationGatesOverlayView: View {
                 Spacer()
                 
                 if gates.contains(where: { if case .failed = $0.status { return true }; return false }) {
-                    Text("ABSTAINED")
+                    // Not "ABSTAINED" (2026-12-24): the app often goes on to give the answer.
+                    Text("CHECK FAILED")
                         .scaledFont(size: 9, weight: .black, design: .monospaced)
                         .foregroundStyle(.white)
                         .padding(.horizontal, DSSpacing.xs)
@@ -130,6 +129,13 @@ struct VerificationGatesOverlayView: View {
         title.localizedCaseInsensitiveContains("skipped") || title.localizedCaseInsensitiveContains("disabled")
     }
 
+    /// Whether an event is one of a step's own. "Precision lookup" reports a quick look for an exact value before the
+    /// search starts, under the checks' kind, and ticked "Semantic Grounding" before there was an answer (2026-12-24).
+    static func belongs(_ event: ThinkingEvent, to gate: VerificationGate) -> Bool {
+        guard event.kind == gate.kind || event.kind == gate.secondaryKind else { return false }
+        return !(event.kind == .verification && event.title == "Precision lookup")
+    }
+
     private func updateGateStatuses() {
         var newGates = gates
         var hasFailed = false
@@ -142,11 +148,11 @@ struct VerificationGatesOverlayView: View {
             
             let gate = newGates[i]
             
-            if let index = events.firstIndex(where: { $0.kind == gate.kind || $0.kind == gate.secondaryKind }) {
+            if let index = events.firstIndex(where: { Self.belongs($0, to: gate) }) {
                 // A step whose own event says it failed has failed (5.7): verification reports "Gates failed" and
                 // names the gates, with no warning after it, and this read it as passed.
                 if let failedOwn = events[index...].first(where: {
-                    ($0.kind == gate.kind || $0.kind == gate.secondaryKind)
+                    Self.belongs($0, to: gate)
                         && $0.title.localizedCaseInsensitiveContains("failed")
                 }) {
                     newGates[i].status = .failed(reason: failedOwn.detail ?? failedOwn.title)
@@ -158,7 +164,7 @@ struct VerificationGatesOverlayView: View {
                 
                 var nextGateIndex: Int? = nil
                 for j in (i + 1)..<newGates.count {
-                    if let idx = events.firstIndex(where: { $0.kind == newGates[j].kind || $0.kind == newGates[j].secondaryKind }) {
+                    if let idx = events.firstIndex(where: { Self.belongs($0, to: newGates[j]) }) {
                         nextGateIndex = idx
                         break
                     }
@@ -191,7 +197,7 @@ struct VerificationGatesOverlayView: View {
         // warning after a skipped step still fails the gate it fails (refuting review, 2026-11-10).
         for i in newGates.indices where newGates[i].status == .passed {
             let gate = newGates[i]
-            let ownEvents = events.filter { $0.kind == gate.kind || $0.kind == gate.secondaryKind }
+            let ownEvents = events.filter { Self.belongs($0, to: gate) }
             if !ownEvents.isEmpty, ownEvents.allSatisfy({ Self.saysSkipped($0.title) }) {
                 newGates[i].status = .skipped
             }
@@ -210,6 +216,7 @@ struct GateRowView: View {
         HStack(spacing: DSSpacing.sm) {
             statusIcon
                 .frame(width: 14, height: 14)
+                .accessibilityHidden(true)
             
             Text("Gate \(gate.id): \(gate.title)")
                 .scaledFont(size: 10, weight: .medium, design: .monospaced)
@@ -226,6 +233,9 @@ struct GateRowView: View {
                     .transition(.blurReplace)
             }
         }
+        // The symbols read as "selected" and "Close" on their own, so VoiceOver gets the state in a word (2026-12-24).
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(statusWord)
         // Each check is felt as it lands: a tick when it passes, an error when it fails (5.8).
         .onChange(of: gate.status) { oldValue, newValue in
             if newValue == .passed && oldValue != .passed {
@@ -241,6 +251,16 @@ struct GateRowView: View {
         return false
     }
     
+    private var statusWord: String {
+        switch gate.status {
+        case .pending: return "Waiting"
+        case .processing: return "Running"
+        case .passed: return "Passed"
+        case .skipped: return "Skipped"
+        case .failed: return "Failed"
+        }
+    }
+
     @ViewBuilder
     private var statusIcon: some View {
         switch gate.status {

@@ -50,7 +50,9 @@ struct ChatResponseDetailsView: View {
                     // Source Fidelity Status Card
                     SourceFidelityStatus(
                         level: fidelityLevel,
-                        score: averageFidelityScore > 0 ? averageFidelityScore : nil
+                        score: averageFidelityScore > 0 ? averageFidelityScore : nil,
+                        detail: SourceFidelityStatus.detail(
+                            for: fidelityLevel, claims: structuredAnswer?.claims ?? [], gaveNoAnswer: origin == .noAnswer)
                     )
                     .padding(.horizontal, DSSpacing.md)
 
@@ -245,8 +247,13 @@ struct ChatResponseDetailsView: View {
         return retrievedChunks.map(\.similarityScore).reduce(0, +) / Float(retrievedChunks.count)
     }
 
+    private var origin: AnswerOrigin {
+        AnswerOrigin.of(metadata, structuredAnswer: structuredAnswer, hasPassages: !retrievedChunks.isEmpty)
+    }
+
     private var fidelityLevel: SourceFidelityStatus.FidelityLevel {
-        SourceFidelityStatus.FidelityLevel.from(
+        if origin == .noAnswer { return .insufficientEvidence }
+        return SourceFidelityStatus.FidelityLevel.from(
             VerificationOutcome.from(gatingDecision: metadata.gatingDecision, claims: structuredAnswer?.claims ?? []))
     }
 
@@ -254,7 +261,9 @@ struct ChatResponseDetailsView: View {
     // MARK: - Verification Hero
 
     private var verificationStatus: VerificationInfo {
-        VerificationInfo.from(gatingDecision: metadata.gatingDecision, claims: structuredAnswer?.claims ?? [])
+        VerificationInfo.from(
+            gatingDecision: metadata.gatingDecision, claims: structuredAnswer?.claims ?? [],
+            gaveNoAnswer: origin == .noAnswer)
     }
 
     private var verificationHero: some View {
@@ -293,6 +302,18 @@ struct ChatResponseDetailsView: View {
     // MARK: - Answer Summary Card
 
     private var executionLabel: String {
+        switch origin {
+        case .noAnswer: return "No Answer Given"
+        case .quoted: return "Quoted From Your Documents"
+        case .model: break
+        }
+        // Where it ran as the answer recorded it, which the chat's badge reads too. An older answer without a record
+        // goes by the model's name.
+        if metadata.executionReceipt != nil || metadata.executionRoute != nil,
+            let route = ResponseRouteBadgeDescriptor(metadata: metadata)
+        {
+            return route.kind == .privateCloudCompute ? "Private Cloud Compute" : "On-Device"
+        }
         let model = metadata.modelUsed
         if model.localizedCaseInsensitiveContains("private cloud") || model.localizedCaseInsensitiveContains("pcc") || model.localizedCaseInsensitiveContains("cloud compute") {
             return "Private Cloud Compute"
@@ -300,18 +321,18 @@ struct ChatResponseDetailsView: View {
         if model.localizedCaseInsensitiveContains("on-device") || model.localizedCaseInsensitiveContains("on device") {
             return "On-Device"
         }
-        if model.contains("Apple") || model.contains("Foundation") {
-            if let ttft = metadata.timeToFirstToken, ttft < 1.0 {
-                return "On-Device"
-            }
-            return "Apple Intelligence"
-        }
+        if model.contains("Apple") || model.contains("Foundation") { return "Apple Intelligence" }
         if model.contains("GGUF") { return "On-Device (GGUF)" }
         if model.contains("Agentic") { return "Multi-Session Reasoning" }
         return "AI-Generated"
     }
 
     private var executionIcon: String {
+        switch origin {
+        case .noAnswer: return "questionmark.circle"
+        case .quoted: return "text.quote"
+        case .model: break
+        }
         let label = executionLabel
         if label.contains("Cloud") { return "cloud.fill" }
         if label.contains("On-Device") { return "iphone" }
@@ -452,7 +473,7 @@ struct ChatResponseDetailsView: View {
                     HStack(spacing: 0) {
                         summaryStatItem(value: "\(structuredAnswer.claims.count)", label: "claims", icon: "text.quote", color: .indigo)
                         summaryStatItem(value: "\(structuredAnswer.evidence.count)", label: "evidence", icon: "doc.on.doc.fill", color: .blue)
-                        summaryStatItem(value: "\(structuredAnswer.missing.count)", label: "gaps", icon: "questionmark.circle.fill", color: structuredAnswer.missing.isEmpty ? .green : .orange)
+                        summaryStatItem(value: "\(structuredAnswer.gapsBesideFactCheck.count)", label: "gaps", icon: "questionmark.circle.fill", color: structuredAnswer.gapsBesideFactCheck.isEmpty ? .green : .orange)
                     }
 
                     if !structuredAnswer.claims.isEmpty {
@@ -476,7 +497,7 @@ struct ChatResponseDetailsView: View {
                                                 .clipShape(Capsule())
                                         }
 
-                                        Text("Evidence: \(claim.evidenceIds.count) • Confidence: \(Int(claim.confidence * 100))%")
+                                        Text(Self.claimFigures(claim))
                                             .scaledFont(size: 11)
                                             .monospacedDigit()
                                             .foregroundStyle(DSColors.secondaryText)
@@ -495,12 +516,12 @@ struct ChatResponseDetailsView: View {
                         }
                     }
 
-                    if !structuredAnswer.missing.isEmpty {
+                    if !structuredAnswer.gapsBesideFactCheck.isEmpty {
                         VStack(alignment: .leading, spacing: DSSpacing.xs) {
                             Text("Open Gaps")
                                 .scaledFont(size: 11, weight: .semibold)
                                 .foregroundStyle(DSColors.secondaryText)
-                            ForEach(Array(structuredAnswer.missing.prefix(2).enumerated()), id: \.offset) { _, item in
+                            ForEach(Array(structuredAnswer.gapsBesideFactCheck.prefix(2).enumerated()), id: \.offset) { _, item in
                                 Text(item)
                                     .scaledFont(size: 12)
                                     .foregroundStyle(DSColors.secondaryText)
@@ -557,7 +578,11 @@ struct ChatResponseDetailsView: View {
                 .scaledFont(size: 14, weight: .medium)
                 .foregroundStyle(DSColors.secondaryText)
 
-            Text("This response was generated from general knowledge")
+            Text(
+                origin == .noAnswer
+                    ? "No passages matched the question, so no answer was given"
+                    : "This response was generated from general knowledge"
+            )
                 .scaledFont(size: 12)
                 .foregroundStyle(DSColors.secondaryText)
                 .multilineTextAlignment(.center)
@@ -700,7 +725,7 @@ struct ChatResponseDetailsView: View {
                     PerfMetricRow(label: "Embeddings", value: provider)
                 }
                 if let decision = ConversationContextRules.shownGatingDecision(metadata.gatingDecision) {
-                    PerfMetricRow(label: "Verification", value: VerificationInfo.from(gatingDecision: decision, claims: structuredAnswer?.claims ?? []).title)
+                    PerfMetricRow(label: "Verification", value: VerificationInfo.from(gatingDecision: decision, claims: structuredAnswer?.claims ?? [], gaveNoAnswer: origin == .noAnswer).title)
                 }
                 if metadata.usedAgenticMode {
                     PerfMetricRow(label: "Reasoning", value: "Multi-Session Agentic")
@@ -716,6 +741,14 @@ struct ChatResponseDetailsView: View {
             RoundedRectangle(cornerRadius: DSCorners.card, style: .continuous)
                 .fill(DSColors.surface)
         )
+    }
+
+    /// The small line under a claim. One with no support shows no evidence count, as on the chat's card (5.9.1): the
+    /// passages behind it are the ones it was checked against and not found in.
+    static func claimFigures(_ claim: StructuredAnswer.Claim) -> String {
+        let confidence = "Confidence: \(Int(claim.confidence * 100))%"
+        guard claim.verificationVerdict != .unsupported else { return confidence }
+        return "Evidence: \(claim.evidenceIds.count) • \(confidence)"
     }
 
     private func claimVerificationTitle(_ verdict: StructuredAnswer.Claim.VerificationVerdict) -> String {
@@ -752,6 +785,23 @@ struct ChatResponseDetailsView: View {
     }
 }
 
+extension VerificationOutcome {
+    /// Why an answer the app showed reads unverified: the checks that failed, by name (2026-12-24). Only a partly
+    /// verified answer named them, so "Could Not Verify" never said what went wrong.
+    nonisolated static func notSupportedSummary(gatingDecision: String?) -> String {
+        var parts = ["The response couldn't be fully verified against your documents. Take it with a grain of salt."]
+        let failed = failedChecks(in: gatingDecision)
+        if !failed.isEmpty {
+            let checks = failed.count == 1 ? "One check" : "\(failed.count) checks"
+            parts.append("\(checks) didn't pass: " + failed.joined(separator: "; ") + ".")
+        }
+        if (gatingDecision ?? "").lowercased().contains("answers:none") {
+            parts.append("It may not answer the question you asked.")
+        }
+        return parts.joined(separator: " ")
+    }
+}
+
 // MARK: - Verification Info Model
 
 private struct VerificationInfo {
@@ -768,12 +818,19 @@ private struct VerificationInfo {
     /// One reading of the gating string for the bubble and this sheet (`VerificationOutcome`).
     /// Before 5.6 a missing string read "Verified Response: Answer passed all quality checks", and
     /// so did `unverified:<gates>` and `verification_skipped`.
-    static func from(gatingDecision: String?, claims: [StructuredAnswer.Claim] = []) -> VerificationInfo {
-        switch VerificationOutcome.from(gatingDecision: gatingDecision, claims: claims) {
+    static func from(
+        gatingDecision: String?, claims: [StructuredAnswer.Claim] = [], gaveNoAnswer: Bool = false
+    ) -> VerificationInfo {
+        var outcome = VerificationOutcome.from(gatingDecision: gatingDecision, claims: claims)
+        // Too few strong passages for the library's own rule: nothing was answered, so nothing is partly verified.
+        if gaveNoAnswer, outcome == .partial { outcome = .lowConfidence }
+        switch outcome {
         case .noSources:
             return VerificationInfo(
                 title: "No Sources Available",
-                subtitle: "No matching documents were found for this question. The response may use general knowledge.",
+                subtitle: gaveNoAnswer
+                    ? "Nothing in this library matched the question, so no answer was given."
+                    : "No matching documents were found for this question. The response may use general knowledge.",
                 icon: "questionmark.circle.fill",
                 color: .secondary,
                 level: .noSources
@@ -781,7 +838,9 @@ private struct VerificationInfo {
         case .notSupported:
             return VerificationInfo(
                 title: "Could Not Verify",
-                subtitle: "The response couldn't be fully verified against your documents. Take it with a grain of salt.",
+                subtitle: gaveNoAnswer
+                    ? "No answer was given, because it couldn't be verified against your documents."
+                    : VerificationOutcome.notSupportedSummary(gatingDecision: gatingDecision),
                 icon: "xmark.shield.fill",
                 color: .red,
                 level: .unverified
@@ -789,7 +848,9 @@ private struct VerificationInfo {
         case .lowConfidence:
             return VerificationInfo(
                 title: "Low Confidence",
-                subtitle: "The source documents had limited relevance. The answer may be incomplete or approximate.",
+                subtitle: gaveNoAnswer
+                    ? "No answer was given, because the passages found didn't match the question well enough."
+                    : "The source documents had limited relevance. The answer may be incomplete or approximate.",
                 icon: "exclamationmark.triangle.fill",
                 color: .orange,
                 level: .lowConfidence
@@ -805,7 +866,7 @@ private struct VerificationInfo {
         case .supported:
             return VerificationInfo(
                 title: "Verified Response",
-                subtitle: "This answer is well-supported by your documents and passed quality verification.",
+                subtitle: "This answer passed its checks against your documents.",
                 icon: "checkmark.shield.fill",
                 color: .green,
                 level: .verified
@@ -813,7 +874,9 @@ private struct VerificationInfo {
         case .notChecked:
             return VerificationInfo(
                 title: "Not Checked",
-                subtitle: "No verification check ran on this answer. Open the sources below to check it against your documents.",
+                subtitle: gaveNoAnswer
+                    ? "No answer was given, so there was nothing to check."
+                    : "No verification check ran on this answer. Open the sources below to check it against your documents.",
                 icon: "shield.slash",
                 color: .secondary,
                 level: .notChecked

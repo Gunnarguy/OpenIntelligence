@@ -30,7 +30,7 @@ final class ShortcutsSystemTests: XCTestCase {
         let answer = Self.answer
         await MainActor.run {
             let app = XCUIApplication()
-            app.launchArguments += ["--uitest-stand-in-model"]
+            app.launchArguments += ["-uiTesting", "YES", "--uitest-stand-in-model"]
             app.launchEnvironment["UITEST_STAND_IN_ANSWER"] = answer
             app.launch()
         }
@@ -169,19 +169,15 @@ final class ShortcutsSystemTests: XCTestCase {
         XCTAssertTrue(annotations.contains { $0.entity == note }, "no annotation names the open note")
     }
 
-    /// Spotlight finds the note by a word in it (roadmap row 3f449a74d54f81beadd4f8e3dcaf38f5), as the system's own
-    /// search reads the app's index. Waits up to a minute for the index.
+    /// Spotlight finds the note by its name (roadmap row 3f449a74d54f81beadd4f8e3dcaf38f5), in the Home Screen's own
+    /// search. Through 5.9 this asked Apple's `spotlightQuery`, which returns app items, and from 5.9.1 a document's entry
+    /// carries none (`SpotlightIndexService.documentItem`). Waits up to three minutes for the index.
     func testSpotlightFindsTheNoteByItsName() async throws {
-        let (name, note) = try await addNote()
-        let documents = definitions.entities["OIDocumentEntity"]
-        var found: [AnyAppEntity] = []
-        for _ in 0..<30 {
-            found = try await documents.spotlightQuery(name)
-            if found.contains(note) { break }
-            try await Task.sleep(for: .seconds(2))
-        }
-        print("SPOTLIGHT \(found.count) result(s) for \(name)")
-        XCTAssertTrue(found.contains(note), "Spotlight did not return \(name)")
+        let (name, _) = try await addNote()
+        let rows = try await HomeScreenSearch.rowsListed(for: name)
+        print("SPOTLIGHT \(rows) row(s) for \(name)")
+        XCTAssertGreaterThan(rows, 0, "the Home Screen's search did not list \(name)")
+        await MainActor.run { XCUIApplication().activate() }
     }
 
     /// "Delete Documents" with the app open (roadmap row 3f449a74d54f812f8a5aef4f34c9aa97): it asks first, the

@@ -212,7 +212,8 @@ extension DocumentProcessor {
             }
         } // end outer batch (progress reporting)
 
-        return await assembleStructuredExtractionResult(results: &results, pageCount: pageCount, pdfDocument: pdfDocument)
+        return await assembleStructuredExtractionResult(
+            results: &results, pageCount: pageCount, pdfDocument: pdfDocument, pages: startPageIdx..<max(startPageIdx, endPageIdx + 1))
     }
 
     /// Step A6: takes one sub-batch of pages through render (or checkpoint load), layout detection, structured parsing and its checkpoints, and adds its results.
@@ -232,10 +233,7 @@ extension DocumentProcessor {
         for pageIndex in subBatchIndices {
             // 1. Check if checkpoint exists on disk
             let checkpointURL = checkpointDir.appendingPathComponent("page_\(pageIndex).json")
-            if FileManager.default.fileExists(atPath: checkpointURL.path),
-               let data = try? Data(contentsOf: checkpointURL),
-               let checkpoint = try? JSONDecoder().decode(IngestionCheckpointPage.self, from: data) {
-                    
+            if let checkpoint = Self.savedPage(at: checkpointURL) {
                 loadCheckpointedPage(pageIndex: pageIndex, checkpoint: checkpoint, results: &results, batchRenderData: &batchRenderData)
                 continue
             }
@@ -607,10 +605,30 @@ extension DocumentProcessor {
                         let pageHasStructuredTables = elementsToUse.contains { structuredElement in
                             structuredElement.elementType == "table"
                         } || !renderData.layoutTables.isEmpty
+                        // Where Vision found no table, the words are those of the layout tables that will be stored.
+                        let visionTables = elementsToUse.filter { $0.elementType == "table" }
+                        let storedTableTexts = visionTables.isEmpty
+                            ? self.preferredElementsWithLayoutTables(
+                                existingElements: [], layoutTables: renderData.layoutTables, pageNumber: pageNumber
+                            ).elements.map { $0.text }
+                            : visionTables.map { $0.textForEmbedding }
+                        let tableWords: Set<String>? = pageHasStructuredTables
+                            ? Set(storedTableTexts.flatMap { Self.wordsForTableCheck($0) })
+                            : nil
                         var usedLayoutForParagraph = false
 
+                        // Which paragraph lines are at the page's edge, where a line that is only a number is a page number.
+                        // A number whose box is in the body of the page is not one.
+                        let bodyNumbers = structuredContent.effectiveBodyNumbers
+                        let edgeLines = OCRConfiguration.pageEdgeLineCounts(
+                            ofParts: elementsToUse.map {
+                                Self.pageEdgeElementTypes.contains($0.elementType) ? $0.textForEmbedding : ""
+                            }
+                        ).enumerated().map { bodyNumbers.contains($0.offset) ? (head: 0, tail: 0) : $0.element }
+                        let paragraphTexts = elementsToUse.filter { $0.elementType == "paragraph" }.map { $0.textForEmbedding }
+
                         // Convert structured elements to wrappers and count types
-                        for element in elementsToUse {
+                        for (element, elementEdgeLines) in zip(elementsToUse, edgeLines) {
                             let isAtomic = element.elementType == "table" || element.elementType == "list"
 
                             var entities: [(type: String, value: String)] = []
@@ -642,7 +660,7 @@ extension DocumentProcessor {
                                     // this page kept its header while every table page lost it, and with the header on
                                     // one page only the cross-page rule no longer saw it repeat.
                                     let layoutWithoutMargins = Self.withoutLines(layout, matching: structuredContent.marginalTexts)
-                                    elements.append(StructuredElementWrapper(
+                                    var wholePage = StructuredElementWrapper(
                                         text: layoutWithoutMargins.trimmingCharacters(in: .whitespacesAndNewlines),
                                         elementType: "paragraph",
                                         pageNumber: pageNumber,
@@ -650,16 +668,19 @@ extension DocumentProcessor {
                                         detectedEntities: [],
                                         tableData: nil,
                                         listItems: nil
-                                    ))
+                                    )
+                                    wholePage.isWholePage = true
+                                    elements.append(wholePage)
                                     usedLayoutForParagraph = true
                                 }
                                 continue  // Skip Vision's paragraph
                             }
 
+                            var storedType = element.elementType
                             let sanitizedText: String?
                             switch element {
                             case .title(let text, _):
-                                sanitizedText = await MainActor.run {
+                                let label: String? = await MainActor.run {
                                     guard let cleaned = self.sanitizeStructuredLabel(text) else {
                                         return nil
                                     }
@@ -669,11 +690,22 @@ extension DocumentProcessor {
                                     }
                                     return cleaned
                                 }
+                                // Too long to name a section, so it is kept as text (2026-12-24). The layout text has it.
+                                var longTitle: String?
+                                if label == nil, !pageUsesHybridOverride || pageHasStructuredTables {
+                                    longTitle = await MainActor.run {
+                                        self.longPageTitleText(
+                                            text, paragraphs: paragraphTexts, pageText: trustedPageTextForTitles)
+                                    }
+                                }
+                                if longTitle != nil { storedType = "paragraph" }
+                                sanitizedText = label ?? longTitle
                             case .paragraph(let text, _):
                                 sanitizedText = await MainActor.run {
                                     self.sanitizeStructuredNarrativeText(
                                         text,
-                                        pageHasTables: pageHasStructuredTables
+                                        tableWords: tableWords,
+                                        edgeLines: elementEdgeLines
                                     )
                                 }
                             default:
@@ -686,16 +718,16 @@ extension DocumentProcessor {
                             }
 
                             // Count element types for live metrics only after text survives quality filtering.
-                            switch element.elementType {
+                            switch storedType {
                             case "table": pageTablesCount += 1
                             case "list": pageListsCount += 1
                             case "title": pageHeadersCount += 1
                             default: break
                             }
 
-                            elements.append(StructuredElementWrapper(
+                            var stored = StructuredElementWrapper(
                                 text: sanitizedText,
-                                elementType: element.elementType,
+                                elementType: storedType,
                                 pageNumber: element.pageNumber,
                                 isAtomicChunk: isAtomic,
                                 detectedEntities: entities,
@@ -703,13 +735,15 @@ extension DocumentProcessor {
                                 listItems: listItems,
                                 extractionSource: tableData == nil ? nil : "vision_document",
                                 qualityScore: tableData.map(self.tableQualityScore)
-                            ))
+                            )
+                            stored.edgesCleaned = storedType == "paragraph"
+                            elements.append(stored)
                         }
 
                         // If hybrid mode but no paragraphs were in structured content, add layout text
                         if pageUsesHybridOverride && !pageHasStructuredTables && !usedLayoutForParagraph,
                            let layout = layoutText, !layout.isEmpty {
-                            elements.append(StructuredElementWrapper(
+                            var wholePage = StructuredElementWrapper(
                                 text: Self.withoutLines(layout, matching: structuredContent.marginalTexts)
                                     .trimmingCharacters(in: .whitespacesAndNewlines),
                                 elementType: "paragraph",
@@ -718,7 +752,9 @@ extension DocumentProcessor {
                                 detectedEntities: [],
                                 tableData: nil,
                                 listItems: nil
-                            ))
+                            )
+                            wholePage.isWholePage = true
+                            elements.append(wholePage)
                         }
 
                         let preferredLayoutElements = self.preferredElementsWithLayoutTables(
@@ -1066,6 +1102,37 @@ extension DocumentProcessor {
                                 headersFound: metrics.headers
                             )
                         }
+
+                        // Plain text recognition, as where no document was found: the page was stored empty (2026-12-24).
+                        if let ocrText = try? await self.performOCR(on: pageImage), !ocrText.isEmpty {
+                            let inferredElements = self.inferredStructuredElementsForPDFPageText(ocrText, pageNumber: pageNumber)
+                            let fallbackElements = inferredElements.isEmpty
+                                ? [StructuredElementWrapper(
+                                    text: ocrText,
+                                    elementType: "paragraph",
+                                    pageNumber: pageNumber,
+                                    isAtomicChunk: false,
+                                    tableData: nil,
+                                    listItems: nil
+                                )]
+                                : inferredElements
+                            let metrics = self.structuredElementMetrics(in: fallbackElements)
+                            self.traceIngestionOutcome(
+                                pageNumber: pageNumber,
+                                path: "structured-error-fallback-ocr",
+                                chars: ocrText.count
+                            )
+                            return PageParseResult(
+                                pageIndex: pageIndex,
+                                elements: fallbackElements,
+                                pageText: ocrText,
+                                hasStructure: metrics.tables > 0 || metrics.lists > 0,
+                                usedOCR: true,
+                                tablesFound: metrics.tables,
+                                listsFound: metrics.lists,
+                                headersFound: metrics.headers
+                            )
+                        }
                         self.traceIngestionOutcome(
                             pageNumber: pageNumber,
                             path: "structured-error-empty",
@@ -1288,7 +1355,7 @@ extension DocumentProcessor {
         // ones.
         let pagesToAnalyze: [(PDFPage, Int)] = (startPageIdx...endPageIdx).compactMap { index in
             let saved = checkpointDir.appendingPathComponent("page_\(index).json")
-            guard !FileManager.default.fileExists(atPath: saved.path),
+            guard !Self.hasSavedPage(at: saved),
                 let page = pdfDocument.page(at: index)
             else { return nil }
             return (page, index + 1)
@@ -1334,6 +1401,10 @@ extension DocumentProcessor {
             batchHeaders += r.headersFound
             if r.usedOCR { batchOCR += 1 }
 
+            // A page that came back empty is not saved: it would be loaded, still empty, instead of read again when the
+            // import resumes or the document is rebuilt (2026-12-24).
+            guard Self.isWorthSaving(elements: r.elements, pageText: r.pageText) else { continue }
+
             // Save page checkpoint
             let pageIndex = r.pageIndex
             let checkpointURL = checkpointDir.appendingPathComponent("page_\(pageIndex).json")
@@ -1355,10 +1426,15 @@ extension DocumentProcessor {
         incrementMetric(tables: batchTables, lists: batchLists, headers: batchHeaders, ocrPages: batchOCR)
     }
 
+    /// Whether anything was read on a page.
+    nonisolated static func isWorthSaving(elements: [StructuredElementWrapper], pageText: String) -> Bool {
+        !elements.isEmpty || !pageText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// Steps A11 to A13: sorts the parsed pages, flattens them into elements and page texts, adds the embedded-image analysis, and assembles the result.
     /// Moved unchanged from `extractWithStructuredParsing` on 2026-11-06 (`BenchmarkRuns/2026-11-06-decomposition`).
     @available(iOS 26.0, *)
-    private func assembleStructuredExtractionResult(results: inout [DocumentProcessor.PageParseResult], pageCount: Int, pdfDocument: PDFDocument) async -> StructuredExtractionResult {
+    private func assembleStructuredExtractionResult(results: inout [DocumentProcessor.PageParseResult], pageCount: Int, pdfDocument: PDFDocument, pages: Range<Int>) async -> StructuredExtractionResult {
         // Sort by page index and aggregate results
         results.sort { $0.pageIndex < $1.pageIndex }
 
@@ -1388,7 +1464,7 @@ extension DocumentProcessor {
         // VISUAL UNDERSTANDING: Analyze embedded images, diagrams, charts
         // This enables semantic search over visual content (schematics, flowcharts, etc.)
         // ============================================================
-        let imageElements = await analyzeEmbeddedImages(pdfDocument: pdfDocument, pageCount: pageCount)
+        let imageElements = await analyzeEmbeddedImages(pdfDocument: pdfDocument, pageCount: pageCount, pages: pages)
         if !imageElements.isEmpty {
             allElements.append(contentsOf: imageElements)
             Log.info("[DocumentProcessor] Added \(imageElements.count) visual content chunks from images/diagrams", category: .ingestion)

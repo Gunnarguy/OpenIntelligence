@@ -237,6 +237,34 @@ class ImageUnderstandingService {
     /// Extract text from within an image using Vision OCR
     /// Critical for diagrams, flowcharts, and annotated technical drawings
     func extractTextFromImage(_ image: CIImage) async -> String? {
+        let textLines: [String]
+        do {
+            textLines = try await Self.recognizeLines(in: OCRHandoff(value: image))
+        } catch {
+            Log.debug("[ImageUnderstanding] Image OCR failed: \(error.localizedDescription)", category: .ingestion)
+            return nil
+        }
+
+        // Newline, not space. These are the OCR lines of a page in reading order, and
+        // joining them with a space destroys every row, column and paragraph boundary in
+        // one step: a photographed invoice's line items, dates and amounts become a single
+        // unbroken sentence. The chunker then sees one paragraph, the embedding averages
+        // the whole page, and no downstream stage can recover the structure because the
+        // information is gone before chunking runs.
+        let combinedText = textLines.joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !combinedText.isEmpty else { return nil }
+        Log.debug("[ImageUnderstanding] Extracted \(textLines.count) text elements from image", category: .ingestion)
+        return combinedText
+    }
+
+    /// Reads an image's lines in reading order on the concurrent pool, under the Vision throttle, as
+    /// `DocumentProcessor.recognizeText` does. It ran on the main actor and held it for the whole reading (2026-12-24).
+    @concurrent private nonisolated static func recognizeLines(in image: OCRHandoff<CIImage>) async throws -> [String] {
+        try await VisionOCRThrottle.perform { try Self.readLines(in: image.value) }
+    }
+
+    private nonisolated static func readLines(in image: CIImage) throws -> [String] {
         // MAXIMUM QUALITY OCR: Upscale low-res images and enhance for better recognition
         var processedImage = image
         let imageSize = image.extent.size
@@ -258,76 +286,33 @@ class ImageUnderstandingService {
             }
         }
 
-        let requestHandler = VNImageRequestHandler(ciImage: processedImage, options: [:])
+        // Stays on `VNRecognizeTextRequest` (5.7). Scanned pages are read by `RecognizeDocumentsRequest`
+        // (`StructuredDocumentParser`); this is one of the older request's remaining uses, which move to Vision's Swift
+        // `RecognizeTextRequest` together, checked against the OCR fixtures in IngestionFormatCoverageTests, not one
+        // at a time (roadmap row "Vision: DataDetection results are computed and thrown away, and VisionKit is never
+        // imported").
+        let request = VNRecognizeTextRequest()
 
-        return await withCheckedContinuation { continuation in
-            // Stays on `VNRecognizeTextRequest` (5.7). Scanned pages are read by `RecognizeDocumentsRequest`
-            // (`StructuredDocumentParser`); this is one of the older request's remaining uses, which move to Vision's Swift
-            // `RecognizeTextRequest` together, checked against the OCR fixtures in IngestionFormatCoverageTests, not one
-            // at a time (roadmap row "Vision: DataDetection results are computed and thrown away, and VisionKit is never
-            // imported").
-            let request = VNRecognizeTextRequest { request, error in
-                if let error = error {
-                    Log.debug("[ImageUnderstanding] Image OCR failed: \(error.localizedDescription)", category: .ingestion)
-                    continuation.resume(returning: nil)
-                    return
-                }
+        // Configure for maximum accuracy on potentially low-contrast diagram text
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = true
+        request.automaticallyDetectsLanguage = true
+        request.recognitionLanguages = ["en-US", "en-GB", "es-ES", "fr-FR", "de-DE"]
+        request.minimumTextHeight = 0.005  // Catch tiny labels (default is 0.03125)
+        try VNImageRequestHandler(ciImage: processedImage, options: [:]).perform([request])
 
-                guard let observations = request.results as? [VNRecognizedTextObservation] else {
-                    continuation.resume(returning: nil)
-                    return
-                }
+        // Sort observations by reading order (top-to-bottom, left-to-right)
+        let sortedObservations = (request.results ?? []).sorted { obs1, obs2 in
+            let box1 = obs1.boundingBox
+            let box2 = obs2.boundingBox
+            let lineThreshold: CGFloat = 0.05
 
-                // Sort observations by reading order (top-to-bottom, left-to-right)
-                let sortedObservations = observations.sorted { obs1, obs2 in
-                    let box1 = obs1.boundingBox
-                    let box2 = obs2.boundingBox
-                    let lineThreshold: CGFloat = 0.05
-
-                    if abs(box1.midY - box2.midY) > lineThreshold {
-                        return box1.midY > box2.midY  // Top to bottom
-                    }
-                    return box1.minX < box2.minX  // Left to right
-                }
-
-                // Extract all text
-                let textLines = sortedObservations.compactMap { observation -> String? in
-                    observation.topCandidates(1).first?.string
-                }
-
-                // Newline, not space. These are the OCR lines of a page in reading order, and
-                // joining them with a space destroys every row, column and paragraph boundary in
-                // one step: a photographed invoice's line items, dates and amounts become a single
-                // unbroken sentence. The chunker then sees one paragraph, the embedding averages
-                // the whole page, and no downstream stage can recover the structure because the
-                // information is gone before chunking runs.
-                let combinedText = textLines.joined(separator: "\n")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-
-                if combinedText.isEmpty {
-                    continuation.resume(returning: nil)
-                } else {
-                    Log.debug("[ImageUnderstanding] Extracted \(textLines.count) text elements from image", category: .ingestion)
-                    continuation.resume(returning: combinedText)
-                }
+            if abs(box1.midY - box2.midY) > lineThreshold {
+                return box1.midY > box2.midY  // Top to bottom
             }
-
-            // Configure for maximum accuracy on potentially low-contrast diagram text
-            request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = true
-            request.automaticallyDetectsLanguage = true
-            request.recognitionLanguages = ["en-US", "en-GB", "es-ES", "fr-FR", "de-DE"]
-            request.minimumTextHeight = 0.005  // Catch tiny labels (default is 0.03125)
-
-            // Limit concurrent Vision OCR to prevent Metal race conditions
-            VisionOCRThrottle.performSync {
-                do {
-                    try requestHandler.perform([request])
-                } catch {
-                    continuation.resume(returning: nil)
-                }
-            }
+            return box1.minX < box2.minX  // Left to right
         }
+        return sortedObservations.compactMap { $0.topCandidates(1).first?.string }
     }
 
     // MARK: - Context Extraction
@@ -1228,6 +1213,7 @@ class ImageUnderstandingService {
         }
 
         // OCR text (critical for labels, product names, etc.)
+        var textBlock: String?
         if let text = extractedText, !text.isEmpty {
             // Line structure is preserved here too. This used to collapse newlines to spaces a
             // second time, so even if OCR line breaks survived the join above they were destroyed
@@ -1237,6 +1223,7 @@ class ImageUnderstandingService {
                 .replacingOccurrences(of: "[ \\t]+", with: " ", options: .regularExpression)
                 .replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+            textBlock = "Text:\n\(cleanedText)"
             textParts.append("Text:\n\(cleanedText)")
         }
 
@@ -1257,7 +1244,8 @@ class ImageUnderstandingService {
             extractedText: extractedText,
             aiDescription: aiDescription,
             classificationDescription: classificationDescription,
-            structuredText: structuredText
+            structuredText: structuredText,
+            textBlock: textBlock
         )
     }
 }
@@ -1272,6 +1260,26 @@ struct StandaloneImageAnalysis: Sendable {
     let aiDescription: String?           // iOS 26+ AI description
     let classificationDescription: String? // Vision classification description
     let structuredText: String           // Combined text ready for RAG chunking
+    var textBlock: String? = nil         // The "Text:" part of `structuredText`, as it stands there
+
+    /// `structuredText` for a photo whose text `pageText` already holds: its "Text:" part keeps only the lines whose
+    /// words are not there in the same order. Both readings used to be stored whole, so a photographed page was in
+    /// the library twice (2026-12-24); a line only one of them read is still kept.
+    func text(besides pageText: String) -> String {
+        guard let textBlock else { return structuredText }
+        func words(_ text: String) -> String {
+            " " + text.lowercased().split { !($0.isLetter || $0.isNumber) }.joined(separator: " ") + " "
+        }
+        let held = words(pageText)
+        let newLines = textBlock.components(separatedBy: "\n").dropFirst().filter { line in
+            let lineWords = words(line)
+            return lineWords.contains { $0 != " " } && !held.contains(lineWords)
+        }
+        let remaining = newLines.isEmpty ? "" : "Text:\n" + newLines.joined(separator: "\n") + "\n"
+        return structuredText.replacingOccurrences(of: textBlock + "\n", with: remaining)
+            .replacingOccurrences(of: textBlock, with: remaining)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     /// Raw OCR text only (for backward compatibility)
     var ocrText: String {

@@ -66,6 +66,9 @@ struct ChatScreen: View {
         @Environment(\.macShellCommands) var macShellCommands
         /// The answer whose details the window's inspector shows.
         @State var macAnswerDetails: MacAnswerDetails?
+    #elseif os(iOS)
+        /// Which of an iPad's windows a request is for (`WindowRequests`).
+        @Environment(\.windowRequests) var windowRequests
     #endif
     /// The Mac shows the conversations in the window's sidebar, not in the slide-over panel.
     static let isMac: Bool = {
@@ -88,6 +91,13 @@ struct ChatScreen: View {
     @State private var showScrollToBottom: Bool = false
     @State var showThreadSidebar: Bool = false
     @State var messages: [ChatMessage] = []
+    /// The conversation `messages` are, in this window; nil until a library's first question is saved. The engine's
+    /// `activeThreadId` is shared by every window, so it can name a conversation another window opened.
+    @State var openThreadId: UUID? = nil
+    /// This window, to the other windows (`SavedConversation.writer`).
+    @State var windowId = UUID()
+    /// What the other windows are answering, so this one doesn't offer to ask it again.
+    @ObservedObject var questionsBeingAnswered = QuestionsBeingAnswered.shared
     @State var didSeedScreenshotDemo: Bool = false
     #if DEBUG
         /// The listing's page scene: a cited passage open on its PDF page (5.7).
@@ -104,6 +114,8 @@ struct ChatScreen: View {
     @State var streamingPumpTask: Task<Void, Never>? = nil
     @State var currentQueryTask: Task<Void, Never>? = nil  // Track current query for cancellation
     @State var currentQuerySessionId: UUID? = nil
+    /// Attached files being imported before their question is asked. Stop cancels it, so the question is not sent.
+    @State var attachmentImportTask: Task<Void, Never>? = nil
     /// The library the answer in progress belongs to, which is not always the active one: an
     /// answer keeps running after the person switches library.
     @State var currentQueryContainerId: UUID? = nil
@@ -162,9 +174,8 @@ struct ChatScreen: View {
     // Cloud consent prompt state
     @State var activeCloudConsent: CloudTransmissionRecord? = nil
 
-    // Translation overlay
-    @State var translationText: String = ""
-    @State var showTranslation: Bool = false
+    /// The answer whose Translate button was tapped. The sheet is presented from this value, so it opens with that text.
+    @State var answerToTranslate: AnswerToTranslate?
 
     // WritingTools overlay
     @State var writingToolsResult: String = ""
@@ -243,6 +254,8 @@ struct ChatScreen: View {
     // it has written, for `launch.chatUsable`, `answer.start` and `answer.done`.
     static var chatFirstShownAt: Date?
     static var answersThisLaunch = 0
+    /// Set once this launch has removed the copies of attached files that a document holds.
+    static var sweptAttachmentCopies = false
 
     /// Windows or scenes in front, for `chat.appear` (5.8): with `engines`, whether two windows share one engine.
     var visibleWindowCount: Int {
@@ -263,6 +276,8 @@ struct ChatScreen: View {
     @State var followUpSuggestions: [SmartReply] = []
     @State var followUpSuggestionsTask: Task<Void, Never>? = nil
     @State var showFeedbackEmailPrompt = false
+    /// Thumbs down on an AI Hub result: the feedback prompt opens once its sheet has closed.
+    @State var asksFeedbackAfterResult = false
 
     // Speed history for sparkline graph
     @State var speedHistory: [Double] = []
@@ -275,7 +290,7 @@ struct ChatScreen: View {
 
     // Settings (synchronized with SettingsView via @AppStorage)
     @AppStorage("llmTemperature") var temperature: Double = RecommendedAnswerStyle.temperature
-    @AppStorage("llmMaxTokens") var maxTokens: Int = 512
+    @AppStorage("llmMaxTokens") var maxTokens: Int = 2048  // the default SettingsStore saves
     @AppStorage("llmTopP") var topP: Double = RecommendedAnswerStyle.topP
     // Defaults to "topK" so an upgrading user keeps the previous behaviour: the old
     // inference path in LLMService always resolved to .random(top: 40) for chat.
@@ -287,7 +302,7 @@ struct ChatScreen: View {
     @AppStorage("llmPresencePenalty") var presencePenalty: Double = 0.0
     @AppStorage("llmRepetitionPenalty") var repetitionPenalty: Double = 1.0
     @AppStorage("llmSystemPrompt") var systemPrompt: String = "You are a helpful assistant."
-    @AppStorage("llmContextLength") var contextLength: Int = 2048
+    @AppStorage("llmContextLength") var contextLength: Int = 4096
 
     /// Context tokens actually used (from audit) or estimated
     /// Uses real values from RAGService when available for accuracy

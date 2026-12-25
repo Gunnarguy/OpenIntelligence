@@ -159,12 +159,6 @@ import os
 
         // MARK: - Language Support (iOS 26+)
 
-        /// Check if the current device locale is supported by Apple Intelligence
-        var supportsCurrentLocale: Bool {
-            guard Thread.isMainThread else { return false }
-            return model.supportsLocale()
-        }
-
         /// Check if a specific locale is supported
         func supportsLocale(_ locale: Locale) -> Bool {
             guard Thread.isMainThread else { return false }
@@ -257,7 +251,7 @@ import os
 
         // MARK: - Feedback API (iOS 26+)
 
-        /// Submit feedback for the last response to help Apple improve model quality
+        /// Records feedback on the last response. Nothing is sent to Apple.
         /// Returns serialized feedback data suitable for Feedback Assistant attachment
         func logFeedback(
             sentiment: LanguageModelFeedback.Sentiment,
@@ -408,6 +402,103 @@ import os
             return fields
         }
 
+        /// The sampling, temperature and length a person's settings ask for. One function for every answer, because the
+        /// structured path passed none of them until 2026-12-24, so "Same wording each time" did not reach it.
+        static func generationOptions(for config: InferenceConfig) -> GenerationOptions {
+            // Build the sampling mode from the user's explicit choice.
+            //
+            // This used to infer it: `if topK > 0 && topK < 100` won, otherwise `topP`,
+            // otherwise nil. Every chat query passes `topK: 40` (ChatScreen), so the
+            // first branch always matched and the Top-P slider in Settings was read,
+            // threaded all the way through `InferenceConfig`, and then silently
+            // discarded. `greedy` was unreachable by the same logic.
+            //
+            // The seed is passed through on both random modes. Apple accepts one and the
+            // app never sent it, so identical inputs could not reproduce an answer.
+            let samplingMode: GenerationOptions.SamplingMode?
+            switch config.samplingStrategy {
+            case .greedy:
+                samplingMode = .greedy
+            case .topK:
+                samplingMode =
+                    config.topK > 0
+                    ? .random(top: config.topK, seed: config.seed)
+                    : nil
+            case .topP:
+                samplingMode =
+                    (config.topP > 0.0 && config.topP < 1.0)
+                    ? .random(probabilityThreshold: Double(config.topP), seed: config.seed)
+                    : nil
+            }
+
+            // Benchmark determinism override, applied here because this is the only place an
+            // `InferenceConfig` becomes `GenerationOptions` for the on-device model. There are a
+            // dozen `InferenceConfig` construction sites and overriding at each of them is the
+            // mistake this repository keeps making: a rule applied to a subset of call sites is not
+            // applied. The streamed answer and the structured one both build their options here.
+            //
+            // Without it, no two benchmark runs are comparable. A single case moved 3613, then 68,
+            // then 3357 characters across three runs whose code differences cannot explain the
+            // swing, because `samplingStrategy` defaults to `.topK` with `seed` nil. That noise is
+            // larger than most effects being measured, so it makes an A/B unreadable rather than
+            // merely imprecise.
+            //
+            // Set only by `DebugRAGValidationHarness` from launch arguments. Absent in a shipped
+            // app, where the user's own settings are authoritative.
+            let benchmarkSampling = UserDefaults.standard.string(forKey: "benchmarkSamplingStrategy")
+            let benchmarkTemperature = UserDefaults.standard.object(forKey: "benchmarkTemperature") as? Double
+            // A seed is what makes a *stochastic* run reproducible. `greedy` needs no seed and
+            // ignores temperature entirely, since it always takes the highest-probability token, so
+            // a temperature comparison run under greedy would produce identical output in both arms
+            // and a null result that means nothing. Comparing temperatures requires random sampling
+            // with the draws held fixed, which is this.
+            let benchmarkSeed = (UserDefaults.standard.object(forKey: "benchmarkSamplingSeed") as? NSNumber)
+                .map { UInt64(truncating: $0) }
+
+            var effectiveSampling = samplingMode
+            if let benchmarkSampling {
+                switch benchmarkSampling {
+                case "greedy":
+                    effectiveSampling = .greedy
+                case "topk":
+                    effectiveSampling = .random(
+                        top: config.topK > 0 ? config.topK : 40,
+                        seed: benchmarkSeed ?? config.seed
+                    )
+                case "topp":
+                    effectiveSampling = .random(
+                        probabilityThreshold: Double(config.topP > 0 ? config.topP : 0.9),
+                        seed: benchmarkSeed ?? config.seed
+                    )
+                default:
+                    break
+                }
+            }
+            let effectiveTemperature = benchmarkTemperature ?? Double(config.temperature)
+
+            if benchmarkSampling != nil || benchmarkTemperature != nil {
+                Log.debug(
+                    "[FM] Benchmark sampling override: strategy=\(benchmarkSampling ?? "<config>") "
+                        + "temperature=\(effectiveTemperature) (config had \(config.temperature))",
+                    category: .llm
+                )
+            }
+
+            #if compiler(>=6.4)
+                return GenerationOptions(
+                    samplingMode: effectiveSampling,
+                    temperature: effectiveTemperature,
+                    maximumResponseTokens: config.maxTokens > 0 ? config.maxTokens : nil
+                )
+            #else
+                return GenerationOptions(
+                    sampling: effectiveSampling,
+                    temperature: effectiveTemperature,
+                    maximumResponseTokens: config.maxTokens > 0 ? config.maxTokens : nil
+                )
+            #endif
+        }
+
         private func ensureSession(
             route: AppleFoundationModelRoute,
             systemPrompt: String? = nil,
@@ -448,14 +539,6 @@ import os
         {
             let __spGenerate = PipelineSignposts.synthesis.beginInterval("Generate")
             defer { PipelineSignposts.synthesis.endInterval("Generate", __spGenerate) }
-            // Verify the current locale is supported before generation
-            if !supportsCurrentLocale {
-                let currentLocale = Locale.current.identifier
-                Log.warning(
-                    "Current locale '\(currentLocale)' not supported by Apple Intelligence — generation may produce degraded output",
-                    category: .llm)
-            }
-
             // Force statelessness
             session = nil
 
@@ -596,98 +679,7 @@ import os
                 actualExecutionLocation = "Unknown"
             }
 
-            // Build the sampling mode from the user's explicit choice.
-            //
-            // This used to infer it: `if topK > 0 && topK < 100` won, otherwise `topP`,
-            // otherwise nil. Every chat query passes `topK: 40` (ChatScreen), so the
-            // first branch always matched and the Top-P slider in Settings was read,
-            // threaded all the way through `InferenceConfig`, and then silently
-            // discarded. `greedy` was unreachable by the same logic.
-            //
-            // The seed is passed through on both random modes. Apple accepts one and the
-            // app never sent it, so identical inputs could not reproduce an answer.
-            let samplingMode: GenerationOptions.SamplingMode?
-            switch config.samplingStrategy {
-            case .greedy:
-                samplingMode = .greedy
-            case .topK:
-                samplingMode =
-                    config.topK > 0
-                    ? .random(top: config.topK, seed: config.seed)
-                    : nil
-            case .topP:
-                samplingMode =
-                    (config.topP > 0.0 && config.topP < 1.0)
-                    ? .random(probabilityThreshold: Double(config.topP), seed: config.seed)
-                    : nil
-            }
-
-            // Benchmark determinism override, applied here because this is the only place an
-            // `InferenceConfig` becomes `GenerationOptions` for the on-device model. There are a
-            // dozen `InferenceConfig` construction sites and overriding at each of them is the
-            // mistake this repository keeps making: a rule applied to a subset of call sites is not
-            // applied. Every on-device generation passes through this line.
-            //
-            // Without it, no two benchmark runs are comparable. A single case moved 3613, then 68,
-            // then 3357 characters across three runs whose code differences cannot explain the
-            // swing, because `samplingStrategy` defaults to `.topK` with `seed` nil. That noise is
-            // larger than most effects being measured, so it makes an A/B unreadable rather than
-            // merely imprecise.
-            //
-            // Set only by `DebugRAGValidationHarness` from launch arguments. Absent in a shipped
-            // app, where the user's own settings are authoritative.
-            let benchmarkSampling = UserDefaults.standard.string(forKey: "benchmarkSamplingStrategy")
-            let benchmarkTemperature = UserDefaults.standard.object(forKey: "benchmarkTemperature") as? Double
-            // A seed is what makes a *stochastic* run reproducible. `greedy` needs no seed and
-            // ignores temperature entirely, since it always takes the highest-probability token, so
-            // a temperature comparison run under greedy would produce identical output in both arms
-            // and a null result that means nothing. Comparing temperatures requires random sampling
-            // with the draws held fixed, which is this.
-            let benchmarkSeed = (UserDefaults.standard.object(forKey: "benchmarkSamplingSeed") as? NSNumber)
-                .map { UInt64(truncating: $0) }
-
-            var effectiveSampling = samplingMode
-            if let benchmarkSampling {
-                switch benchmarkSampling {
-                case "greedy":
-                    effectiveSampling = .greedy
-                case "topk":
-                    effectiveSampling = .random(
-                        top: config.topK > 0 ? config.topK : 40,
-                        seed: benchmarkSeed ?? config.seed
-                    )
-                case "topp":
-                    effectiveSampling = .random(
-                        probabilityThreshold: Double(config.topP > 0 ? config.topP : 0.9),
-                        seed: benchmarkSeed ?? config.seed
-                    )
-                default:
-                    break
-                }
-            }
-            let effectiveTemperature = benchmarkTemperature ?? Double(config.temperature)
-
-            if benchmarkSampling != nil || benchmarkTemperature != nil {
-                Log.debug(
-                    "[FM] Benchmark sampling override: strategy=\(benchmarkSampling ?? "<config>") "
-                        + "temperature=\(effectiveTemperature) (config had \(config.temperature))",
-                    category: .llm
-                )
-            }
-
-            #if compiler(>=6.4)
-                let options = GenerationOptions(
-                    samplingMode: effectiveSampling,
-                    temperature: effectiveTemperature,
-                    maximumResponseTokens: config.maxTokens > 0 ? config.maxTokens : nil
-                )
-            #else
-                let options = GenerationOptions(
-                    sampling: effectiveSampling,
-                    temperature: effectiveTemperature,
-                    maximumResponseTokens: config.maxTokens > 0 ? config.maxTokens : nil
-                )
-            #endif
+            let options = Self.generationOptions(for: config)
 
             let responseStream: LanguageModelSession.ResponseStream<String>
             #if compiler(>=6.4)
@@ -797,7 +789,12 @@ import os
                             let now = Date()
                             let perTokenMs = now.timeIntervalSince(lastTokenTimestamp) * 1000 / Double(newTokens)
                             lastTokenTimestamp = now
-                            HardwareTelemetryReporter.reportLLMTokens(count: newTokens, tokenLatencyMs: perTokenMs)
+                            // Not for a Private Cloud Compute answer, as above: these figures are this device's.
+                            if case .privateCloudCompute = actualRoute {
+                            } else {
+                                HardwareTelemetryReporter.reportLLMTokens(
+                                    count: newTokens, tokenLatencyMs: perTokenMs)
+                            }
                         }
                     }
                 } catch let error as LanguageModelSession.GenerationError {
@@ -913,13 +910,19 @@ import os
             }
 
             if unsupportedLanguage {
-                let supportedList = supportedLanguages.prefix(5).map { $0.languageCode?.identifier ?? "?" }.joined(
-                    separator: ", ")
+                // Accents and addresses are folded only for a text Apple's detector refused (2026-12-24). A folded text
+                // folds to itself, so this resends once.
+                let foldedPrompt = sanitizeForLanguageDetection(prompt)
+                let foldedContext = context.map { sanitizeForLanguageDetection($0) }
+                if responseText.isEmpty, foldedPrompt != prompt || foldedContext != context {
+                    Log.warning("[FM] Prompt refused for its language, resending without accents", category: .llm)
+                    return try await generate(prompt: foldedPrompt, context: foldedContext, config: config)
+                }
+                // The list is this device's model's, so a refusal in the cloud names no language.
+                var supported = supportedLanguages
+                if case .privateCloudCompute = actualRoute { supported = [] }
                 throw LLMError.generationFailed(
-                    "Apple Intelligence couldn't process this query. "
-                        + "Try rephrasing with more context (e.g., 'Tell me about X' or 'What is X?'). "
-                        + "Supported languages: \(supportedList)."
-                )
+                    Self.languageRefusalMessage(for: [prompt, context ?? ""], supported: supported))
             }
 
             Log.debug("[FM] Stream complete: \(snapshotCount) snapshots, \(responseText.count) chars", category: .llm)
@@ -964,10 +967,7 @@ import os
                 }
             }
 
-            // Post-processing
-            responseText = convertInlineBulletsToProseFlow(responseText)
-            responseText = deduplicateResponse(responseText)
-            responseText = stripExcessiveBolding(responseText)
+            responseText = Self.cleanedAnswer(responseText)
 
             LLMStreamingContext.emit(text: "", isFinal: true)
             finalTokenCount = responseText.split(separator: " ").count
@@ -1073,13 +1073,6 @@ import os
             sourceCount: Int,
             mode: StructuredRAGMode = .direct
         ) async throws -> LLMResponse {
-            if !supportsCurrentLocale {
-                let currentLocale = Locale.current.identifier
-                Log.warning(
-                    "Current locale '\(currentLocale)' not supported by Apple Intelligence — structured generation may degrade",
-                    category: .llm)
-            }
-
             session = nil
             if let newPrompt = config.systemPrompt, newPrompt != currentSystemPrompt {
                 currentSystemPrompt = nil
@@ -1588,48 +1581,48 @@ import os
             return false
         }
 
+        /// The clean-up every finished answer goes through. Code blocks and tables stay as the model wrote them.
+        static func cleanedAnswer(_ text: String) -> String {
+            let taken = AnswerTextCleanup.takingOutBlocks(text)
+            let cleaned = deduplicateResponse(convertInlineBulletsToProseFlow(taken.text))
+            return stripExcessiveBolding(AnswerTextCleanup.puttingBack(taken.blocks, into: cleaned) ?? text)
+        }
+
+        /// What a person reads when the model refuses a text for its language. The refusal can be a false one, so the
+        /// language is named only when it's recognized beyond doubt and the model doesn't list it.
+        static func languageRefusalMessage(for texts: [String], supported: Set<Locale.Language>) -> String {
+            let lead = "Apple Intelligence couldn't process this query. "
+            let settings = "Settings, Model & Privacy lists the languages it answers in."
+            // Norwegian goes by three codes.
+            func code(of language: Locale.Language) -> String? {
+                guard let code = language.languageCode?.identifier else { return nil }
+                return code == "nb" || code == "nn" ? "no" : code
+            }
+            let known = Set(supported.compactMap { code(of: $0) })
+            for text in texts where !known.isEmpty {
+                let recognizer = NLLanguageRecognizer()
+                recognizer.processString(text)
+                guard let best = recognizer.languageHypotheses(withMaximum: 1).first,
+                    best.key != .undetermined, best.value >= 0.9,
+                    let found = code(of: Locale.Language(identifier: best.key.rawValue)), !known.contains(found),
+                    let name = Locale.current.localizedString(forLanguageCode: found)
+                else { continue }
+                return lead + "\(ModelErrorClassifier.unsupportedLanguageWords) \(name). " + settings
+            }
+            return lead + "Try rephrasing with more context (e.g., 'Tell me about X' or 'What is X?'). " + settings
+        }
+
         /// Removes repeated sentences/lines from LLM output.
         /// LLMs sometimes enter degenerate repetition loops where the same fact
         /// is stated 5-20 times. This strips duplicates while preserving order.
-        private func deduplicateResponse(_ text: String) -> String {
+        private static func deduplicateResponse(_ text: String) -> String {
             let lines = text.components(separatedBy: CharacterSet.newlines)
             let sentencePieces = text.components(separatedBy: CharacterSet(charactersIn: ".!?\n"))
             let hasEnoughStructure = lines.count > 3 || sentencePieces.count > 6
             guard hasEnoughStructure else { return text }
 
-            var seen: Set<String> = []
-            var result: [String] = []
-            var dedupCount = 0
             let totalNonEmpty = lines.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
-
-            for line in lines {
-                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmed.isEmpty {
-                    result.append(line)
-                    continue
-                }
-
-                // Only dedup lines that are EXACTLY identical (case-insensitive + whitespace-collapsed)
-                // Short lines (<20 chars) like bullet markers, headers get exact match only
-                let key: String
-                if trimmed.count < 20 {
-                    // Very short lines: exact match only (case-insensitive)
-                    key = trimmed.lowercased()
-                } else {
-                    // Longer lines: collapse whitespace but keep ALL words
-                    key = trimmed.lowercased()
-                        .split(separator: " ")
-                        .joined(separator: " ")
-                }
-
-                if seen.contains(key) {
-                    dedupCount += 1
-                    continue
-                }
-
-                seen.insert(key)
-                result.append(line)
-            }
+            let (result, dedupCount) = AnswerTextCleanup.droppingRepeatedLines(lines)
 
             // Safety: only reject line-dedup if it would leave fewer than 3 meaningful lines.
             // When 48/59 lines are truly identical (exact match), the 11 unique lines are the
@@ -1656,7 +1649,7 @@ import os
         }
 
         /// Removes degenerate numbered-list artifacts like "2. . 3. ." left by unstable generations.
-        private func cleanMalformedListArtifacts(in text: String) -> String {
+        private static func cleanMalformedListArtifacts(in text: String) -> String {
             var output = text
 
             // Remove standalone empty numbered lines: "2." or "2. ."
@@ -1699,7 +1692,8 @@ import os
 
             // Normalize excessive whitespace/newlines after cleanup
             output = output.replacingOccurrences(of: #"\n{3,}"#, with: "\n\n", options: .regularExpression)
-            output = output.replacingOccurrences(of: #"[ \t]{2,}"#, with: " ", options: .regularExpression)
+            // Between words only: at the start of a line it is a nested list's indentation.
+            output = output.replacingOccurrences(of: #"(?<=\S)[ \t]{2,}"#, with: " ", options: .regularExpression)
             return output.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
@@ -1708,44 +1702,8 @@ import os
         /// This removes the * markers so the text reads as natural prose.
         /// Cleans only genuinely malformed inline bullets (e.g., "situations: * Cruise Control")
         /// while preserving legitimate markdown list formatting.
-        private func convertInlineBulletsToProseFlow(_ text: String) -> String {
-            var output = text
-            var totalConverted = 0
-
-            // Pattern 1: Inline bullet "... situations: * Cruise Control"
-            // Matches ": * " or ". * " followed by a word character — these are NEVER valid markdown
-            let inlineBulletPattern = #"(?::|\.)\s\*\s(?=\w)"#
-            let inlineBulletCount =
-                (try? NSRegularExpression(pattern: inlineBulletPattern))?
-                .numberOfMatches(in: output, range: NSRange(output.startIndex..., in: output)) ?? 0
-            if inlineBulletCount >= 1 {
-                // Replace ": * Word" with ": Word" and ". * Word" with ". Word"
-                output = output.replacingOccurrences(
-                    of: #"([:.])\s\*\s"#,
-                    with: "$1 ",
-                    options: .regularExpression
-                )
-                totalConverted += inlineBulletCount
-            }
-
-            // Pattern 2: Line-start bullets — PRESERVED for legitimate markdown formatting.
-            // Only clean truly inline junk, not proper "- item\n- item" markdown lists.
-
-            // Pattern 3: Mid-sentence standalone bullets " * Word" (space-star-space-word)
-            // Only convert when preceded by non-whitespace (legitimate bullets start lines)
-            let midBulletPattern = #"(?<=\S) \* (?=[A-Z\w])"#
-            let midCount =
-                (try? NSRegularExpression(pattern: midBulletPattern))?
-                .numberOfMatches(in: output, range: NSRange(output.startIndex..., in: output)) ?? 0
-            if midCount >= 2 {
-                output = output.replacingOccurrences(of: midBulletPattern, with: ". ", options: .regularExpression)
-                totalConverted += midCount
-            }
-
-            // Clean up any double-period artifacts
-            output = output.replacingOccurrences(of: ".. ", with: ". ")
-            output = output.replacingOccurrences(of: "..", with: ".")
-
+        private static func convertInlineBulletsToProseFlow(_ text: String) -> String {
+            let (output, totalConverted) = AnswerTextCleanup.convertingInlineBullets(text)
             if totalConverted > 0 {
                 Log.info("[FM] Converted \(totalConverted) inline bullet artifacts to prose flow", category: .llm)
             }
@@ -1757,7 +1715,7 @@ import os
         /// Instead of all-or-nothing stripping, this keeps the FIRST occurrence of each
         /// unique bold phrase and removes duplicates. Caps total unique bold terms at 8.
         /// This is the universal safety net — works regardless of what the LLM produces.
-        private func stripExcessiveBolding(_ text: String) -> String {
+        private static func stripExcessiveBolding(_ text: String) -> String {
             let boldPattern = #"\*\*([^*]+?)\*\*"#
             guard let boldRegex = try? NSRegularExpression(pattern: boldPattern) else { return text }
             let matches = boldRegex.matches(in: text, range: NSRange(text.startIndex..., in: text))
@@ -1822,7 +1780,7 @@ import os
         /// Collapse sentences that share a 5+ word prefix template into one combined sentence.
         /// "X is A. X is B. X is C." → "X is A, B, or C."
         /// Catches owner-manual boilerplate where the same sentence frame is copied with different values.
-        private func collapseRepetitiveTemplates(in text: String) -> String {
+        private static func collapseRepetitiveTemplates(in text: String) -> String {
             // Sentences keep their own text and punctuation (`AnswerSentenceSplitter`). Until 5.6
             // this split on every "." and joined with ". ", which cut "$300.00" into "$300. 00",
             // and it dropped any sentence under 15 characters from the rebuilt answer.
@@ -1833,6 +1791,20 @@ import os
 
             guard rawSentences.filter({ $0.count >= 15 }).count >= 4 else { return text }
 
+            // What each sentence stands under: only sentences in one place are merged. Read by line, since the "2." of
+            // "2. Lease B" is a sentence of its own here.
+            let linePlaces = AnswerTextCleanup.places(of: text.components(separatedBy: "\n"))
+            var line = 0
+            var end = text.startIndex
+            let places = allSentences.map { sentence -> String in
+                guard let found = text.range(of: sentence, options: .literal, range: end..<text.endIndex) else {
+                    return ""
+                }
+                line += text[end..<found.upperBound].filter { $0 == "\n" }.count
+                end = found.upperBound
+                return linePlaces.indices.contains(line) ? linePlaces[line] : ""
+            }
+
             // Group sentences by their first 5 lowercased words
             var prefixGroups: [String: [Int]] = [:]
             for (i, sentence) in rawSentences.enumerated() where sentence.count >= 15 {
@@ -1840,7 +1812,7 @@ import os
                     .split(separator: " ")
                     .map(String.init)
                 guard words.count >= 5 else { continue }
-                let key = words.prefix(5).joined(separator: " ")
+                let key = places[i] + "\n\n" + words.prefix(5).joined(separator: " ")
                 prefixGroups[key, default: []].append(i)
             }
 
@@ -1907,7 +1879,7 @@ import os
         }
 
         /// Collapses contiguous repeated sentence runs (e.g., same sentence repeated 10x).
-        private func collapseRepeatedSentenceRuns(in text: String) -> String {
+        private static func collapseRepeatedSentenceRuns(in text: String) -> String {
             // Split into lines first, preserving markdown structure
             let lines = text.components(separatedBy: "\n")
             var resultLines: [String] = []
@@ -1929,7 +1901,9 @@ import os
                 if trimmed.isEmpty {
                     flushProseBuffer()
                     resultLines.append("")
-                } else if trimmed.range(of: markdownLinePattern, options: .regularExpression) != nil {
+                } else if trimmed.range(of: markdownLinePattern, options: .regularExpression) != nil
+                    || AnswerTextCleanup.headingLevel(trimmed) != nil
+                {
                     // Markdown structural line — preserve exactly, do not dedup
                     flushProseBuffer()
                     resultLines.append(line)
@@ -1943,7 +1917,7 @@ import os
         }
 
         /// Dedup only within a prose block — never across markdown structural elements
-        private func deduplicateProseBlock(_ text: String) -> String {
+        private static func deduplicateProseBlock(_ text: String) -> String {
             // Until 5.6 this matched `[^.!?\n]+[.!?]?` and joined every match with a space, repeats
             // or not, so every answer had "$300.00" rewritten as "$300. 00".
             let sentences = AnswerSentenceSplitter.sentences(in: text)
@@ -1971,7 +1945,7 @@ import os
         /// Catches paraphrased sentences like "activated when the driver presses"
         /// vs "activated by pressing" that share >65% of meaningful words.
         /// Preserves markdown structural lines (headers, bullets, code fences, block quotes).
-        private func collapseFuzzySimilarSentences(in text: String) -> String {
+        private static func collapseFuzzySimilarSentences(in text: String) -> String {
             // Common stop words to exclude from similarity comparison
             let stopWords: Set<String> = [
                 "a", "an", "the", "is", "are", "was", "were", "be", "been", "being",
@@ -2057,7 +2031,9 @@ import os
                 if trimmed.isEmpty {
                     flushProse()
                     resultParts.append("")
-                } else if trimmed.range(of: markdownLinePattern, options: .regularExpression) != nil {
+                } else if trimmed.range(of: markdownLinePattern, options: .regularExpression) != nil
+                    || AnswerTextCleanup.headingLevel(trimmed) != nil
+                {
                     flushProse()
                     resultParts.append(line)
                 } else {
@@ -2069,50 +2045,42 @@ import os
             return resultParts.joined(separator: "\n")
         }
 
-        /// If one sentence dominates the response by heavy repetition, keep first occurrence only.
-        private func trimDominantRepeatedSentence(in text: String) -> String {
-            let rawSentences = text.components(separatedBy: CharacterSet(charactersIn: ".!?\n"))
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { $0.count >= 20 }
+        /// If one sentence dominates the response by heavy repetition, keep its first copy only. Four copies in one
+        /// place are a loop, and only those are cut: a copy under another heading belongs to that heading and stays.
+        private static func trimDominantRepeatedSentence(in text: String) -> String {
+            let rawSentences = AnswerTextCleanup.longPieces(in: text)
 
             guard rawSentences.count >= 4 else { return text }
 
             var counts: [String: Int] = [:]
             var representative: [String: String] = [:]
-            for sentence in rawSentences {
+            var copies: [String: [String: Int]] = [:]
+            for (sentence, above) in rawSentences {
                 let key = normalizedSentenceKey(sentence)
+                // Source labels or numbers alone are no repeat (`AnswerSentenceSplitter.repeatKey`).
+                guard !key.isEmpty else { continue }
                 counts[key, default: 0] += 1
                 representative[key] = sentence
+                copies[key, default: [:]][above, default: 0] += 1
             }
 
-            guard let (dominantKey, dominantCount) = counts.max(by: { $0.value < $1.value }) else {
+            let looping = counts.filter { entry in
+                let most: Int = copies[entry.key]?.values.max() ?? 0
+                return most >= 4
+            }
+            guard let (dominantKey, dominantCount) = looping.max(by: { $0.value < $1.value }) else {
                 return text
             }
 
             let dominance = Double(dominantCount) / Double(rawSentences.count)
-            guard dominantCount >= 4, dominance >= 0.5 else { return text }
+            guard dominance >= 0.5, let dominantSentence = representative[dominantKey] else { return text }
 
-            let dominantSentence = representative[dominantKey] ?? ""
-            guard !dominantSentence.isEmpty else { return text }
-
-            var output = text.replacingOccurrences(
-                of: dominantSentence, with: "", options: [.caseInsensitive, .diacriticInsensitive])
-            output = output.replacingOccurrences(of: "\n\n\n", with: "\n\n")
-            output = output.trimmingCharacters(in: .whitespacesAndNewlines)
-
-            if output.isEmpty {
-                return dominantSentence + "."
-            }
-
-            return dominantSentence + ".\n\n" + output
+            let places = (copies[dominantKey] ?? [:]).filter { $0.value >= 4 }.keys
+            return AnswerTextCleanup.keepingOneCopy(of: dominantSentence, under: Set(places), in: text)
         }
 
-        private func normalizedSentenceKey(_ sentence: String) -> String {
-            sentence
-                .lowercased()
-                .replacingOccurrences(of: #"[^a-z0-9\s]"#, with: "", options: .regularExpression)
-                .split(separator: " ")
-                .joined(separator: " ")
+        private static func normalizedSentenceKey(_ sentence: String) -> String {
+            AnswerSentenceSplitter.repeatKey(sentence)
         }
     }
 

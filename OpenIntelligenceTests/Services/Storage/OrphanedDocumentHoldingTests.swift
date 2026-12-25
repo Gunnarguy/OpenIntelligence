@@ -51,12 +51,37 @@ final class OrphanedDocumentHoldingTests: XCTestCase {
         let movedAt = Date(timeIntervalSince1970: 1_800_000_000)
         let held = try XCTUnwrap(
             WorkspaceSyncService.moveOrphanedDocumentFile(try importedFile("B.pdf"), localRoot: root, now: movedAt))
+        // Not the app's own folder of kept lists, where one kept list stops every clean-up.
+        let lists = root.appendingPathComponent("UnreadableLists")
         XCTAssertEqual(
-            WorkspaceSyncService.purgeOrphanedDocumentFiles(localRoot: root, now: movedAt.addingTimeInterval(29 * 86_400)), 0)
+            WorkspaceSyncService.purgeOrphanedDocumentFiles(
+                localRoot: root, now: movedAt.addingTimeInterval(29 * 86_400), unreadableLists: lists), 0)
         XCTAssertTrue(FileManager.default.fileExists(atPath: held.path))
         XCTAssertEqual(
-            WorkspaceSyncService.purgeOrphanedDocumentFiles(localRoot: root, now: movedAt.addingTimeInterval(31 * 86_400)), 1)
+            WorkspaceSyncService.purgeOrphanedDocumentFiles(
+                localRoot: root, now: movedAt.addingTimeInterval(31 * 86_400), unreadableLists: lists), 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: held.path))
+    }
+
+    /// A file set aside may belong to a document in a list that couldn't be read in full (found 2026-12-24).
+    func testAHeldFileStaysWhileAnUnreadableListIsKept() throws {
+        let movedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let later = movedAt.addingTimeInterval(31 * 86_400)
+        let held = try XCTUnwrap(
+            WorkspaceSyncService.moveOrphanedDocumentFile(try importedFile("C.pdf"), localRoot: root, now: movedAt))
+        let lists = root.appendingPathComponent("UnreadableLists")
+        for list in ["documents_metadata.json", "ingestion_queue.json"] {
+            let url = root.appendingPathComponent(list)
+            XCTAssertTrue(WorkspaceSyncService.listsWereReadInFull(localRoot: root, keptIn: lists))
+            XCTAssertTrue(try UnreadableList.entries(Document.self, in: Data(#"[{"id": 7}]"#.utf8), of: url, keepingIn: lists).isEmpty)
+            XCTAssertFalse(WorkspaceSyncService.listsWereReadInFull(localRoot: root, keptIn: lists), list)
+            XCTAssertEqual(
+                WorkspaceSyncService.purgeOrphanedDocumentFiles(localRoot: root, now: later, unreadableLists: lists), 0)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: held.path))
+            try FileManager.default.removeItem(at: lists)
+        }
+        XCTAssertEqual(
+            WorkspaceSyncService.purgeOrphanedDocumentFiles(localRoot: root, now: later, unreadableLists: lists), 1)
     }
 
     func testPurgingWithNoHoldingFolderDoesNothing() {

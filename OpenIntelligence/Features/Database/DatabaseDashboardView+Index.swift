@@ -40,8 +40,8 @@ extension DatabaseDashboardView {
                         )
 
                         IndexStatCard(
-                            title: "Compression",
-                            value: String(format: "%.0f%%", indexInfo.compressionRatio * 100),
+                            title: "Bytes per Character",
+                            value: String(format: "%.2f", indexInfo.compressionRatio),
                             icon: "arrow.down.right.and.arrow.up.left",
                             color: compressionColor(indexInfo.compressionRatio)
                         )
@@ -99,7 +99,7 @@ extension DatabaseDashboardView {
             } content: {
 
                 if topTerms.isEmpty {
-                    Text("No vocabulary data yet. Add documents to populate.")
+                    Text("No words yet. Add a document and its words are counted here.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(DSSpacing.lg)
@@ -251,12 +251,11 @@ extension DatabaseDashboardView {
                             Text(table.name)
                                 .font(.caption)
                             Spacer()
+                            // No size here: `estimatedSize` is half the file for one table and 200 bytes a row for the
+                            // other, not a reading (2026-12-24).
                             Text("\(table.rowCount) rows")
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
-                            Text("~\(formatBytes(table.estimatedSize))")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(DSColors.accent)
                         }
                     }
                 }
@@ -271,9 +270,8 @@ extension DatabaseDashboardView {
 
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: DSSpacing.md) {
                         DiagnosticCard(label: "Latency", value: String(format: "%.2f ms", metrics.queryLatencyMs), icon: "clock.fill", color: .accentColor)
-                        DiagnosticCard(label: "Docs Scanned", value: "\(metrics.documentsScanned)", icon: "doc.text.magnifyingglass", color: .accentColor)
+                        DiagnosticCard(label: "Docs in Scope", value: "\(metrics.documentsScanned)", icon: "doc.text.magnifyingglass", color: .accentColor)
                         DiagnosticCard(label: "Results", value: "\(metrics.resultsReturned)", icon: "list.bullet", color: .accentColor)
-                        DiagnosticCard(label: "Index Hits", value: "\(metrics.indexHits)", icon: "target", color: .accentColor)
                     }
                 }
             }

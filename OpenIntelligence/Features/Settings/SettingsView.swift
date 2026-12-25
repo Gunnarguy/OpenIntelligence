@@ -25,17 +25,14 @@ struct SettingsView: View {
     @EnvironmentObject var entitlementStore: EntitlementStore
     @EnvironmentObject var workspaceSyncService: WorkspaceSyncService
     @Environment(\.openURL) var openURL
-    @Environment(\.dynamicTypeSize) var dynamicTypeSize
 
     // Note: SystemStateMonitor moved to LiveSystemMonitorWrapper to avoid full-view redraws
 
     @State var deviceCapabilities = DeviceCapabilities()
-    @State var pipelineStages: [ModelPipelineStage] = []
     @State var settingsSearch = ""
     @State var showModelConfiguration = false
     @State var showPlanSheet = false
     @State var planEntryPoint: PlanUpgradeEntryPoint = .settings
-    @State private var showAdvancedGeneration = false
     @State var isRefreshingSharedWorkspace = false
     @State var sharedWorkspaceRefreshMessage: String?
     @State var pccCapability: FoundationModelCapabilitySnapshot?
@@ -62,11 +59,7 @@ struct SettingsView: View {
     }
 
     var localOnlyLibraryCount: Int {
-        max(containerService.containers.count - iCloudLibraryCount, 0)
-    }
-
-    private var activeLibrary: KnowledgeContainer? {
-        containerService.activeContainer
+        containerService.containers.filter { $0.syncMode != .iCloudShared && !containerService.isGuideLibrary($0.id) }.count
     }
 
     var hasICloudSyncAccess: Bool {
@@ -94,18 +87,16 @@ struct SettingsView: View {
         .onAppear {
             deviceCapabilities = RAGService.checkDeviceCapabilities()
             entitlementStore.refreshTransientState()
-            updatePipelineStages()
             Task { await TourContext.settingsOpened.donate() }
         }
         .task { await refreshPCCCapability() }
-        .onChange(of: settings.selectedModel) { _, _ in
-            updatePipelineStages()
-        }
     }
 
 
     // MARK: - Stored properties of the extension files (5.8 split: a property must stay in the class)
     @State var gpuProfile: GPUExecutionProfile = DeviceCapabilityService.shared.gpuExecutionProfile
+    /// The stored profile, watched so the page follows a change made elsewhere; `gpuProfile` is what it draws.
+    @AppStorage(DeviceCapabilityService.gpuProfileDefaultsKey) var storedGPUProfile = ""
 }
 
 // MARK: - Bundle Extension

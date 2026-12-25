@@ -62,6 +62,12 @@ public struct FoundationModelTokenBudget: Sendable {
         #if DEBUG
         if let forced = onDeviceContextSizeOverrideForTesting { return forced }
         #endif
+        // Asked first: below 27 the window can read 4,096 with no model on the device (2026-12-24).
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, macOS 26.0, *) {
+            guard case .available = SystemLanguageModel.default.availability else { return nil }
+        }
+        #endif
         let size = liveOnDeviceContextSize
         return size > 0 ? size : nil
     }

@@ -67,7 +67,7 @@ extension DatabaseDashboardView {
                             color: .accentColor
                         )
                         QuickStat(
-                            value: "\(topTerms.count)",
+                            value: indexInfo.map { formatLargeNumber($0.uniqueTerms) } ?? "…",
                             label: "Unique Terms",
                             icon: "textformat.abc",
                             color: .accentColor
@@ -131,12 +131,13 @@ extension DatabaseDashboardView {
 
     /// The Maintenance section's findings in one row, with the way there (2026-11-16). It judged the keyword file alone
     /// ("Index Check", "Unused Space", "Write Log") and suggested Optimize for any unused space at all; it now reads the
-    /// same checks as Maintenance, including whether each library can be searched by meaning.
+    /// same checks as Maintenance, including whether each library can be searched by meaning. Unused space has its own
+    /// chip and doesn't change the badge, as in Maintenance: through 5.9 it said "Needs attention" here and "Healthy" there.
     private func databaseHealthCard(_ diag: SQLiteFullTextService.DeepDiagnostics) -> some View {
         let keywordOK = keywordIndexProblem == nil
         let meaningOK = maintenanceLibraries.allSatisfy { !ragService.librariesNeedingIndexRebuild.contains($0.id) }
         let reclaimOK = !reclaimIsWorthIt(reclaimableBytes)
-        let healthy = keywordOK && meaningOK && reclaimOK
+        let healthy = keywordOK && meaningOK
         return DatabaseCard(
             icon: healthy ? "checkmark.seal.fill" : "exclamationmark.triangle.fill", title: "Health", caption: scopeSubtitle
         ) {
@@ -162,7 +163,7 @@ extension DatabaseDashboardView {
                 withAnimation(DSAnimations.snappySpring) { selectedSection = .maintenance }
             } label: {
                 Label(
-                    healthy ? "Details in Maintenance" : "See what to run in Maintenance",
+                    healthy && reclaimOK ? "Details in Maintenance" : "See what to run in Maintenance",
                     systemImage: "wrench.and.screwdriver")
                     .font(.caption)
             }
@@ -349,8 +350,8 @@ extension DatabaseDashboardView {
                         icon: "slider.horizontal.3",
                         title: settings.showTechnicalDetails ? "Adaptive Chunking" : "Passage Length",
                         description: settings.showTechnicalDetails
-                            ? "On Auto, each import sets the chunk plan from a scan of the new document (recommendChunkingPlan)"
-                            : "On Auto, each document added gets passages sized for its kind of text"
+                            ? "On Auto, each import sets the chunk plan from a scan of the new document (recommendChunkingPlan). Its size and overlap end at \(SemanticChunker.ChunkingConfig.maxTargetSize) and \(SemanticChunker.ChunkingConfig.maxOverlap) words"
+                            : "On Auto, each document added is split in a style picked for its kind of text, into passages that aim for at most \(SemanticChunker.ChunkingConfig.maxTargetSize) words"
                     )
                     IntelligenceExplanationRow(
                         icon: "arrow.triangle.branch",

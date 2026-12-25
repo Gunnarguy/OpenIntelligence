@@ -62,6 +62,10 @@ public enum OIQueryQualityMode: String, CaseIterable, Identifiable, Sendable {
 }
 
 public struct OIEngineConfiguration: Sendable {
+    /// The folder the engine keeps its libraries, documents and keyword index in; nil is the host's Application Support.
+    /// A process uses one folder at a time: an engine made with another while the first one lives throws from its calls.
+    /// Use the same one until the process ends: the keyword index, and the words and names learned from documents, stay
+    /// in the first folder they were opened in, also for an engine made later with another.
     public var storageURL: URL?
     public var allowPrivateCloudCompute: Bool
     public var executionContext: OIExecutionContext
@@ -159,6 +163,8 @@ public struct OIIngestResult: Sendable {
 public struct OIQueryRequest: Sendable {
     public var question: String
     public var libraryName: String?
+    /// The fewest passages a Standard search looks at. A lower number than the engine's own changes nothing, and Deep
+    /// Think and Maximum ignore it.
     public var topK: Int
     public var qualityMode: OIQueryQualityMode
 
@@ -290,7 +296,10 @@ public struct OICitation: Sendable {
 public struct OIQueryResult: Sendable {
     public let answer: String
     public let citations: [OICitation]
+    /// From 0 to 1; 0 for an answer written with no passage from the library behind it.
     public let confidence: Float
+    /// Whether the engine declined to answer. Not true of an answer written with no passage behind it, which a question to
+    /// an empty library can get: that one has no citations, a `confidence` of 0 and a warning that says so.
     public let abstained: Bool
     public let warnings: [String]
     public let modelName: String
@@ -348,11 +357,27 @@ public enum OpenIntelligenceEngineError: LocalizedError, Sendable {
     }
 }
 
+/// The app's engine, for another app to import documents and ask about them.
+///
+/// It works from a checkout of the repository. The package sets its own compiler flags and depends on a package inside the
+/// checkout, so another package can't depend on it by its address. A target that uses it turns on C++ interoperability
+/// too: `.interoperabilityMode(.Cxx)` in a package, `SWIFT_OBJC_INTEROP_MODE = objcxx` in Xcode.
+///
+/// It has the free plan's limits, and there's no way to raise them: one library, "Library 1", which is there from the
+/// start, and five documents. A sixth file fails, and `OIIngestResult.warnings` says why.
 @MainActor
 public final class OIEngine {
     private let configuration: OIEngineConfiguration
     private let containerService: ContainerService
     private var ragService: RAGService?
+    /// The engines that hold the storage folder, which is one for the whole process.
+    private static var folderHolders: [FolderHolder] = []
+    private final class FolderHolder {
+        weak var engine: OIEngine?
+
+        init(_ engine: OIEngine) { self.engine = engine }
+    }
+    private let holdsItsFolder: Bool
 
     public static func availability() -> OIAvailabilityState {
         #if targetEnvironment(simulator)
@@ -388,20 +413,43 @@ public final class OIEngine {
 
     public init(configuration: OIEngineConfiguration = OIEngineConfiguration()) {
         self.configuration = configuration
-        AppSupportPaths.configureBaseDir(configuration.storageURL)
+        // Through 5.9 a second engine moved the first one's reads and writes to its own folder (2026-12-24).
+        let folder = configuration.storageURL?.standardizedFileURL
+        Self.folderHolders.removeAll { $0.engine == nil }
+        let holdsItsFolder = Self.folderHolders.allSatisfy {
+            $0.engine?.configuration.storageURL?.standardizedFileURL == folder
+        }
+        self.holdsItsFolder = holdsItsFolder
+        if holdsItsFolder {
+            AppSupportPaths.configureBaseDir(configuration.storageURL)
+            // The keyword index and the import checkpoints hold the documents' text too.
+            AppSupportPaths.configureLocalCacheDir(
+                configuration.storageURL?.appendingPathComponent("LocalCache", isDirectory: true))
+        }
         containerService = ContainerService()
+        if holdsItsFolder { Self.folderHolders.append(FolderHolder(self)) }
+    }
+
+    private func requireItsFolder() throws {
+        guard holdsItsFolder else {
+            throw OpenIntelligenceEngineError.invalidRequest(
+                "Another engine is using a different storage folder. A process can use one storage folder at a time.")
+        }
     }
 
     public func listLibraries() -> [OILibrary] {
-        containerService.containers.map(Self.makeLibrary)
+        guard holdsItsFolder else { return [] }
+        return containerService.containers.map(Self.makeLibrary)
     }
 
+    /// The library with this name. An engine holds one library, which is there from the start, so any other name throws.
     @discardableResult
     public func createLibrary(name: String) throws -> OILibrary {
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedName.isEmpty else {
             throw OpenIntelligenceEngineError.invalidRequest("Library name must not be empty.")
         }
+        try requireItsFolder()
 
         if let existing = findContainer(named: trimmedName) {
             return Self.makeLibrary(from: existing)
@@ -416,6 +464,7 @@ public final class OIEngine {
     }
 
     public func deleteLibrary(id: UUID) throws {
+        try requireItsFolder()
         guard findContainer(id: id) != nil else {
             throw OpenIntelligenceEngineError.invalidRequest("Library not found.")
         }
@@ -428,12 +477,17 @@ public final class OIEngine {
     }
 
     public func listDocuments(in libraryID: UUID) throws -> [OIDocument] {
+        try requireItsFolder()
         guard let container = findContainer(id: libraryID) else {
             throw OpenIntelligenceEngineError.invalidRequest("Library not found.")
         }
 
-        return resolvedRAGService()
-            .documents
+        // The saved list reaches `documents` a moment after the engine is made, so the first call reads it from disk.
+        let ragService = resolvedRAGService()
+        let documents =
+            ragService.hasAppliedLoadedDocuments
+            ? ragService.documents : ragService.loadDocumentsSnapshotFromDisk() ?? []
+        return documents
             .filter { $0.containerId == container.id }
             .sorted { lhs, rhs in
                 if lhs.addedAt == rhs.addedAt {
@@ -445,11 +499,12 @@ public final class OIEngine {
     }
 
     public func removeDocument(id: UUID, from libraryID: UUID) async throws {
+        try requireItsFolder()
         guard findContainer(id: libraryID) != nil else {
             throw OpenIntelligenceEngineError.invalidRequest("Library not found.")
         }
 
-        let ragService = resolvedRAGService()
+        let ragService = await ragServiceWithDocuments()
         guard let document = ragService.documents.first(where: { $0.id == id && $0.containerId == libraryID }) else {
             throw OpenIntelligenceEngineError.invalidRequest("Document not found in the specified library.")
         }
@@ -459,12 +514,26 @@ public final class OIEngine {
     }
 
     public func clearLibrary(id: UUID) async throws {
+        try requireItsFolder()
         guard let container = findContainer(id: id) else {
             throw OpenIntelligenceEngineError.invalidRequest("Library not found.")
         }
 
+        let ragService = await ragServiceWithDocuments()
         containerService.setActive(container.id)
-        try await resolvedRAGService().clearAllDocuments()
+        try await ragService.clearAllDocuments()
+    }
+
+    /// Starts a new conversation in a library, whose documents stay. The next question is answered without the earlier ones.
+    ///
+    /// Call it between questions: one still being answered is remembered when its answer is done.
+    public func startNewConversation(in libraryID: UUID) throws {
+        try requireItsFolder()
+        guard findContainer(id: libraryID) != nil else {
+            throw OpenIntelligenceEngineError.invalidRequest("Library not found.")
+        }
+        ConversationMemoryService.shared.clearMemory(for: libraryID)
+        ragService?.resetLLMSession()
     }
 
     public func cancelActiveQuery(resetSession: Bool = true) {
@@ -476,28 +545,31 @@ public final class OIEngine {
             throw OpenIntelligenceEngineError.invalidRequest("At least one document URL is required.")
         }
 
+        try requireItsFolder()
         let container = try ensureContainer(named: request.libraryName)
         return try await ingest(request, into: container.id)
     }
 
+    /// Imports files into a library and returns once each has been imported or has failed. The result's `warnings` hold a
+    /// line for each file that failed, with the reason.
+    ///
+    /// Cancelling the task stops the wait and throws `CancellationError`. Files already queued go on importing.
     public func ingest(_ request: OIIngestRequest, into libraryID: UUID) async throws -> OIIngestResult {
         guard !request.urls.isEmpty else {
             throw OpenIntelligenceEngineError.invalidRequest("At least one document URL is required.")
         }
 
+        try requireItsFolder()
         guard let container = findContainer(id: libraryID) else {
             throw OpenIntelligenceEngineError.invalidRequest("Library not found.")
         }
 
         containerService.setActive(container.id)
 
-        let result = await resolvedRAGService().ingestDocuments(request.urls, context: .userInitiated)
-        let warnings: [String]
-        if result.failureCount > 0 {
-            warnings = ["\(result.failureCount) document(s) failed during ingestion."]
-        } else {
-            warnings = []
-        }
+        let ragService = resolvedRAGService()
+        let result = await ragService.ingestDocuments(request.urls, context: .userInitiated)
+        // The wait ends early when cancelled, and what it returns counts the files still importing as failed.
+        try Task.checkCancellation()
 
         return OIIngestResult(
             importedDocuments: result.successCount,
@@ -505,8 +577,21 @@ public final class OIEngine {
             totalDocuments: result.totalCount,
             totalLibraryDocuments: containerService.documentCount(for: container.id),
             totalLibraryChunks: containerService.chunkCount(for: container.id),
-            warnings: warnings
+            warnings: Self.failureReasons(
+                in: ragService.ingestionItems, finished: result.completedIds, files: request.urls)
         )
+    }
+
+    /// A line for each file of an import that failed: its name and the reason the app shows. The queue keeps files that
+    /// failed in earlier imports, and those aren't this one's.
+    ///
+    /// `finished` is in the order of `files`. The queue's own name is the copy's, "Lease-2.pdf" for a second "Lease.pdf",
+    /// so the name comes from the file given.
+    static func failureReasons(in queue: [IngestionItem], finished: [UUID], files: [URL]) -> [String] {
+        let given = finished.count == files.count ? Dictionary(uniqueKeysWithValues: zip(finished, files)) : [:]
+        return queue.filter { finished.contains($0.id) && $0.stage == .failed }.map {
+            "\(given[$0.id]?.lastPathComponent ?? $0.filename): \($0.errorMessage ?? "It couldn't be imported.")"
+        }
     }
 
     public func query(
@@ -524,6 +609,7 @@ public final class OIEngine {
             throw OpenIntelligenceEngineError.invalidRequest("Question must not be empty.")
         }
 
+        try requireItsFolder()
         let container = try ensureContainer(named: request.libraryName)
         return try await query(
             request,
@@ -549,6 +635,7 @@ public final class OIEngine {
             throw OpenIntelligenceEngineError.invalidRequest("Question must not be empty.")
         }
 
+        try requireItsFolder()
         guard let container = findContainer(id: libraryID) else {
             throw OpenIntelligenceEngineError.invalidRequest("Library not found.")
         }
@@ -571,10 +658,12 @@ public final class OIEngine {
         }
 
         let ragService = resolvedRAGService()
+        let deliveredSteps = DeliveredSteps(ragService.thinkingEvents)
         let progressTask = makeProgressMonitor(
             for: ragService,
             handler: progressHandler,
-            libraryName: container.name
+            libraryName: container.name,
+            deliveredSteps: deliveredSteps
         )
         defer { progressTask?.cancel() }
 
@@ -588,8 +677,13 @@ public final class OIEngine {
         )
 
         let citations = buildCitations(from: response)
-        let abstained = response.structuredAnswer?.refuse ?? false
-        let warnings = response.qualityWarnings + (response.structuredAnswer?.missing ?? [])
+        // A refusal in the model's own words is recorded only in the gating decision.
+        let abstained = ConversationContextRules.isRefusal(
+            structuredAnswer: response.structuredAnswer, gatingDecision: response.metadata.gatingDecision)
+        let usedNoDocuments = Self.answeredWithoutDocuments(response.metadata.gatingDecision)
+        let warnings =
+            (usedNoDocuments ? ["Answered without any passage from your documents."] : [])
+            + response.qualityWarnings + (response.structuredAnswer?.missing ?? [])
         let resolvedQualityMode = Self.mapQualityModeName(response.metadata.qualityModeName) ?? request.qualityMode
         let diagnostics = OIQueryDiagnostics(
             retrievedChunkCount: response.retrievedChunks.count,
@@ -606,6 +700,10 @@ public final class OIEngine {
         )
 
         if let progressHandler {
+            // What was recorded since the monitor last looked, before the event that says the question is over.
+            progressTask?.cancel()
+            await progressTask?.value
+            await deliverNewSteps(of: ragService, after: deliveredSteps, to: progressHandler)
             await progressHandler(
                 OIQueryProgressEvent(
                     phase: "Query Complete",
@@ -623,7 +721,7 @@ public final class OIEngine {
         return OIQueryResult(
             answer: response.generatedResponse,
             citations: citations,
-            confidence: response.confidenceScore,
+            confidence: usedNoDocuments ? 0 : response.confidenceScore,
             abstained: abstained,
             warnings: Array(warnings.prefix(6)),
             modelName: response.metadata.modelUsed,
@@ -631,6 +729,13 @@ public final class OIEngine {
             reasoningTrace: response.metadata.reasoningTrace ?? [],
             diagnostics: diagnostics
         )
+    }
+
+    /// Whether an answer was written with no passage behind it, whose confidence is the default 1.0.
+    static func answeredWithoutDocuments(_ gatingDecision: String?) -> Bool {
+        (gatingDecision ?? "").split(separator: ",").contains {
+            $0.trimmingCharacters(in: .whitespaces) == "no_documents"
+        }
     }
 
     private func findContainer(id: UUID) -> KnowledgeContainer? {
@@ -712,17 +817,49 @@ public final class OIEngine {
         )
     }
 
+    /// The steps a host has been given, by id. The engine empties their list on a fallback and trims it at its limit, so
+    /// a count of them missed what came after (2026-12-24).
+    @MainActor
+    private final class DeliveredSteps {
+        var ids: Set<UUID>
+
+        /// - Parameter earlier: the last question's steps, still listed when this one starts.
+        init(_ earlier: [ThinkingEvent]) {
+            ids = Set(earlier.map(\.id))
+        }
+    }
+
+    private func deliverNewSteps(
+        of ragService: RAGService, after delivered: DeliveredSteps, to handler: OIQueryProgressHandler
+    ) async {
+        for event in ragService.thinkingEvents where delivered.ids.insert(event.id).inserted {
+            await handler(
+                OIQueryProgressEvent(
+                    timestamp: event.timestamp,
+                    phase: event.kind.displayName,
+                    title: event.title,
+                    detail: event.detail,
+                    systemImage: event.kind.systemIconName,
+                    isGenerating: ragService.isLLMResponding,
+                    liveTokenCount: ragService.deepThinkLiveTokens,
+                    liveStepCount: ragService.deepThinkLiveSteps,
+                    liveConfidence: ragService.deepThinkLiveConfidence
+                )
+            )
+        }
+    }
+
     private func makeProgressMonitor(
         for ragService: RAGService,
         handler: OIQueryProgressHandler?,
-        libraryName: String
+        libraryName: String,
+        deliveredSteps: DeliveredSteps
     ) -> Task<Void, Never>? {
         guard let handler else {
             return nil
         }
 
         return Task { @MainActor in
-            var deliveredEventCount = 0
             var lastGeneratingState = false
             var lastTokenCount = -1
             var lastStepCount = -1
@@ -742,30 +879,12 @@ public final class OIEngine {
                     )
                 }
 
-                let thinkingEvents = ragService.thinkingEvents
+                await self.deliverNewSteps(of: ragService, after: deliveredSteps, to: handler)
+
                 let isGenerating = ragService.isLLMResponding
                 let liveTokenCount = ragService.deepThinkLiveTokens
                 let liveStepCount = ragService.deepThinkLiveSteps
                 let liveConfidence = ragService.deepThinkLiveConfidence
-
-                if thinkingEvents.count > deliveredEventCount {
-                    for event in thinkingEvents[deliveredEventCount...] {
-                        await handler(
-                            OIQueryProgressEvent(
-                                timestamp: event.timestamp,
-                                phase: event.kind.displayName,
-                                title: event.title,
-                                detail: event.detail,
-                                systemImage: event.kind.systemIconName,
-                                isGenerating: isGenerating,
-                                liveTokenCount: liveTokenCount,
-                                liveStepCount: liveStepCount,
-                                liveConfidence: liveConfidence
-                            )
-                        )
-                    }
-                    deliveredEventCount = thinkingEvents.count
-                }
 
                 let confidenceChanged: Bool
                 if lastConfidence.isNaN {
@@ -829,7 +948,20 @@ public final class OIEngine {
         }
 
         let ragService = RAGService(containerService: containerService)
+        // No host has the sheet that asks, and through 5.9 a question that needed an answer to it waited for good
+        // (2026-12-24). It is answered on this device; a saved Always Allow still counts.
+        ragService.consentUnavailableForThisEngine = true
         self.ragService = ragService
+        return ragService
+    }
+
+    /// The engine once its saved documents are listed, a moment after it is made. A list that cannot be read is never
+    /// applied, so the wait ends after five seconds.
+    private func ragServiceWithDocuments() async -> RAGService {
+        let ragService = resolvedRAGService()
+        for _ in 0..<100 where !ragService.hasAppliedLoadedDocuments {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
         return ragService
     }
 

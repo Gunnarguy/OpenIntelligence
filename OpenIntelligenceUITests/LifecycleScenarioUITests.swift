@@ -114,7 +114,7 @@ final class LifecycleScenarioUITests: XCTestCase {
     @MainActor
     private func launch(_ arguments: [String] = [], firstRun: Bool = false) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments += ["-showSiliconHUD", "NO"] + arguments
+        app.launchArguments += ["-uiTesting", "YES", "-showSiliconHUD", "NO"] + arguments
         app.launch()
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         for name in ["Allow", "OK"] where springboard.buttons[name].waitForExistence(timeout: firstRun ? 4 : 1) {

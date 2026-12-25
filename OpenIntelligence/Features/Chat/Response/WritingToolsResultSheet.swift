@@ -14,9 +14,7 @@ struct WritingToolsResultSheet: View {
     let onCopy: () -> Void
     let onInsertAsReply: () -> Void
     /// Called when the user rates the AI transform quality.
-    /// `true` = helpful, `false` = not helpful.
-    /// Wire to `LanguageModelSession.logFeedbackAttachment` in the calling site
-    /// once the session reference is threaded through.
+    /// `true` = helpful, `false` = not helpful, which opens the feedback email.
     var onFeedback: ((Bool) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -49,6 +47,7 @@ struct WritingToolsResultSheet: View {
 
                     // Result content — rendered with full block-level markdown
                     MarkdownText(result)
+                        .asksBeforeHiddenLinks(in: result)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                     Divider()
@@ -70,6 +69,7 @@ struct WritingToolsResultSheet: View {
                                 .clipShape(Circle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Helpful")
                         Button {
                             onFeedback?(false)
                         } label: {
@@ -81,6 +81,7 @@ struct WritingToolsResultSheet: View {
                                 .clipShape(Circle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Not helpful")
                     }
 
                     Divider()

@@ -21,13 +21,13 @@ struct OpenIntelligenceCommands: Commands {
         CommandGroup(after: .newItem) {
             Button("New Conversation") {
                 MenuCommandJournal.record("newConversation")
-                AppNavigationRequest.post(.newConversation(libraryId: nil))
+                post(.newConversation(libraryId: nil), opening: .chat)
             }
             .keyboardShortcut("n", modifiers: [.command, .shift])
 
             Button("Add Documents\u{2026}") {
                 MenuCommandJournal.record("addDocuments")
-                AppNavigationRequest.post(.addDocument)
+                post(.addDocument, opening: .documents)
             }
             .keyboardShortcut("o", modifiers: .command)
         }
@@ -46,13 +46,13 @@ struct OpenIntelligenceCommands: Commands {
         CommandMenu("Go") {
             Button("Chat") {
                 MenuCommandJournal.record("chat")
-                AppNavigationRequest.post(.chat)
+                post(.chat, opening: .chat)
             }
             .keyboardShortcut("1", modifiers: .command)
 
             Button("Documents") {
                 MenuCommandJournal.record("documents")
-                AppNavigationRequest.post(.documents)
+                post(.documents, opening: .documents)
             }
             .keyboardShortcut("2", modifiers: .command)
 
@@ -61,21 +61,19 @@ struct OpenIntelligenceCommands: Commands {
                 // the Import Queue moves to Option-Command-3 there.
                 Button("Atlas") {
                     MenuCommandJournal.record("atlas")
-                    macCommands?.areaRequest = .visualizations
+                    show(.visualizations)
                 }
                 .keyboardShortcut("3", modifiers: .command)
-                .disabled(macCommands == nil)
 
                 Button("Database") {
                     MenuCommandJournal.record("database")
-                    macCommands?.areaRequest = .database
+                    show(.database)
                 }
                 .keyboardShortcut("4", modifiers: .command)
-                .disabled(macCommands == nil)
 
                 Button("Import Queue") {
                     MenuCommandJournal.record("importQueue")
-                    AppNavigationRequest.post(.importQueue)
+                    post(.importQueue, opening: .documents)
                 }
                 .keyboardShortcut("3", modifiers: [.command, .option])
             #else
@@ -90,7 +88,7 @@ struct OpenIntelligenceCommands: Commands {
 
             Button("Find in Library\u{2026}") {
                 MenuCommandJournal.record("findInLibrary")
-                AppNavigationRequest.post(.search)
+                post(.search, opening: .documents)
             }
             .keyboardShortcut("f", modifiers: .command)
 
@@ -107,6 +105,22 @@ struct OpenIntelligenceCommands: Commands {
             .keyboardShortcut("[", modifiers: .command)
         }
     }
+
+    /// Posts what a command asks for. On a Mac the main window comes forward for it, or one is opened when only the
+    /// Settings or Atlas window is there: the command did nothing then through 5.9 (2026-12-24).
+    private func post(_ destination: AppDestination, opening screen: AppDestination) {
+        #if os(macOS)
+            MacServicesProvider.showWindowIfNoneIsOpen(link: AppLink.url(for: screen))
+        #endif
+        AppNavigationRequest.post(destination)
+    }
+
+    #if os(macOS)
+        /// Atlas and Database, which no destination names: in the window in front, or the main window comes forward.
+        private func show(_ area: ContentView.Tab) {
+            if let macCommands { macCommands.areaRequest = area } else { MacShellCommands.show(area) }
+        }
+    #endif
 }
 
 /// The menu or keyboard command that ran (5.8 journal, `menu.command`). A click and its shortcut run the same action,
@@ -132,6 +146,9 @@ enum LibrarySwitching {
         let libraries = IntentSupport.libraries()
         guard let target = target(from: libraries.activeContainerId, in: libraries.pickableContainers.map(\.id), step: step)
         else { return }
+        #if os(macOS)
+            MacServicesProvider.showWindowIfNoneIsOpen(link: AppLink.url(for: .documents))
+        #endif
         AppNavigationRequest.post(.library(target))
     }
 }

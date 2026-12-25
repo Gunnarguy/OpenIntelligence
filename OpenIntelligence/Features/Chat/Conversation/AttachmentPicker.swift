@@ -44,7 +44,8 @@ struct ChatAttachment: Identifiable, Sendable {
 
 #if os(iOS)
     struct PhotoPicker: UIViewControllerRepresentable {
-        let onImagesPicked: ([URL]) -> Void
+        /// The photos that were saved, in the order they were chosen, and how many could not be.
+        let onImagesPicked: ([URL], Int) -> Void
 
         func makeUIViewController(context: Context) -> PHPickerViewController {
             var config = PHPickerConfiguration()
@@ -75,17 +76,14 @@ struct ChatAttachment: Identifiable, Sendable {
 
                 guard !results.isEmpty else { return }
 
-                let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                let attachmentsDir = documentsPath.appendingPathComponent("ChatAttachments", isDirectory: true)
-                try? FileManager.default.createDirectory(at: attachmentsDir, withIntermediateDirectories: true)
-
-                var savedURLs: [URL] = []
+                let photos = PickedPhotos()
                 let group = DispatchGroup()
 
-                for result in results {
+                for (index, result) in results.enumerated() {
                     group.enter()
 
                     let itemProvider = result.itemProvider
+                    let filename = ChatAttachmentFiles.photoName(suggested: itemProvider.suggestedName)
 
                     // Try to get the image data
                     if itemProvider.canLoadObject(ofClass: UIImage.self) {
@@ -100,13 +98,11 @@ struct ChatAttachment: Identifiable, Sendable {
                             }
 
                             // Save as JPEG for consistent processing
-                            let filename = "photo_\(UUID().uuidString).jpg"
-                            let fileURL = attachmentsDir.appendingPathComponent(filename)
-
                             if let data = image.jpegData(compressionQuality: 0.9) {
                                 do {
+                                    let fileURL = try ChatAttachmentFiles.newURL(named: filename)
                                     try data.write(to: fileURL)
-                                    savedURLs.append(fileURL)
+                                    photos.add(fileURL, at: index)
                                     Log.debug("[PhotoPicker] Saved image: \(filename)", category: .ingestion)
                                 } catch {
                                     Log.error("[PhotoPicker] Failed to save image: \(error)", category: .ingestion)
@@ -119,7 +115,8 @@ struct ChatAttachment: Identifiable, Sendable {
                 }
 
                 group.notify(queue: .main) { [weak self] in
-                    self?.parent.onImagesPicked(savedURLs)
+                    let saved = photos.inOrder
+                    self?.parent.onImagesPicked(saved, results.count - saved.count)
                 }
             }
         }
@@ -163,7 +160,7 @@ struct ChatAttachment: Identifiable, Sendable {
     }
 
     struct PhotoPicker: View {
-        let onImagesPicked: ([URL]) -> Void
+        let onImagesPicked: ([URL], Int) -> Void
         @Environment(\.dismiss) var dismiss
 
         var body: some View {
@@ -171,7 +168,7 @@ struct ChatAttachment: Identifiable, Sendable {
                 .onAppear {
                     MacAttachmentPanel.present(contentTypes: [.image]) { urls in
                         if !urls.isEmpty {
-                            onImagesPicked(urls)
+                            onImagesPicked(urls, 0)
                         }
                         dismiss()
                     }
@@ -219,15 +216,11 @@ struct ChatAttachment: Identifiable, Sendable {
                 }
 
                 // Save captured image
-                let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                let attachmentsDir = documentsPath.appendingPathComponent("ChatAttachments", isDirectory: true)
-                try? FileManager.default.createDirectory(at: attachmentsDir, withIntermediateDirectories: true)
-
-                let filename = "capture_\(UUID().uuidString).jpg"
-                let fileURL = attachmentsDir.appendingPathComponent(filename)
+                let filename = ChatAttachmentFiles.photoName()
 
                 if let data = image.jpegData(compressionQuality: 0.9) {
                     do {
+                        let fileURL = try ChatAttachmentFiles.newURL(named: filename)
                         try data.write(to: fileURL)
                         Log.debug("[CameraPicker] Captured and saved: \(filename)", category: .ingestion)
                         parent.onImageCaptured(fileURL)
@@ -316,6 +309,7 @@ struct AttachmentPreviewChip: View {
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Remove \(attachment.url.lastPathComponent)")
         }
         .padding(.horizontal, DSSpacing.sm)
         .padding(.vertical, DSSpacing.xs)
@@ -450,25 +444,14 @@ struct AttachmentMenuButton: View {
 
             func documentPicker(_: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
 
-                let fileManager = FileManager.default
-                let documentsPath = fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
-                let attachmentsDir = documentsPath.appendingPathComponent("ChatAttachments", isDirectory: true)
-                try? fileManager.createDirectory(at: attachmentsDir, withIntermediateDirectories: true)
-
                 var copiedURLs: [URL] = []
 
                 for url in urls {
                     // The URL is already a copy in the app's temp directory because of `asCopy: true`.
 
-                    // Use unique filename to avoid conflicts
-                    let uniqueName = "\(UUID().uuidString)_\(url.lastPathComponent)"
-                    let destinationURL = attachmentsDir.appendingPathComponent(uniqueName)
-
                     do {
-                        if fileManager.fileExists(atPath: destinationURL.path) {
-                            try fileManager.removeItem(at: destinationURL)
-                        }
-                        try fileManager.copyItem(at: url, to: destinationURL)
+                        let destinationURL = try ChatAttachmentFiles.newURL(named: url.lastPathComponent)
+                        try FileManager.default.copyItem(at: url, to: destinationURL)
                         copiedURLs.append(destinationURL)
                         Log.debug("[ExtendedDocumentPicker] Copied: \(url.lastPathComponent)", category: .ingestion)
                     } catch {
@@ -532,11 +515,6 @@ struct AttachmentMenuButton: View {
         /// workspace, so this keeps its own destination instead of reusing
         /// `ImportedFileStaging`.
         private static func copyIntoAttachments(_ urls: [URL]) -> [URL] {
-            let fileManager = FileManager.default
-            let documentsPath = fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            let attachmentsDir = documentsPath.appendingPathComponent("ChatAttachments", isDirectory: true)
-            try? fileManager.createDirectory(at: attachmentsDir, withIntermediateDirectories: true)
-
             var copiedURLs: [URL] = []
             for url in urls {
                 // The panel hands back the original location, so a sandboxed build
@@ -544,14 +522,9 @@ struct AttachmentMenuButton: View {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
 
-                // Use unique filename to avoid conflicts
-                let uniqueName = "\(UUID().uuidString)_\(url.lastPathComponent)"
-                let destinationURL = attachmentsDir.appendingPathComponent(uniqueName)
                 do {
-                    if fileManager.fileExists(atPath: destinationURL.path) {
-                        try fileManager.removeItem(at: destinationURL)
-                    }
-                    try fileManager.copyItem(at: url, to: destinationURL)
+                    let destinationURL = try ChatAttachmentFiles.newURL(named: url.lastPathComponent)
+                    try FileManager.default.copyItem(at: url, to: destinationURL)
                     copiedURLs.append(destinationURL)
                     Log.debug("[ExtendedDocumentPicker] Copied: \(url.lastPathComponent)", category: .ingestion)
                 } catch {

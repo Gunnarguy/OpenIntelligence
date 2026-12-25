@@ -231,11 +231,11 @@ struct RAGPipelineAuditView: View {
                     "Lenient mode",
                     value: snapshot.lenientRetrieval ? "Yes" : "No"
                 )
-                LabeledContent("Candidates", value: "\(snapshot.candidatesCount)")
-                LabeledContent("Reranked", value: "\(snapshot.rerankedCount)")
-                LabeledContent("Filtered", value: "\(snapshot.filteredCount)")
-                LabeledContent("Dropped", value: "\(snapshot.droppedCount)")
-                LabeledContent("MMR selected", value: "\(snapshot.mmrSelectedCount)")
+                LabeledContent("Candidates", value: searchCount(snapshot.candidatesCount, in: snapshot))
+                LabeledContent("Reranked", value: searchCount(snapshot.rerankedCount, in: snapshot))
+                LabeledContent("Filtered", value: searchCount(snapshot.filteredCount, in: snapshot))
+                LabeledContent("Dropped", value: searchCount(snapshot.droppedCount, in: snapshot))
+                LabeledContent("MMR selected", value: searchCount(snapshot.mmrSelectedCount, in: snapshot))
                 LabeledContent("Unique docs", value: "\(snapshot.uniqueDocCount)")
             } else {
                 Text("Run a query to see retrieval metrics.")
@@ -301,6 +301,11 @@ struct RAGPipelineAuditView: View {
                     .foregroundStyle(.secondary)
             }
         }
+    }
+
+    /// Deep Think and Maximum search many times over and don't count what each step kept.
+    private func searchCount(_ count: Int, in snapshot: RAGAuditSnapshot) -> String {
+        snapshot.isRecursiveRAG ? "Not measured" : "\(count)"
     }
 
     private func formatPercent(_ value: Double) -> String {

@@ -283,7 +283,28 @@ nonisolated enum ConversationExporter {
     /// go where the chat reads them as marks and stay where it does not ("2 * 3 = 6",
     /// "snake_case_name").
     static func plain(_ markdown: String) -> String {
-        let lines = markdown.components(separatedBy: "\n").map { line -> String in
+        let text = withoutBlockMarks(markdown)
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        let read =
+            (try? AttributedString(markdown: InlineMarkdownSigns.escapingBetweenDigits(text), options: options))
+            .map { String($0.characters) } ?? text
+        return read.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// A message without the marks that start its lines: headings, list marks, and a table's bars and its line of
+    /// dashes, which the PDF and Share as Image printed as typed (2026-12-24). Emphasis marks stay.
+    static func withoutBlockMarks(_ markdown: String) -> String {
+        let source = markdown.components(separatedBy: "\n")
+        var inTable = false
+        let lines = source.enumerated().compactMap { index, line -> String? in
+            if let cells = tableCells(line) {
+                if inTable, isTableSeparator(line) { return nil }
+                if inTable || (index + 1 < source.count && isTableSeparator(source[index + 1])) {
+                    inTable = true
+                    return cells.joined(separator: " · ")
+                }
+            }
+            inTable = false
             var line = line
             if let heading = line.range(of: #"^#{1,6}\s+"#, options: .regularExpression) {
                 line.removeSubrange(heading)
@@ -293,10 +314,24 @@ nonisolated enum ConversationExporter {
             }
             return line
         }
-        let text = lines.joined(separator: "\n")
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        let read = (try? AttributedString(markdown: text, options: options)).map { String($0.characters) } ?? text
-        return read.trimmingCharacters(in: .whitespacesAndNewlines)
+        return lines.joined(separator: "\n")
+    }
+
+    /// A table row's cells, or nil for any other line, by the rule the chat draws a table with: the line starts and ends
+    /// with a bar and holds two cells or more.
+    private static func tableCells(_ line: String) -> [String]? {
+        let row = line.trimmingCharacters(in: .whitespaces)
+        guard row.count >= 2, row.hasPrefix("|"), row.hasSuffix("|") else { return nil }
+        // A bar written as "\|" belongs to its cell.
+        let held = "\u{1}"
+        let cells = String(row.dropFirst().dropLast()).replacingOccurrences(of: "\\|", with: held)
+            .components(separatedBy: "|")
+            .map { $0.replacingOccurrences(of: held, with: "|").trimmingCharacters(in: .whitespaces) }
+        return cells.count >= 2 ? cells : nil
+    }
+
+    private static func isTableSeparator(_ line: String) -> Bool {
+        tableCells(line)?.allSatisfy { $0.range(of: #"^:?-{3,}:?$"#, options: .regularExpression) != nil } ?? false
     }
 
     // MARK: - Helpers

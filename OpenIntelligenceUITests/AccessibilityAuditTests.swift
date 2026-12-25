@@ -21,7 +21,7 @@ final class AccessibilityAuditTests: XCTestCase {
     func testTheMainScreensPassTheAccessibilityAudit() throws {
         continueAfterFailure = true
         let app = XCUIApplication()
-        app.launchArguments += ["--uitest-stand-in-model", "-showSiliconHUD", "NO"]
+        app.launchArguments += ["-uiTesting", "YES", "--uitest-stand-in-model", "-showSiliconHUD", "NO"]
         app.launch()
 
         var issues: [String] = []
@@ -89,7 +89,7 @@ final class AccessibilityAuditTests: XCTestCase {
     func testTheSwitchesAndSlidersInSettingsHaveNames() throws {
         continueAfterFailure = true
         let app = XCUIApplication()
-        app.launchArguments += ["--uitest-stand-in-model", "-showSiliconHUD", "NO"]
+        app.launchArguments += ["-uiTesting", "YES", "--uitest-stand-in-model", "-showSiliconHUD", "NO"]
         app.launch()
 
         let skip = app.buttons["I'll add my own documents"]

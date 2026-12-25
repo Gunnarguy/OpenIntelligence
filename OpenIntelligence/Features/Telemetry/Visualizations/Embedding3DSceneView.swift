@@ -24,6 +24,8 @@ struct Embedding3DSceneView: View {
         let projectionMethod: ProjectionMethodKind
         // Dynamic axis labels derived from content analysis
         let axisLabels: AxisLabels
+        /// The smallest radius a point is drawn with (`AtlasSceneLabels.smallestPointRadius`).
+        var smallestPointRadius: CGFloat = 0.02
     }
 
     /// Dynamic axis labels derived from analyzing content at extremes of each axis

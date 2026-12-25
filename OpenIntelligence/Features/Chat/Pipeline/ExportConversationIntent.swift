@@ -43,6 +43,8 @@ struct ExportConversationIntent: AppIntent {
     )
 
     static var openAppWhenRun: Bool = false
+    /// A conversation holds passages of the documents, so a locked device asks to be unlocked first (5.9.1).
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
     @Parameter(title: "Conversation")
     var conversation: OIThreadEntity

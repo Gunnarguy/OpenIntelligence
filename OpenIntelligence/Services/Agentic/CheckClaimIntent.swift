@@ -5,6 +5,7 @@
 
 import AppIntents
 import Foundation
+import NaturalLanguage
 
 /// Checks a sentence against the active library without writing an answer (5.7). The six passages
 /// that match it best are found as "Find Passages" finds them, by the sentence's embedding and its
@@ -21,6 +22,9 @@ struct CheckClaimIntent: AppIntent {
     )
 
     static var openAppWhenRun: Bool = false
+
+    // What it returns comes from the person's documents, so a locked device asks to be unlocked first (5.9.1).
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
     @Parameter(title: "Claim", description: "The sentence to check")
     var claim: String
@@ -44,7 +48,7 @@ struct CheckClaimIntent: AppIntent {
             do {
                 chunks = Array(try await engine.searchDocumentsRaw(query: wanted, topK: 6).prefix(6))
             } catch {
-                throw OIIntentError("The search did not finish: \(error.localizedDescription)")
+                throw OIIntentError("The search didn't finish: \(error.localizedDescription)")
             }
             let outcome = await ClaimCheck.check(wanted, against: chunks)
             Log.info(
@@ -190,8 +194,8 @@ nonisolated enum ClaimCheck {
         let sentenceSide = resolvingWithout(sentence, against: claim)
         let claimText = resolvingNo(claimSide.text, against: sentence)
         let sentenceText = resolvingNo(sentenceSide.text, against: claim)
-        let claimNegative = hasNegation(claimText)
-        if claimNegative != hasNegation(sentenceText) { return true }
+        let claimNegative = hasNegation(claimText, in: ownNegationLanguage(of: claim, beside: sentence))
+        if claimNegative != hasNegation(sentenceText, in: ownNegationLanguage(of: sentence, beside: claim)) { return true }
         guard claimNegative, claimSide.keepsNamedWithout, sentenceSide.keepsNamedWithout,
             let claimClause = clauseHoldingWithout(claimText),
             let sentenceClause = clauseHoldingWithout(sentenceText)
@@ -384,6 +388,59 @@ nonisolated enum ClaimCheck {
             negations.contains(String(word)) || word.hasSuffix("n't")
                 || (word.hasPrefix("non") && !notNegations.contains(String(word)))
                 || word.hasPrefix("prohibit") || word.hasPrefix("forbid") || word == "forbade"
+        }
+    }
+
+    /// How German, French and Portuguese deny and forbid, and their phrases that deny nothing ("nicht nur", "ne doit
+    /// pas dépasser"). Through 5.9 only the English words counted: a claim reversing a German rule read as agreeing with
+    /// it, and Portuguese "no contrato" ("in the contract") read as a denial.
+    private static let otherNegations: [NLLanguage: (words: Set<String>, forbidding: [String], denyingNothing: [String])] = [
+        .german: (
+            ["nicht", "nie", "niemals", "nichts", "niemand", "weder", "kein", "keine", "keinen", "keinem", "keiner",
+                "keines", "keinesfalls", "keineswegs"],
+            ["verboten", "untersagt", "unzulässig"],
+            [
+                #"\bnicht\s+(nur|zuletzt|(später|früher|mehr|weniger|länger|kürzer|höher)\s+als)\b"#,
+                #"\bnicht\s+(überschreiten|übersteigen|überschritten)\b"#,
+            ]
+        ),
+        .french: (
+            ["pas", "jamais", "aucun", "aucune", "ni", "non"], ["interdi", "proscri"],
+            [
+                #"\bpas\s+(seulement|(plus|moins|davantage)\s+(de|que|tard))\b"#, #"\bnon\s+seulement\b"#,
+                #"\bpas\s+(dépasser|excéder)\b"#, #"\b(dépasse|excède)(nt)?\s+pas\b"#,
+            ]
+        ),
+        .portuguese: (
+            ["não", "nunca", "jamais", "nenhum", "nenhuma", "nem", "ninguém"], ["proibi", "proíb", "vedad"],
+            [
+                #"\bnão\s+(só|apenas|somente|(mais|menos)\s+(de|do|que))\b"#,
+                #"\bnão\s+((pode|podem|deve|devem|poderá|deverá)\s+)?(exceder|ultrapassar|excede|ultrapassa)"#,
+            ]
+        ),
+    ]
+
+    /// The language whose own list `text` is read by, or nil for the English one. Only when Apple's recogniser is sure
+    /// of it, or, for a text too short to tell, of the two texts together: Portuguese and Spanish are easily confused.
+    static func ownNegationLanguage(of text: String, beside other: String) -> NLLanguage? {
+        for sample in [text, text + "\n" + other] {
+            let recognizer = NLLanguageRecognizer()
+            recognizer.processString(sample)
+            if let best = recognizer.languageHypotheses(withMaximum: 1).first, best.value >= 0.9 {
+                return otherNegations[best.key] == nil ? nil : best.key
+            }
+        }
+        return nil
+    }
+
+    /// `hasNegation`, by the language's own words when it has a list here.
+    static func hasNegation(_ text: String, in language: NLLanguage?) -> Bool {
+        guard let language, let own = otherNegations[language] else { return hasNegation(text) }
+        let kept = own.denyingNothing.reduce(text.lowercased()) {
+            $0.replacingOccurrences(of: $1, with: " ", options: .regularExpression)
+        }
+        return kept.split { !$0.isLetter }.contains { word in
+            own.words.contains(String(word)) || own.forbidding.contains { word.hasPrefix($0) }
         }
     }
 

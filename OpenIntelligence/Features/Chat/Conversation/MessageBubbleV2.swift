@@ -26,11 +26,14 @@ struct MessageBubbleV2: View {
     let onTranslate: ((String) -> Void)?
     /// Called when user taps Illustrate on a response
     let onIllustrate: ((String) -> Void)?
+    /// Called after the message itself changed (hidden, shown again or reported), so the conversation is saved with it.
+    let onMessageChanged: (() -> Void)?
 
     @State private var showActions = false
     @State private var showDetails = false
     @State private var showFullMetrics = false
     @State private var showReportSheet = false
+    @State private var confirmsTraceExport = false
     @State private var sharePayload: SharePayload? = nil
     @State private var showReasoningTrace = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -66,6 +69,7 @@ struct MessageBubbleV2: View {
         onThumbsDown: (() -> Void)? = nil,
         onTranslate: ((String) -> Void)? = nil,
         onIllustrate: ((String) -> Void)? = nil,
+        onMessageChanged: (() -> Void)? = nil,
         libraryStateProvider: ((UUID) async -> String)? = nil,
         isLatestAnswer: Bool = false
     ) {
@@ -78,6 +82,7 @@ struct MessageBubbleV2: View {
         self.onThumbsDown = onThumbsDown
         self.onTranslate = onTranslate
         self.onIllustrate = onIllustrate
+        self.onMessageChanged = onMessageChanged
         self.libraryStateProvider = libraryStateProvider
     }
 
@@ -123,13 +128,15 @@ struct MessageBubbleV2: View {
                     } else {
                         // Message content
                         // 14 points at the default text size, scaled with Dynamic Type on iPhone and iPad (5.7).
-                        MarkdownText(
+                        let text = MarkdownText(
                             message.content,
                             scaledSize: 14,
                             foregroundColor: isUser ? .white : DSColors.primaryText
                         )
                         // An answer's bold label bullets draw as its `###` headings; a question stays as typed (5.8).
                         .labelBulletsAsHeadings(!isUser)
+                        // An address in a question is a link, drawn in the tint: the bubble's own colour (2026-12-24).
+                        if isUser { text.tint(.white) } else { text }
 
                         // Visual Evidence (if any)
                         if let visualEvidence = message.visualEvidence {
@@ -139,63 +146,13 @@ struct MessageBubbleV2: View {
                             )
                             .padding(.vertical, 8)
                         }
-
-                        // Reasoning trace (expandable "show your work" section), with the technical view (5.7)
-                        if showsTechnicalDetails, !displayedReasoningTrace.isEmpty {
-                            Divider()
-                                .padding(.vertical, 8)
-
-                            Button {
-                                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                                    showReasoningTrace.toggle()
-                                    if showReasoningTrace {
-                                        DSHaptics.expand()
-                                    } else {
-                                        DSHaptics.collapse()
-                                    }
-                                }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: showReasoningTrace ? "chevron.down" : "chevron.right")
-                                        .scaledFont(size: 10, weight: .medium)
-                                    
-                                    let modeIcon: String = {
-                                        let mode = message.metadata?.qualityModeName?.lowercased() ?? ""
-                                        if mode.contains("max") { return "flame.fill" }
-                                        if mode.contains("deep") { return "brain.head.profile" }
-                                        return "sparkles"
-                                    }()
-                                    
-                                    Image(systemName: modeIcon)
-                                        .scaledFont(size: 10)
-                                    
-                                    Text("Reasoning Process")
-                                        .scaledFont(size: 13, weight: .medium)
-                                    Text("(\(displayedReasoningTrace.count) steps)")
-                                        .scaledFont(size: 11)
-                                        .foregroundStyle(DSColors.secondaryText)
-                                    Spacer()
-                                }
-                                .foregroundStyle(DSColors.readable(DSColors.accent))
-                            }
-                            .buttonStyle(.plain)
-
-                            if showReasoningTrace {
-                                VStack(alignment: .leading, spacing: 10) {
-                                    ForEach(Array(displayedReasoningTrace.enumerated()), id: \.offset) { idx, step in
-                                        ReasoningStepView(
-                                            step: step,
-                                            index: idx,
-                                            modeName: message.metadata?.qualityModeName
-                                        )
-                                    }
-                                }
-                                .padding(.top, 8)
-                                .transition(.opacity.combined(with: .move(edge: .top)))
-                            }
-                        }
                     }
+
+                    // Under every answer: a structured one, which Standard, Deep Think and Maximum all write, never showed
+                    // it, though the Technical Details switch says it does (2026-12-24).
+                    if !message.isHidden { reasoningSection }
                 }
+                .asksBeforeHiddenLinks(in: message.content)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
                 .background(bubbleBackground)
@@ -211,6 +168,9 @@ struct MessageBubbleV2: View {
                 .tour(.answerBubble, in: Tour.chat, when: isLatestAnswer && !isUser) {
                     withAnimation(.spring(response: 0.25, dampingFraction: 0.7)) { showActions = true }
                 }
+                // The tap that opens the bar isn't announced, so VoiceOver and Voice Control get it, and the bar's main
+                // buttons, as named actions (2026-12-24).
+                .accessibilityActions { bubbleAccessibilityActions }
                 #if os(macOS)
                     // A Mac app's object answers a right-click (5.8 Mac redesign); the bar under the bubble stays.
                     .contextMenu { macBubbleMenu }
@@ -240,7 +200,7 @@ struct MessageBubbleV2: View {
                     onShare: { shareMessage() },
                     onToggleHidden: (!isUser ? { toggleHidden() } : nil),
                     onReport: (!isUser ? { showReportSheet = true } : nil),
-                    onExportTrace: (!isUser ? { exportPipelineTrace() } : nil),
+                    onExportTrace: (!isUser ? { askToExportTrace() } : nil),
                     onGoDeeper: isUser ? nil : onGoDeeper,
                     onTranslate: (!isUser && onTranslate != nil) ? { onTranslate?(message.content) } : nil,
                     onIllustrate: (!isUser && onIllustrate != nil) ? { onIllustrate?(message.content) } : nil,
@@ -349,7 +309,73 @@ struct MessageBubbleV2: View {
                 }
             )
         }
+        .confirmationDialog(
+            "Share this answer's trace?", isPresented: $confirmsTraceExport, titleVisibility: .visible
+        ) {
+            Button("Share Trace") { exportPipelineTrace() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(PipelineTraceExporter.contentsNote)
+        }
         .shareSheet(item: $sharePayload, items: \.items, preview: \.preview)
+    }
+
+    // Reasoning trace (expandable "show your work" section), with the technical view (5.7)
+    @ViewBuilder
+    private var reasoningSection: some View {
+        if showsTechnicalDetails, !displayedReasoningTrace.isEmpty {
+            Divider()
+                .padding(.vertical, 8)
+
+            Button {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                    showReasoningTrace.toggle()
+                    if showReasoningTrace {
+                        DSHaptics.expand()
+                    } else {
+                        DSHaptics.collapse()
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: showReasoningTrace ? "chevron.down" : "chevron.right")
+                        .scaledFont(size: 10, weight: .medium)
+
+                    let modeIcon: String = {
+                        let mode = message.metadata?.qualityModeName?.lowercased() ?? ""
+                        if mode.contains("max") { return "flame.fill" }
+                        if mode.contains("deep") { return "brain.head.profile" }
+                        return "sparkles"
+                    }()
+
+                    Image(systemName: modeIcon)
+                        .scaledFont(size: 10)
+
+                    Text("Reasoning Process")
+                        .scaledFont(size: 13, weight: .medium)
+                    Text("(\(displayedReasoningTrace.count) steps)")
+                        .scaledFont(size: 11)
+                        .foregroundStyle(DSColors.secondaryText)
+                    Spacer()
+                }
+                .foregroundStyle(DSColors.readable(DSColors.accent))
+            }
+            .buttonStyle(.plain)
+
+            if showReasoningTrace {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(displayedReasoningTrace.enumerated()), id: \.offset) { idx, step in
+                        ReasoningStepView(
+                            step: step,
+                            index: idx,
+                            modeName: message.metadata?.qualityModeName
+                        )
+                    }
+                }
+                .padding(.top, 8)
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
     }
 
     /// The answer's details: in the window's inspector on a Mac, in a sheet elsewhere (5.8).
@@ -367,11 +393,30 @@ struct MessageBubbleV2: View {
         #endif
     }
 
+    @ViewBuilder
+    private var bubbleAccessibilityActions: some View {
+        Button(showActions ? "Hide Actions" : "Show Actions") {
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.7)) { showActions.toggle() }
+        }
+        Button("Copy") { SystemClipboard.copy(AnswerShareFormatter.copyText(for: message)) }
+        if !isUser {
+            if message.metadata != nil {
+                Button("Details") { openDetails() }
+            }
+            if let onRegenerate {
+                Button("Retry") { onRegenerate() }
+            }
+            if let onGoDeeper {
+                Button("Go Deeper") { onGoDeeper() }
+            }
+        }
+    }
+
     #if os(macOS)
         /// The bar's actions, for a right-click on the bubble.
         @ViewBuilder
         private var macBubbleMenu: some View {
-            Button("Copy") { SystemClipboard.copy(message.content) }
+            Button("Copy") { SystemClipboard.copy(AnswerShareFormatter.copyText(for: message)) }
             Button("Share\u{2026}") { shareMessage() }
             if !isUser {
                 if message.metadata != nil {
@@ -384,7 +429,7 @@ struct MessageBubbleV2: View {
                     Button("Go Deeper") { onGoDeeper() }
                 }
                 Divider()
-                Button("Export Pipeline Trace\u{2026}") { exportPipelineTrace() }
+                Button("Export Trace with Passages\u{2026}") { exportPipelineTrace() }
                 Button("Report\u{2026}") { showReportSheet = true }
             }
         }
@@ -457,6 +502,12 @@ struct MessageBubbleV2: View {
         }
     }
 
+    /// Says what the trace holds before it is shared: "Trace" alone never said it carries the documents' own text
+    /// (2026-12-24). A Mac's menu item, "Export Trace with Passages…", says it itself.
+    private func askToExportTrace() {
+        confirmsTraceExport = true
+    }
+
     private func exportPipelineTrace() {
         // Read the library state at share time rather than capturing it with the message. The
         // interesting state belongs to the vector store, not to the answer, and a store that was
@@ -475,14 +526,13 @@ struct MessageBubbleV2: View {
             ) {
                 sharePayload = SharePayload(items: [fileURL])
             } else {
-                // Fallback: copy trace text to clipboard
+                // The file couldn't be written: share the text itself.
                 let traceText = PipelineTraceExporter.buildTrace(
                     message: message,
                     pipelineTrace: message.pipelineTrace ?? [],
                     libraryState: libraryState
                 )
-                SystemClipboard.copy(traceText)
-                DSHaptics.success()
+                sharePayload = SharePayload(items: [traceText])
             }
         }
     }
@@ -491,6 +541,7 @@ struct MessageBubbleV2: View {
         message.isHidden.toggle()
         // A hidden answer leaves the "Your Library" widget too (5.7, `WidgetSnapshot`).
         if message.isHidden { WidgetSnapshot.forgetAnswer(messageId: message.id) }
+        onMessageChanged?()
         DSHaptics.selection()
         withAnimation(.spring(response: 0.25, dampingFraction: 0.7)) {
             showActions = false
@@ -511,6 +562,7 @@ struct MessageBubbleV2: View {
             message.isHidden = true
             WidgetSnapshot.forgetAnswer(messageId: message.id)
         }
+        onMessageChanged?()
 
         // Emit local telemetry (no network transmission).
         TelemetryCenter.emit(

@@ -123,7 +123,7 @@ Since 2026-12-03 the compact label the model sees is `(file, p.N)`, in `SessionE
 
     `[evidence_level: code_verified, confidence: high, evidence_source: read at v5.9.0 on 2026-12-24: SemanticChunker+Chunking.swift (the presets, chunkText, chunkTextAsync), SemanticChunker+Boundaries.swift findOptimalChunkRange, DocumentProcessor+Import.swift, DocumentProcessor+TokenLimits.swift safeTokenLimit, AdaptiveEmbeddingOptimizer.swift buildChunkingPlan, RAGService+SelfTuning.swift prescanChunkingPlan]`
 4. **Indexing**: Passages are written to a keyword index (SQLite FTS5) and a vector store ([BNNSVectorDatabase.swift](../OpenIntelligence/Services/VectorStore/BNNSVectorDatabase.swift)).
-    - **The keyword index is written twice.** The document's whole text goes in before it's cut, with one row for each page of a PDF that has more than one page or is imported in batches. One row for each passage goes in after its vectors are stored. All of it is stemmed and case-folded by `porter unicode61`. A large text, Markdown or JSON Lines file is imported in pieces, and its whole text is written once, after every piece is in.
+    - **The keyword index is written twice.** The document's whole text goes in before it's cut, with one row for each page of a PDF that has more than one page or is imported in batches. One row for each passage goes in after its vectors are stored. All of it is stemmed and case-folded by `porter unicode61`. From 5.9.1 text in a language written without spaces is indexed letter by letter (see "Languages written without spaces"). A large text, Markdown or JSON Lines file is imported in pieces, and its whole text is written once, after every piece is in.
     - **The vectors** are kept in arrival order in one flat Float32 file per library, which each save writes again whole. A search compares the question with every vector, on the GPU from 1,000 vectors when the device policy allows it. There is no approximate index and no grouping by topic.
 
     `[evidence_level: code_verified, confidence: high, evidence_source: BNNSVectorDatabase.swift saveToDisk, replaceFile, storeBatch and the 1,000 threshold, SQLiteFullTextService.swift table definitions, DocumentProcessor+Import.swift (the page rows), read at v5.9.0 on 2026-12-24; the order of the two writes and the large-file import as read on 2026-10-20 (RAGService+Import.swift, RAGService+TextStreaming.swift)]`
@@ -135,8 +135,8 @@ Since 2026-12-03 the compact label the model sees is `(file, p.N)`, in `SessionE
     - **Compression.** Contextual compression, a model call that cuts irrelevant sentences, runs on no answer path. Standard turns it off, and Deep Think and Maximum leave Standard's path before its one compression step, although `RAGQualityMode.usesContextualCompression` reads true for Deep Think.
 
     `[evidence_level: code_verified, confidence: high, evidence_source: read at v5.9.0 on 2026-12-24: RAGEngine.swift rerank and assembleContext, DeviceCapabilityService.swift Depth, RAGQualityMode.swift usesContextualCompression, RAGService+QueryContext.swift compressContextCandidates; the 70% sentence rule as read on 2026-10-20 (RAGService+SentenceExtraction.swift)]`
-8. **Model routing and generation**: `ModelExecutionPlanner` decides where the answer is written. It reads whether there is enough evidence, the picker's setting, whether the app is in front, the network, the app's entitlement for Private Cloud Compute, its availability and quota, and the token budgets. Hybrid chooses per question in Standard and per planned call in Deep Think and Maximum, On-Device keeps a question asked in Chat on the device, and Private Cloud Compute asks for the cloud and falls back to the device when it can't be used. The answer's record says which one wrote it. Local answers use `SystemLanguageModel.default`. On iOS 27 and macOS 27, an answer can be written by Private Cloud Compute after the person consents to the exact evidence that would be sent. On iOS 26 and macOS 26 everything stays local.
-    - **Standard** makes one plan, before the answer is generated. A question typed to a library with no documents gets no plan. The on-device model answers it alone, with the library's tools off (`FoundationModelRoutePolicy.determineRoute` returns `.onDevice` for a call with no plan). `Docs/PRIVACY_AND_ROUTING.md`, "The exception: a question to a library with no documents", has the history.
+8. **Model routing and generation**: `ModelExecutionPlanner` decides where the answer is written. It reads whether there is enough evidence, the picker's setting, whether the app is in front, the network, the app's entitlement for Private Cloud Compute, its availability and quota, and the token budgets. Hybrid chooses per question in Standard and per planned call in Deep Think and Maximum, On-Device keeps a question asked in Chat on the device (from 5.9.1 every question, Siri's and Go Deeper's included), and Private Cloud Compute asks for the cloud and falls back to the device when it can't be used. The answer's record says which one wrote it. Local answers use `SystemLanguageModel.default`. On iOS 27 and macOS 27, an answer can be written by Private Cloud Compute after the person consents to the exact evidence that would be sent. On iOS 26 and macOS 26 everything stays local.
+    - **Standard** makes one plan, before the answer is generated. A question typed to a library with no documents gets no plan. In 5.9 the on-device model answers it alone, with the library's tools off (`FoundationModelRoutePolicy.determineRoute` returns `.onDevice` for a call with no plan). From 5.9.1 only small talk gets that reply, and the app answers any other question by saying why the library can't (see "A library without passages"). `Docs/PRIVACY_AND_ROUTING.md`, "The exception: a question to a library with no documents", has the history.
     - **Deep Think and Maximum** plan each call made through `RAGService.generateWithProperConsent` on its own. Calls made through `RAGService.generateWithFreshSession` run on the device.
     - **Under Hybrid** only the calls that write an answer can go to Private Cloud Compute. For that it has to be usable, the device online, the call's context has to fit its window, and the person must have allowed it already or be reachable to ask (the app is in front, or a Siri or Shortcuts action can bring it forward). There also has to be a reason: the context doesn't fit the device's budget or, outside Standard, the passages come from more than one document. The app then asks for consent before anything is sent, unless the person's choice is remembered.
     - **The other planned calls** (the sessions, research's search-or-answer decisions and Maximum's running answers) stay on the device unless the person picked Private Cloud Compute in the model picker (`Docs/PRIVACY_AND_ROUTING.md`, "Fallback and stream integrity").
@@ -646,6 +646,38 @@ Before compressing, the pipeline estimates how many candidates will fit (`estima
 The estimate doesn't change how many candidates are compressed. `compressionLimit = min(candidates, max(estimatedFit + 2, 5))` is at least `min(candidates, 5)`, and `cappedCompressionLimit = min(compressionLimit, 5)` caps it at 5, so the count is `min(candidates, 5)` whatever the window is. The change altered only the log lines and thinking events that report the estimate ("Compression skipped" and "Compression capped"). The exact budget is still computed later. `[evidence_level: code_verified, build_verified on iOS and macOS, confidence: high, evidence_source: RAGService+QueryContext.swift (the SMART COMPRESSION BUDGET block); commit 63ad336b]`
 
 ---
+
+## A library without passages (added 2026-12-25, for 5.9.1)
+
+A question to a library that has nothing to search ends at one step in every mode (`RAGService.answerWithoutDocuments`). Small talk ("hello", "what can you do") gets a short reply from the on-device model. It's recognized from a fixed table of phrases (`QueryExecutionPlannerService.isSmallTalk`), and a message with any word outside that table counts as a question. A question gets one of four answers, written by the app with no model:
+
+| The library | What the answer says |
+|---|---|
+| Is still taking in its documents | They're still being added |
+| Is rebuilding its search index | The index is being rebuilt |
+| Has documents and an empty index | The index needs a rebuild, and where to tap |
+| Has no documents | Add one or choose another library |
+
+Through 5.9 Standard passed such a question to the on-device model with no passages, and the model wrote an answer from what it knew. `[evidence_level: code_verified, confidence: high, not run on a device, evidence_source: RAGService+QueryExits.swift, QueryExecutionPlannerService.swift, read 2026-12-25]`
+
+## One wider search before Deep Think and Maximum give up (added 2026-12-25, for 5.9.1)
+
+Deep Think and Maximum first search with the phrasings the model planned, and then with the person's own wording when those find nothing. From 5.9.1 a third search runs when that finds nothing too: the same floor (0.05), with 40 candidates going to the reranker where the earlier searches send 30. When it also finds nothing, the run ends there and says so, and no answer is written. Through 5.9 a short question ("Is it OK?") could pass the relevance checks with no passages at all, and an answer was then written from nothing. A question whose first searches find passages never reaches this step. `[evidence_level: code_verified, confidence: high, its effect on answers isn't measured, evidence_source: AgenticOrchestrator.swift execute, read 2026-12-25]`
+
+## Languages written without spaces (added 2026-12-25, for 5.9.1)
+
+The keyword index cuts text into words at spaces and punctuation. Chinese, Japanese, Thai, Lao, Khmer and Burmese are written without spaces, so through 5.9 a whole clause was one word in the index, and a search for a word inside it found nothing. The search by meaning wasn't affected. From 5.9.1 their text goes into the index with an invisible mark (U+2063) between the letters, and a word of a question is looked up as its letters in a row (`KeywordText`). Other text goes in as it did before, byte for byte, and passages shown to the person never carry the marks. An index written by an older version is rewritten once from the text it already holds. No file is read again.
+
+How often the right passage came first, with 20 questions a language on one license text each, using the keyword index alone:
+
+| Language | 5.9 | 5.9.1 |
+|---|---|---|
+| Japanese | 0 of 20 | 18 of 20 |
+| Chinese | 0 of 20 | 17 of 20 |
+| Thai | 3 of 20 | 17 of 20 |
+| English | 19 of 20 | 19 of 20 |
+
+`[evidence_level: measured, confidence: medium, evidence_source: a small program on a Mac built from the app's own search files, 2026-12-24; not the app, not a device, and not whole answers]`
 
 ## Corrections
 

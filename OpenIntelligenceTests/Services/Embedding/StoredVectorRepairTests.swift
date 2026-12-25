@@ -174,6 +174,10 @@ final class StoredVectorRepairTests: XCTestCase {
         let result = await engine.ingestDocuments([url], containerId: library.id)
         XCTAssertEqual(result.successCount, 1)
         for _ in 0..<300 where engine.isProcessing { try await Task.sleep(for: .milliseconds(100)) }
+        // Saved after the snapshot below, the summary would be the live model's, and the check samples one passage.
+        for document in engine.documents where document.containerId == library.id {
+            try await engine.waitForOverview(of: document.id, in: library.id)
+        }
 
         let database = try await engine.dbForContainer(library.id)
         let stored = try await database.allChunks()
@@ -199,8 +203,6 @@ final class StoredVectorRepairTests: XCTestCase {
         }
         for _ in 0..<300 where engine.isProcessing { try await Task.sleep(for: .milliseconds(100)) }
 
-        // The import's document summary can land after the snapshot above, so the repaired store holds at least the
-        // passages it had.
         let repaired = try await database.allChunks()
         let repairedById = Dictionary(repaired.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         XCTAssertTrue(Set(stored.map(\.id)).isSubset(of: Set(repairedById.keys)), "the passages were kept")

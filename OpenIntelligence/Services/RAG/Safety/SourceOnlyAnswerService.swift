@@ -168,6 +168,9 @@ private enum SourceOnlyVerificationMode: Sendable {
 final class SourceOnlyAnswerService {
     static let shared = SourceOnlyAnswerService()
 
+    /// What an answer the check couldn't back is shown under. Response Details looks for it (`AnswerOrigin`).
+    nonisolated static let needsVerificationMark = "[Needs Verification]"
+
     private let model = SystemLanguageModel.default
 
     private struct ReviewAggregation {
@@ -294,8 +297,8 @@ final class SourceOnlyAnswerService {
         // the real room larger.
         let draft: SourceOnlyAnswerDraft
         do {
-            let response = try await extractionSession.respond(
-                to: sanitizeForLanguageDetection(extractionPrompt),
+            let response = try await respond(
+                in: extractionSession, to: extractionPrompt,
                 generating: SourceOnlyAnswerDraft.self,
                 options: GenerationOptions(maximumResponseTokens: Self.draftTokenLimit)
             )
@@ -351,8 +354,8 @@ final class SourceOnlyAnswerService {
 
         let reviewBundle: SourceOnlyReviewBundle
         do {
-            let response = try await reviewSession.respond(
-                to: sanitizeForLanguageDetection(reviewPrompt),
+            let response = try await respond(
+                in: reviewSession, to: reviewPrompt,
                 generating: SourceOnlyReviewBundle.self
             )
             reviewBundle = response.content
@@ -447,11 +450,12 @@ final class SourceOnlyAnswerService {
         }
 
         let finalAnswer = shouldAbstain
-            ? "⚠️ **[Needs Verification]** This answer was drafted but could not be strictly verified against the retrieved evidence:\n\n\(candidateAnswer)\n\n*(Reason: \(abstentionReason ?? "Insufficient evidence"))*"
+            ? "⚠️ **\(Self.needsVerificationMark)** This answer was drafted but could not be strictly verified against the retrieved evidence:\n\n\(candidateAnswer)\n\n*(Reason: \(abstentionReason ?? "Insufficient evidence"))*"
             : renderVerifiedAnswer(
                 supportedClaims: listedClaims,
                 missingFacets: draft.missingFacets,
                 evidenceRecords: evidenceRecords,
+                shownChunks: retrievedChunks,
                 answerIntent: answerIntent,
                 riskProfile: riskProfile
             )
@@ -951,16 +955,14 @@ final class SourceOnlyAnswerService {
             notes.append("No valid evidence labels were returned.")
         }
 
-        if !quote.isEmpty && !citedTexts.contains(where: { normalize($0).contains(normalize(quote)) }) {
+        if !quote.isEmpty && !citedTexts.contains(where: { foldedForComparison($0).contains(foldedForComparison(quote)) }) {
             verdict = .unsupported
             fidelity = min(fidelity, 0.25)
             notes.append("Returned quote did not match cited evidence.")
         }
 
         let numericTokens = extractNumericLikeTokens(from: draft.claimText)
-        let missingNumericTokens = numericTokens.filter { token in
-            !combinedEvidenceText.lowercased().contains(token.lowercased())
-        }
+        let missingNumericTokens = numericTokens.filter { !Self.quantity($0, isStatedIn: combinedEvidenceText) }
         if !missingNumericTokens.isEmpty {
             verdict = .unsupported
             fidelity = min(fidelity, 0.2)
@@ -996,17 +998,17 @@ final class SourceOnlyAnswerService {
 
         let relevantBlocks = domainBlocks.filter { validLabels.contains($0.evidenceLabel) }
         if strictDomainMode, !relevantBlocks.isEmpty {
-            if claimMentionsRoute(draft.claimText), relevantBlocks.allSatisfy({ normalize($0.route) == "null_unsupported" }) {
+            if Self.claimMentionsRoute(draft.claimText), relevantBlocks.allSatisfy({ normalize($0.route) == "null_unsupported" }) {
                 verdict = .unsupported
                 fidelity = min(fidelity, 0.2)
                 notes.append("Route of administration is NULL_UNSUPPORTED in domain blocks.")
             }
-            if claimMentionsDuration(draft.claimText), relevantBlocks.allSatisfy({ normalize($0.duration) == "null_unsupported" }) {
+            if Self.claimMentionsDuration(draft.claimText), relevantBlocks.allSatisfy({ normalize($0.duration) == "null_unsupported" }) {
                 verdict = .unsupported
                 fidelity = min(fidelity, 0.2)
                 notes.append("Duration is NULL_UNSUPPORTED in domain blocks.")
             }
-            if claimMentionsDose(draft.claimText), relevantBlocks.allSatisfy({ normalize($0.dose) == "null_unsupported" }) {
+            if Self.claimMentionsDose(draft.claimText), relevantBlocks.allSatisfy({ normalize($0.dose) == "null_unsupported" }) {
                 verdict = .unsupported
                 fidelity = min(fidelity, 0.2)
                 notes.append("Dose is NULL_UNSUPPORTED in domain blocks.")
@@ -1053,6 +1055,7 @@ final class SourceOnlyAnswerService {
         supportedClaims: [SourceOnlyVerifiedClaim],
         missingFacets: [String],
         evidenceRecords: [EvidenceRecord],
+        shownChunks: [RetrievedChunk],
         answerIntent: AnswerIntent,
         riskProfile: RiskProfile
     ) -> String {
@@ -1060,7 +1063,9 @@ final class SourceOnlyAnswerService {
 
         let renderedClaims = supportedClaims.map { claim in
             let rankedLabels = rankedEvidenceLabels(for: claim, evidenceMap: evidenceMap)
-            let citations = rankedLabels.map(compactCitationLabel(for:))
+            let citations = rankedLabels.map {
+                Self.citationLabel(for: $0, chunkId: evidenceMap[$0]?.chunk.chunk.id, in: shownChunks)
+            }
             let citationSuffix = citations.isEmpty ? "" : " " + citations.joined(separator: " ")
             return normalizedSentence(claim.claimText) + citationSuffix
         }
@@ -1086,20 +1091,21 @@ final class SourceOnlyAnswerService {
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
             if !trimmedMissing.isEmpty {
-                answer += "\n\nMissing or weakly supported details: " + trimmedMissing.joined(separator: "; ")
+                answer += "\n\n"
+                    + normalizedSentence("Missing or weakly supported details: " + trimmedMissing.joined(separator: "; "))
             }
         }
 
         return answer.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func compactCitationLabel(for evidenceLabel: String) -> String {
-        guard evidenceLabel.first?.uppercased() == "E",
-              let index = Int(evidenceLabel.dropFirst()),
-              index > 0 else {
-            return "[\(evidenceLabel)]"
-        }
-        return "[S\(index)]"
+    /// The label the answer prints for a piece of evidence: its place among the passages shown beside the answer. The
+    /// evidence is numbered after the domain filter, so "E1" can be the second passage shown (2026-12-24).
+    nonisolated static func citationLabel(
+        for evidenceLabel: String, chunkId: UUID?, in shownChunks: [RetrievedChunk]
+    ) -> String {
+        guard let index = shownChunks.firstIndex(where: { $0.chunk.id == chunkId }) else { return "[\(evidenceLabel)]" }
+        return "[S\(index + 1)]"
     }
 
     private func rankedEvidenceLabels(
@@ -1113,14 +1119,14 @@ final class SourceOnlyAnswerService {
             guard let record = evidenceMap[label] else { return nil }
             let candidateText = record.chunk.chunk.contextText
             let overlap = lexicalOverlap(claim: claimText, evidenceTexts: [candidateText])
-            let normalizedClaim = normalize(claimText)
-            let normalizedEvidence = normalize(candidateText)
+            let normalizedClaim = foldedForComparison(claimText)
+            let normalizedEvidence = foldedForComparison(candidateText)
             let hasExactClaim = normalizedEvidence.contains(normalizedClaim)
             let numericTokens = extractNumericLikeTokens(from: claimText)
             let numericCoverage = numericTokens.isEmpty
                 ? 1.0
-                : Float(numericTokens.filter { normalizedEvidence.contains($0.lowercased()) }.count) / Float(numericTokens.count)
-            let quoteBonus: Float = (!claim.evidenceQuote.isEmpty && normalizedEvidence.contains(normalize(claim.evidenceQuote))) ? 0.15 : 0
+                : Float(numericTokens.filter { Self.quantity($0, isStatedIn: candidateText) }.count) / Float(numericTokens.count)
+            let quoteBonus: Float = (!claim.evidenceQuote.isEmpty && normalizedEvidence.contains(foldedForComparison(claim.evidenceQuote))) ? 0.15 : 0
             let score = overlap + (hasExactClaim ? 0.75 : 0) + (numericCoverage * 0.35) + quoteBonus
             return (label: label, score: score)
         }.sorted { lhs, rhs in
@@ -1176,22 +1182,34 @@ final class SourceOnlyAnswerService {
         return "I couldn't verify a source-grounded answer from the retrieved evidence. \(reason)"
     }
 
-    private func claimMentionsRoute(_ text: String) -> Bool {
-        let lower = text.lowercased()
-        let routeTerms = ["intraperitoneal", "ip", "intravenous", "iv", "oral", "po", "subcutaneous", "incubation", "culture media", "topical", "injected"]
-        return routeTerms.contains { lower.contains($0) }
+    // Whole words, as `DomainIsolationService` since 5.7: "participants" holds "ip", "reported" holds "po" and "today"
+    // holds "day", so claims that name no route or duration were rejected for lacking one (2026-12-24).
+    nonisolated static func claimMentionsRoute(_ text: String) -> Bool {
+        let words = DomainIsolationService.normalize(text)
+        let routeTerms = [
+            "intraperitoneal", "intraperitoneally", "intravenous", "intravenously", "oral", "orally", "subcutaneous",
+            "subcutaneously", "incubation", "culture media", "topical", "topically", "injected",
+        ]
+        if routeTerms.contains(where: { words.contains(" \($0) ") }) { return true }
+        // The abbreviations only in capitals, and "IV" not as a numeral ("Phase IV").
+        let abbreviation =
+            #"\b(?:IP|PO)\b|(?<!(?i:phase|stage|type|class|grade|group|part|table|figure|level|cohort)\s)\bIV\b"#
+        return text.range(of: abbreviation, options: .regularExpression) != nil
     }
 
-    private func claimMentionsDuration(_ text: String) -> Bool {
-        let lower = text.lowercased()
-        let durationTerms = ["hour", "hours", "day", "days", "week", "weeks", "month", "months", "duration", "continuous"]
-        return durationTerms.contains { lower.contains($0) }
+    nonisolated static func claimMentionsDuration(_ text: String) -> Bool {
+        let words = DomainIsolationService.normalize(text)
+        let durationTerms = [
+            "hour", "hours", "day", "days", "week", "weeks", "month", "months", "duration", "continuous", "continuously",
+        ]
+        return durationTerms.contains { words.contains(" \($0) ") }
     }
 
-    private func claimMentionsDose(_ text: String) -> Bool {
+    nonisolated static func claimMentionsDose(_ text: String) -> Bool {
         let lower = text.lowercased()
-        let doseTerms = ["mg/kg", "mg/day", "mg/ml", "ug/ml", "bid", "dose", "dosing"]
-        return doseTerms.contains { lower.contains($0) }
+        if ["mg/kg", "mg/day", "mg/ml", "ug/ml"].contains(where: { lower.contains($0) }) { return true }
+        let words = DomainIsolationService.normalize(text)
+        return ["bid", "dose", "doses", "dosed", "dosing"].contains { words.contains(" \($0) ") }
     }
 
     private func claimMisstatesParallelControl(_ text: String, domainBlocks: [SourceOnlyDomainBlockDraft]) -> Bool {
@@ -1325,11 +1343,46 @@ final class SourceOnlyAnswerService {
         }
     }
 
+    /// Whether the evidence states a number with its unit (`extractNumericLikeTokens`), however it writes the pair: "60
+    /// days" is stated by "a 60-day notice", "sixty (60) days" and "60 (sixty) days", "5 mg" by "5mg" (2026-12-24: only
+    /// the same spelling counted, so right claims were rejected). "5 mg" is not stated by "5 g".
+    nonisolated static func quantity(_ token: String, isStatedIn evidence: String) -> Bool {
+        let wanted = token.lowercased()
+        let stated = evidence.lowercased()
+        if stated.contains(wanted) { return true }
+        let digits = String(wanted.prefix { $0.isNumber || $0 == "." })
+        let unit = wanted.dropFirst(digits.count).trimmingCharacters(in: .whitespaces)
+        guard !digits.isEmpty else { return false }
+        // The document can write a decimal comma: "2,5 mg".
+        let number = NSRegularExpression.escapedPattern(for: digits).replacingOccurrences(of: "\\.", with: "[.,]")
+        if unit.isEmpty {
+            let alone = #"(?<!\d)"# + number + #"(?![.,]?\d)"#
+            return digits.contains(".") && NumericValueExtractor.writesDecimalComma(evidence)
+                && stated.range(of: alone, options: .regularExpression) != nil
+        }
+        let spellings = [
+            #"days?"#, #"weeks?"#, #"hours?|hrs?|h"#, #"minutes?|mins?"#, #"mg|milligrams?"#, #"g|grams?"#, #"volts?|v"#,
+        ]
+        let sameUnit =
+            spellings.first { unit.range(of: "^(?:\($0))$", options: .regularExpression) != nil }
+            ?? NSRegularExpression.escapedPattern(for: unit)
+        let pattern =
+            #"(?<![\d.])"# + number
+            + #"(?:\s*\([^()\n]{1,24}\))?[\s)\]\u2010-\u2013-]{0,3}(?:"# + sameUnit + #")(?![\p{L}\d/])"#
+        return stated.range(of: pattern, options: .regularExpression) != nil
+    }
+
     private func normalize(_ text: String) -> String {
         text.lowercased()
             .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
+    }
+
+    /// `normalize` with accents and dashes folded as `respond` folds them for a refused prompt, so a quote copied from
+    /// that prompt still matches its passage (2026-12-24).
+    func foldedForComparison(_ text: String) -> String {
+        sanitizeForLanguageDetection(normalize(text))
     }
 
     private func normalizedSentence(_ text: String) -> String {
@@ -1394,6 +1447,21 @@ final class SourceOnlyAnswerService {
         claimId
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .uppercased()
+    }
+
+    /// Sends the text as the documents have it, and without its accents only when Apple's detector refuses its
+    /// language (2026-12-24: every prompt lost them, so quotes were checked against altered words).
+    private func respond<Content: Generable>(
+        in session: LanguageModelSession, to prompt: String, generating type: Content.Type,
+        options: GenerationOptions = GenerationOptions()
+    ) async throws -> LanguageModelSession.Response<Content> {
+        do {
+            return try await session.respond(to: prompt, generating: type, options: options)
+        } catch {
+            let folded = sanitizeForLanguageDetection(prompt)
+            guard FoundationModelErrorMapper.isUnsupportedLanguage(error), folded != prompt else { throw error }
+            return try await session.respond(to: folded, generating: type, options: options)
+        }
     }
 
     private func sanitizeForLanguageDetection(_ text: String) -> String {

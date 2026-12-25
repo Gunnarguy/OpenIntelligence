@@ -20,6 +20,22 @@ enum QuotaPolicy {
     /// Free-tier daily allowance for Maximum mode.
     static let freeMaximumModeDailyLimit: Int = 3
 
+    /// Whether an answer used one of the free plan's Maximum runs: Maximum ran, and Apple's model wrote something in it.
+    /// The one rule for the chat and the actions, read from the answer's own record once it's back, so a run that failed
+    /// or was stopped has none to read and isn't counted (5.9.1). Nor is one that:
+    /// - ended as a Standard answer (`executeAgenticQuery` hands a failed lookup to Standard);
+    /// - was copied from a document with no model (the precision lookup, or a device where the model can't run), which
+    ///   records 0 tokens;
+    /// - was the documents' own words because the model couldn't run;
+    /// - was asked of a library with no passages.
+    /// A run that searched and found nothing is counted: the model planned its searches.
+    static func countsAsMaximumRun(_ answer: ResponseMetadata) -> Bool {
+        answer.qualityModeName == RAGQualityMode.maximum.displayName
+            && answer.tokensGenerated > 0
+            && answer.gatingDecision?.hasPrefix("excerpts_only") != true
+            && answer.gatingDecision?.hasPrefix("no_documents") != true
+    }
+
     /// Returns the allowed document count for a given workspace tier.
     static func documentLimit(for tier: WorkspaceTier = .free) -> Int {
         switch tier {
@@ -73,11 +89,11 @@ struct EvidenceThreadQuotaError: LocalizedError {
     let tier: WorkspaceTier
 
     var errorDescription: String? {
-        "Thread limit reached. Your \(tier.displayName) plan supports up to \(limit) active threads per library."
+        "You've reached the \(tier.displayName) plan's limit of \(limit) conversations in a library."
     }
 
     var recoverySuggestion: String? {
-        "Delete an existing thread or upgrade your plan to create more."
+        "Delete a conversation, or upgrade to keep more."
     }
 }
 
@@ -108,6 +124,8 @@ struct LibraryQuotaError: LocalizedError {
     }
 
     var recoverySuggestion: String? {
-        "Delete or merge a library, or upgrade to a plan with more library capacity."
+        // No plan holds more than Lifetime.
+        tier == .lifetime
+            ? "Delete a library to make room." : "Delete a library, or upgrade to a plan with more libraries."
     }
 }

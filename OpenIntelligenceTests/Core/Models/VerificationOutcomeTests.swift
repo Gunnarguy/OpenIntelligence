@@ -194,7 +194,7 @@ final class VerificationOutcomeTests: XCTestCase {
             ["the answer as a whole reads far from its passages"])
         XCTAssertEqual(
             VerificationOutcome.failedChecks(in: "lenient,unverified:Gate C: Numeric Sanity+Gate H: Answer Completeness"),
-            ["a number in the answer is not in the passages", "part of the question may be left unanswered"])
+            ["a number in the answer isn't in the passages", "part of the question may be left unanswered"])
         XCTAssertEqual(VerificationOutcome.failedChecks(in: "verified:88%"), [])
         XCTAssertEqual(VerificationOutcome.failedChecks(in: nil), [])
         // A name this list does not know is shown as written rather than dropped.
@@ -213,7 +213,7 @@ final class VerificationOutcomeTests: XCTestCase {
         let deepThink = "unverified:Gate E: Semantic Grounding,answers:full"
         XCTAssertEqual(
             VerificationOutcome.partialSummary(gatingDecision: deepThink, claims: claims),
-            "5 of 6 claims are supported by your documents. One check of the whole answer did not pass: "
+            "5 of 6 claims are supported by your documents. One check of the whole answer didn't pass: "
                 + "the answer as a whole reads far from its passages.")
         let unsupported = StructuredAnswer.Claim(
             claim: "Probiotics cure canine anxiety.", evidenceIds: [], confidence: 0.1, isExtracted: false,
@@ -225,13 +225,13 @@ final class VerificationOutcomeTests: XCTestCase {
             gatingDecision: deepThink, claims: [supported, unsupported, unchecked])
         XCTAssertEqual(
             withUnsupported,
-            "1 of 3 claims are supported by your documents. One check of the whole answer did not pass: "
+            "1 of 3 claims are supported by your documents. One check of the whole answer didn't pass: "
                 + "the answer as a whole reads far from its passages. "
                 + "Not found in your documents: \u{201C}Probiotics cure canine anxiety.\u{201D}.")
         // Partial from the claims alone keeps the copy it had.
         XCTAssertEqual(
             VerificationOutcome.partialSummary(gatingDecision: "verified:87%", claims: [partial]),
-            "Some parts of this answer are well-supported by your documents, but not all claims could be verified.")
+            "Your documents support some of this answer, but not every claim could be verified.")
     }
 
     private static func claim(_ verdict: StructuredAnswer.Claim.VerificationVerdict?) -> StructuredAnswer.Claim {

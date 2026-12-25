@@ -202,10 +202,10 @@ final class MarkdownLabelBulletTests: XCTestCase {
     }
 
     func testTablesAndCodeAreUnchanged() {
-        // Compact pipes: the inline normalizer splits `| a | b |` rows apart before any table is read, with
-        // the switch on or off (the equality check below holds for that spelling too).
+        // Through 5.9 the inline normalizer split these spaced rows apart, so no table was read (2026-12-24).
         let spaced = "| Stage | Where |\n|---|---|\n| **Parsing:** | Device |"
         XCTAssertEqual(blocks(spaced), blocks(spaced, on: false))
+        XCTAssertEqual(blocks(spaced), ["table: Stage | Where"])
         let text = """
             |Stage|Where|
             |---|---|

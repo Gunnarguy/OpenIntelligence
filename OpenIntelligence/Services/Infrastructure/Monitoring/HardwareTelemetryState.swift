@@ -12,7 +12,7 @@
 //  state, which is a perfect proxy for hardware usage.
 //
 //  ALSO exposes REAL hardware metrics where Apple APIs permit:
-//  - CPU time consumed by this process (mach_task_info)
+//  - CPU time consumed by this process (`MachCPUMonitor`)
 //  - Available memory (os_proc_available_memory)
 //  - GPU memory allocated (MTLDevice.currentAllocatedSize)
 //  - Thermal state (ProcessInfo.thermalState)
@@ -84,8 +84,7 @@ enum HardwareActivityType: String, Sendable {
     case embeddingGeneration = "Embedding"
     /// The Core AI copy of the embedding model, which runs on the GPU (5.7).
     case embeddingOnGPU = "Embedding (GPU)"
-    /// Core ML embedding limited to the CPU: the Simulator, a background import without the GPU, or Apple's
-    /// NaturalLanguage word vectors (5.7).
+    /// Core ML embedding limited to the CPU in the Simulator, or Apple's NaturalLanguage word vectors (5.7).
     case embeddingOnCPU = "Embedding (CPU)"
     case llmInference = "LLM Inference"
     case reranking = "ReRanking"
@@ -105,9 +104,9 @@ enum HardwareActivityType: String, Sendable {
     case dataDecoding = "Data Decoding"
 
     /// Which chip an embedding call lights in the X-Ray, from the library's provider (5.7). Until 5.7 every embedding
-    /// lit the Neural Engine: the Core AI copy, which runs on the GPU, and Core ML on the CPU alone in the Simulator or a
-    /// background import too. Core ML plans the MiniLM copy onto the Neural Engine (150 of 161 operations under `.all`,
-    /// `BenchmarkRuns/2026-10-18-compute-plan`); NaturalLanguage's word vectors are CPU work.
+    /// lit the Neural Engine: the Core AI copy, which runs on the GPU, and Core ML on the CPU alone in the Simulator too.
+    /// A background import asks for the CPU and the Neural Engine since 5.8 (`backgroundComputeUnits`), so it lights the
+    /// Neural Engine as well. NaturalLanguage's word vectors are CPU work.
     nonisolated static func embeddingActivity(providerId: String) -> HardwareActivityType {
         switch providerId {
         case "coreai_sentence_embedding":
@@ -116,7 +115,7 @@ enum HardwareActivityType: String, Sendable {
             #if targetEnvironment(simulator)
                 return .embeddingOnCPU
             #else
-                return DeviceCapabilityService.isBackgroundCPUSafeIngestionProfileActive ? .embeddingOnCPU : .embeddingGeneration
+                return .embeddingGeneration
             #endif
         default:
             return .embeddingOnCPU
@@ -209,15 +208,15 @@ final class HardwareTelemetryState {
     /// GPU memory allocated (bytes) - from MTLDevice
     private(set) var gpuMemoryAllocated: UInt64 = 0
 
-    /// CPU time consumed by this process (seconds) - from mach_task_info
+    /// CPU time consumed by this process (seconds)
     private(set) var cpuTimeConsumed: Double = 0
 
     /// Detailed metrics string for display
     private(set) var detailedMetricsString: String = ""
 
-    // MARK: - REAL CPU Usage (from Mach APIs via SystemStateMonitor)
+    // MARK: - Measured CPU Usage (`MachCPUMonitor`)
 
-    /// Real system-wide CPU usage (0-100%) - same as Xcode Energy Impact shows
+    /// Real system-wide CPU usage (0-100%)
     private(set) var realSystemCpuPercent: Double = 0
 
     /// Real process (our app) CPU usage (0-100%) - how much CPU WE are using
@@ -271,10 +270,19 @@ final class HardwareTelemetryState {
             self.percentage = percentage == -1 ? -1 : Swift.min(100, Swift.max(0, percentage))
             self.opsCount = opsCount
         }
+
+        /// What the iPhone's legend prints: a percentage for the CPU, which is measured, and busy or idle for the Neural
+        /// Engine and GPU, whose use no app can read, as the full legend says. Through 5.9 the iPhone printed the app's
+        /// own activity level there as a percentage (2026-12-24).
+        var compactReading: String {
+            // Int(Double) traps on a non-finite value; the initializer screens it, and this is the second check.
+            let value = percentage.isFinite ? percentage : 0
+            return name == "CPU" ? "\(Int(value))%" : value > 1 ? "busy" : "idle"
+        }
     }
 
     /// All triggered components with their stats (for legend) - updated every 500ms
-    /// CPU: REAL % from Mach APIs (same as Xcode Energy Impact)
+    /// CPU: measured % (`MachCPUMonitor`)
     /// ANE/GPU: Activity-based indicators (Apple doesn't expose utilization %)
     private(set) var componentActivities: [ComponentActivity] = []
 
@@ -282,14 +290,13 @@ final class HardwareTelemetryState {
     @ObservationIgnored private var lastPublishedActivities: [ComponentActivity] = []
 
     /// Rebuild the component activities array (stable order, only publish on change)
-    /// NOW USES REAL CPU % from Mach APIs (same as Xcode Energy Impact)
+    /// The CPU's % is measured (`MachCPUMonitor`)
     /// ANE/GPU show activity-based indicators since Apple doesn't expose their utilization
     /// Taptic is shown separately — it's an output device, not a compute unit.
     private func rebuildComponentActivities() {
         var activities: [ComponentActivity] = []
 
-        // CPU - ALWAYS SHOW with REAL percentage from Mach APIs
-        // This is the SAME metric Xcode Energy Impact uses
+        // CPU - ALWAYS SHOW with the measured percentage
         let realCpuPct = realProcessCpuPercent
         activities.append(
             ComponentActivity(
@@ -374,6 +381,7 @@ final class HardwareTelemetryState {
     @ObservationIgnored private var decayTimers: [HardwareComponent: Task<Void, Never>] = [:]
     @ObservationIgnored private var historyTimer: Task<Void, Never>?
     @ObservationIgnored private var cpuMonitorTask: Task<Void, Never>?
+    @ObservationIgnored private var processCPUBaseline: MachCPUMonitor.ProcessCPUBaseline?
     @ObservationIgnored private var systemStateSubscription: AnyCancellable?
 
     /// Maximum history entries to keep
@@ -393,6 +401,16 @@ final class HardwareTelemetryState {
         decayTimers.values.forEach { $0.cancel() }
     }
 
+    /// Whether the X-Ray, the only screen that reads what the two loops below collect, is turned on. Through 5.9 they ran
+    /// for the life of the app with it off, or on a Mac, which has none (2026-12-24).
+    private static var isXRayOn: Bool {
+        #if os(macOS)
+            return false
+        #else
+            return UserDefaults.standard.bool(forKey: "showSiliconHUD")
+        #endif
+    }
+
     // MARK: - Real CPU Monitoring
 
     /// Continuously monitor real CPU usage from SystemStateMonitor (Mach APIs)
@@ -410,10 +428,14 @@ final class HardwareTelemetryState {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(500))
                 guard let self = self else { break }
+                guard Self.isXRayOn else {
+                    self.processCPUBaseline = nil
+                    continue
+                }
 
                 // Get fresh CPU readings
                 let systemCpu = MachCPUMonitor.getSystemCPUUsage()
-                let processCpu = MachCPUMonitor.getProcessCPUUsage()
+                let processCpu = MachCPUMonitor.getProcessCPUUsage(since: &self.processCPUBaseline)
 
                 await MainActor.run {
                     self.realSystemCpuPercent = systemCpu
@@ -764,6 +786,7 @@ final class HardwareTelemetryState {
         historyTimer = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(200))
+                guard Self.isXRayOn else { continue }
                 self?.recordHistory()
             }
         }
@@ -799,36 +822,16 @@ final class HardwareTelemetryState {
 
     // MARK: - Real Hardware Metrics Collection
 
-    /// Update CPU time from mach_task_info (actual kernel metric)
+    /// Update the measured CPU time and GPU memory
     private func updateRealHardwareMetrics() {
         // Get CPU time consumed by this task
-        cpuTimeConsumed = Self.getTaskCPUTime()
+        cpuTimeConsumed = Double(MachCPUMonitor.processCPUTimeMicroseconds()) / 1_000_000
 
         // Get GPU memory allocated
         gpuMemoryAllocated = Self.getGPUMemoryAllocated()
 
         // Update detailed metrics string (rate limited to every 1s via history)
         updateDetailedMetrics()
-    }
-
-    /// Get total CPU time consumed by this process (user + system time)
-    /// Uses mach_task_info which is a public API on iOS
-    private static func getTaskCPUTime() -> Double {
-        var info = mach_task_basic_info()
-        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size)
-
-        let result = withUnsafeMutablePointer(to: &info) {
-            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
-            }
-        }
-
-        guard result == KERN_SUCCESS else { return 0 }
-
-        // user_time and system_time are in time_value_t (seconds + microseconds)
-        let userSeconds = Double(info.user_time.seconds) + Double(info.user_time.microseconds) / 1_000_000
-        let systemSeconds = Double(info.system_time.seconds) + Double(info.system_time.microseconds) / 1_000_000
-        return userSeconds + systemSeconds
     }
 
     /// Get GPU memory currently allocated by Metal

@@ -93,7 +93,7 @@ struct LibraryIntelligenceCard: View {
                     // suggests, not the library's settings (2026-10-20).
                     Text(
                         showsTechnicalDetails
-                            ? "Suggested by the library analysis; each import sets its own plan"
+                            ? "Suggested by the library analysis. Each import sets its own plan"
                             : "What the analysis suggests. Each document gets its own when it's added."
                     )
                     .font(.caption)
@@ -107,17 +107,18 @@ struct LibraryIntelligenceCard: View {
                         color: .accentColor
                     )
 
+                    // Capped as an import caps it: the plan asks for up to 420 words and 70 of overlap.
                     IntelligenceMetricRow(
                         icon: "textformat.size",
                         label: showsTechnicalDetails ? "Target Chunk Size" : "Passage Length",
-                        value: "\(report.chunking.targetWordWindow) words",
+                        value: "\(min(report.chunking.targetWordWindow, SemanticChunker.ChunkingConfig.maxTargetSize)) words",
                         color: .accentColor
                     )
 
                     IntelligenceMetricRow(
                         icon: "arrow.left.arrow.right",
                         label: "Overlap",
-                        value: "\(report.chunking.overlapWords) words",
+                        value: "\(min(report.chunking.overlapWords, SemanticChunker.ChunkingConfig.maxOverlap)) words",
                         color: .accentColor
                     )
 
@@ -192,14 +193,14 @@ struct LibraryIntelligenceCard: View {
                         IntelligenceMetricRow(
                             icon: "textformat.size",
                             label: showsTechnicalDetails ? "Target Chunk Size" : "Passage Length",
-                            value: "\(directive.targetWordWindow) words",
+                            value: "\(min(directive.targetWordWindow, SemanticChunker.ChunkingConfig.maxTargetSize)) words",
                             color: .secondary
                         )
 
                         IntelligenceMetricRow(
                             icon: "arrow.left.arrow.right",
                             label: "Overlap",
-                            value: "\(directive.overlapWords) words",
+                            value: "\(min(directive.overlapWords, SemanticChunker.ChunkingConfig.maxOverlap)) words",
                             color: .secondary
                         )
                     }

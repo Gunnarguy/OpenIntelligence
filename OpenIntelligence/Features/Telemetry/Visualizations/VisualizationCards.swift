@@ -268,55 +268,65 @@ struct AtlasToggleChip: View {
             )
             .foregroundStyle(isOn ? .white : .white.opacity(0.6))
         }
+        // On or off showed only in the fill (2026-12-24).
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
 
 struct CompactInsightCard: View {
     let insight: VisualizationInsight
-    let onTap: () -> Void
+    /// What a tap opens; nil for a card that opens nothing, which is then not a button.
+    let onTap: (() -> Void)?
 
     var body: some View {
-        Button(action: onTap) {
-            VStack(alignment: .leading, spacing: DSSpacing.sm) {
-                HStack(spacing: DSSpacing.sm) {
-                    Image(systemName: insight.icon)
-                        .scaledFont(size: 16)
-                        .foregroundStyle(insight.color)
+        if let onTap {
+            Button(action: onTap) { card }
+                .buttonStyle(.plain)
+        } else {
+            card
+                .accessibilityElement(children: .combine)
+        }
+    }
 
-                    Text(insight.title)
-                        .font(.subheadline)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+    private var card: some View {
+        VStack(alignment: .leading, spacing: DSSpacing.sm) {
+            HStack(spacing: DSSpacing.sm) {
+                Image(systemName: insight.icon)
+                    .scaledFont(size: 16)
+                    .foregroundStyle(insight.color)
 
-                Text(insight.subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text(insight.title)
+                    .font(.subheadline)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .multilineTextAlignment(.leading)
+            }
 
-                if let metric = insight.metrics.first {
-                    HStack(spacing: DSSpacing.xs) {
-                        Text(metric.value)
-                            .font(.caption2)
-                            .fontWeight(.semibold)
-                            .foregroundStyle(DSColors.readable(insight.color))
-                        Text(metric.label)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
+            Text(insight.subtitle)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
+
+            if let metric = insight.metrics.first {
+                HStack(spacing: DSSpacing.xs) {
+                    Text(metric.value)
+                        .font(.caption2)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(DSColors.readable(insight.color))
+                    Text(metric.label)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
             }
-            .frame(width: 160)
-            .padding(DSSpacing.md)
-            // The app's card, without the colored edge only this card had (5.8 premium pass).
-            .background(
-                RoundedRectangle(cornerRadius: DSCorners.card, style: .continuous)
-                    .fill(DSColors.surface)
-                    .shadow(color: .black.opacity(0.04), radius: DSSpacing.sm, x: 0, y: DSSpacing.xs)
-            )
         }
-        .buttonStyle(.plain)
+        .frame(width: 160)
+        .padding(DSSpacing.md)
+        // The app's card, without the colored edge only this card had (5.8 premium pass).
+        .background(
+            RoundedRectangle(cornerRadius: DSCorners.card, style: .continuous)
+                .fill(DSColors.surface)
+                .shadow(color: .black.opacity(0.04), radius: DSSpacing.sm, x: 0, y: DSSpacing.xs)
+        )
     }
 }

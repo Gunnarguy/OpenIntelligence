@@ -252,11 +252,25 @@ extension WorkspaceSyncService {
         await ensureItemsAvailableLocally(urls)
     }
 
+    /// A pass leaves a file changed in the last 15 minutes, as its local half does: the list that names it may still be
+    /// on its way from another device. A deleted library's don't wait.
+    struct RecentFilesKept: Sendable {
+        let exceptLibraries: Set<UUID>
+    }
+
     @concurrent nonisolated func cleanupSharedWorkspace(
         sharedRoot: URL,
         syncedContainerIDs: Set<UUID>,
-        referencedRelativePaths: Set<String>
+        deletedContainerIDs: Set<UUID>,
+        referencedRelativePaths: Set<String>,
+        recentFilesKept: RecentFilesKept? = nil
     ) async throws {
+        // Only a library recorded as deleted loses its conversations here, never one this device just doesn't list.
+        for id in deletedContainerIDs.subtracting(syncedContainerIDs) {
+            let conversations = sharedRoot.appendingPathComponent("EvidenceThreads/\(id.uuidString)", isDirectory: true)
+            if fileManager.fileExists(atPath: conversations.path) { try? Self.coordinatedRemoveItem(at: conversations) }
+        }
+
         let contents = try fileManager.contentsOfDirectory(
             at: sharedRoot,
             includingPropertiesForKeys: [.isDirectoryKey],
@@ -267,11 +281,16 @@ extension WorkspaceSyncService {
             let name = item.lastPathComponent
 
             if name == Self.importedDocumentsFolderName {
-                try await cleanupSharedImportedDocuments(at: item, referencedRelativePaths: referencedRelativePaths, sharedRoot: sharedRoot)
+                try await cleanupSharedImportedDocuments(
+                    at: item, referencedRelativePaths: referencedRelativePaths, sharedRoot: sharedRoot,
+                    recentFilesKept: recentFilesKept)
                 continue
             }
 
             if let containerId = containerIdFromArtifactName(name), !syncedContainerIDs.contains(containerId) {
+                if let recentFilesKept, !recentFilesKept.exceptLibraries.contains(containerId), changedRecently(item) {
+                    continue
+                }
                 try? Self.coordinatedRemoveItem(at: item)
             }
         }
@@ -280,7 +299,8 @@ extension WorkspaceSyncService {
     @concurrent nonisolated private func cleanupSharedImportedDocuments(
         at importedDocumentsDirectory: URL,
         referencedRelativePaths: Set<String>,
-        sharedRoot: URL
+        sharedRoot: URL,
+        recentFilesKept: RecentFilesKept?
     ) async throws {
         guard fileManager.fileExists(atPath: importedDocumentsDirectory.path) else { return }
 
@@ -293,8 +313,13 @@ extension WorkspaceSyncService {
         for fileURL in contents {
             guard let relativePath = relativePath(from: sharedRoot, to: fileURL) else { continue }
             guard !referencedRelativePaths.contains(relativePath) else { continue }
+            if recentFilesKept != nil, changedRecently(fileURL) { continue }
             try? Self.coordinatedRemoveItem(at: fileURL)
         }
+    }
+
+    nonisolated private func changedRecently(_ url: URL) -> Bool {
+        Date().timeIntervalSince(modificationDate(for: url)) < 900
     }
 
     nonisolated private func containerIdFromArtifactName(_ name: String) -> UUID? {
@@ -409,16 +434,25 @@ extension WorkspaceSyncService {
         return (activeLeaseScore, stageScore, progressScore, heartbeatScore)
     }
 
+    /// How many of these libraries the plan's limit counts: all but the app's own guide, as everywhere else
+    /// (`ContainerService.countedLibraryCount`). Through 5.9 a pass counted the guide too, so a person with as many
+    /// libraries as the plan allows couldn't sync any of them (found 2026-12-24).
+    nonisolated func countedLibraryCount(of containers: [KnowledgeContainer]) -> Int {
+        let guide = defaults.string(forKey: ContainerService.guideLibraryIdKey)
+        return containers.filter { $0.id.uuidString != guide }.count
+    }
+
     nonisolated func enforceLibraryLimit(for containers: [KnowledgeContainer]) throws {
         let limit = EntitlementStore.currentLibraryLimit(defaults: defaults)
-        guard containers.count <= limit else {
+        let counted = countedLibraryCount(of: containers)
+        guard counted <= limit else {
             let tier = EntitlementStore.currentEffectiveTier(defaults: defaults)
-            throw LibraryQuotaError(limit: limit, attemptedCount: containers.count, tier: tier)
+            throw LibraryQuotaError(limit: limit, attemptedCount: counted, tier: tier)
         }
     }
 
     @concurrent nonisolated func resolveSharedMetadataConflictsIfNeeded(in sharedRoot: URL) async throws {
-        for fileName in Self.criticalMetadataFileNames {
+        for fileName in Self.criticalMetadataFileNames.union([Self.movedOffLibrariesFileName]) {
             let fileURL = sharedRoot.appendingPathComponent(fileName)
             try await resolveConflictsIfNeeded(at: fileURL, sharedRoot: sharedRoot)
         }
@@ -430,6 +464,10 @@ extension WorkspaceSyncService {
             return
         }
 
+        // The versions read and merged. Only these are cleared: one still downloading, or written by a newer version,
+        // waits for a later pass. Through 5.9 every version was removed, the unread ones too (found 2026-12-24).
+        var settled: [NSFileVersion] = []
+
         switch url.lastPathComponent {
         case "containers.json":
             var collections: [[KnowledgeContainer]] = []
@@ -438,8 +476,9 @@ extension WorkspaceSyncService {
             }
             for version in conflictVersions where version.hasLocalContents {
                 if let data = try? Data(contentsOf: version.url),
-                   let decoded = try? JSONDecoder().decode([KnowledgeContainer].self, from: data) {
+                   let decoded = try? UnreadableList.sharedEntries(ofList: [KnowledgeContainer].self, in: data, of: url) {
                     collections.append(decoded)
+                    settled.append(version)
                 }
             }
             let merged = collections.reduce(into: [KnowledgeContainer]()) { partial, next in
@@ -454,8 +493,9 @@ extension WorkspaceSyncService {
             }
             for version in conflictVersions where version.hasLocalContents {
                 if let data = try? Data(contentsOf: version.url),
-                   let decoded = try? JSONDecoder().decode([Document].self, from: data) {
+                   let decoded = try? UnreadableList.sharedEntries(ofList: [Document].self, in: data, of: url) {
                     sourced.append(contentsOf: decoded.map { SourcedDocument(document: $0, sourceRoot: sharedRoot) })
+                    settled.append(version)
                 }
             }
             let merged = try await mergeDocuments(sourced, into: sharedRoot)
@@ -467,8 +507,10 @@ extension WorkspaceSyncService {
                 mergedState = current
             }
             for version in conflictVersions where version.hasLocalContents {
-                if let data = try? Data(contentsOf: version.url),
-                   let decoded = try? JSONDecoder().decode(PersistedIngestionQueueStateRecord.self, from: data) {
+                guard let data = try? Data(contentsOf: version.url) else { continue }
+                // One that is here and can't be read is cleared: the device that wrote it holds its own queue.
+                settled.append(version)
+                if let decoded = try? JSONDecoder().decode(PersistedIngestionQueueStateRecord.self, from: data) {
                     mergedState = mergeIngestionQueue(shared: mergedState, local: decoded)
                 }
             }
@@ -476,13 +518,29 @@ extension WorkspaceSyncService {
                 try Self.writeJSON(mergedState, to: url)
             }
 
+        // Two devices moved a library off iCloud at once: both are on the list.
+        case Self.movedOffLibrariesFileName:
+            let lists = conflictVersions.filter(\.hasLocalContents).compactMap { version -> [String]? in
+                guard let data = try? Data(contentsOf: version.url),
+                    let ids = try? UnreadableList.sharedEntries(ofList: [String].self, in: data, of: url)
+                else { return nil }
+                settled.append(version)
+                return ids
+            }
+            try changeLibrariesMovedOffICloud(in: sharedRoot) { $0.formUnion(lists.joined()) }
+
         default:
             break
         }
 
-        for version in conflictVersions {
+        for version in settled {
             version.isResolved = true
             try? version.remove()
+        }
+        if settled.count < conflictVersions.count {
+            Log.warning(
+                "[WorkspaceSync] \(conflictVersions.count - settled.count) conflicting version(s) of \(url.lastPathComponent) could not be read yet; left for a later pass.",
+                category: .vectorDB)
         }
     }
 

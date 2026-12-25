@@ -26,9 +26,9 @@ struct SourceFidelityStatus: View {
         
         var description: String {
             switch self {
-            case .sourceLocked: return "All claims are fully verified and grounded in cited sources."
-            case .partiallySupported: return "Most claims are grounded, but some details could not be fully verified."
-            case .insufficientEvidence: return "Retrieved evidence was insufficient to safely verify the answer."
+            case .sourceLocked: return "This answer passed its checks against your documents."
+            case .partiallySupported: return "Some of this answer couldn't be fully verified."
+            case .insufficientEvidence: return "This answer isn't backed up by passages from your documents."
             case .notChecked: return "No check ran against your documents for this answer."
             }
         }
@@ -68,10 +68,31 @@ struct SourceFidelityStatus: View {
     
     let level: FidelityLevel
     let score: Float?
+    /// What the card says under its title, when the answer has more to say than its level (`detail(for:)`).
+    var detail: String? = nil
     
-    init(level: FidelityLevel, score: Float? = nil) {
+    init(level: FidelityLevel, score: Float? = nil, detail: String? = nil) {
         self.level = level
         self.score = score
+        self.detail = detail
+    }
+
+    /// The card's sentence for one answer. An answer can pass its checks with only some of its claims supported, and a
+    /// refusal makes no claim, yet both read "All claims" or "Most claims" (2026-12-24).
+    static func detail(for level: FidelityLevel, claims: [StructuredAnswer.Claim], gaveNoAnswer: Bool) -> String {
+        if gaveNoAnswer { return "No answer was given, so there are no claims to check." }
+        let supported = claims.filter { $0.verificationVerdict == .supported }.count
+        let checked = claims.contains { $0.verificationVerdict != nil }
+        guard checked, level == .sourceLocked || level == .partiallySupported else { return level.description }
+        if level == .sourceLocked, supported == claims.count {
+            return "Fact Check supports every claim in this answer."
+        }
+        if supported == claims.count {
+            let all = claims.count == 1 ? "its one claim" : "all \(claims.count) of its claims"
+            return "Fact Check supports \(all), but this answer didn't pass every check."
+        }
+        if claims.count == 1 { return "\(level.description) Fact Check doesn't fully support its one claim." }
+        return "\(level.description) Fact Check supports \(supported) of its \(claims.count) claims."
     }
     
     init(fidelityScore: Float, shouldAbstain: Bool) {
@@ -114,7 +135,7 @@ struct SourceFidelityStatus: View {
                     }
                 }
                 
-                Text(level.description)
+                Text(detail ?? level.description)
                     .scaledFont(size: 11)
                     .foregroundStyle(DSColors.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)

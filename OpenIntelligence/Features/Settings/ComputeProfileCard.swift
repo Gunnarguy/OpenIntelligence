@@ -124,39 +124,34 @@ struct ComputeProfileCard: View {
         let depth = DeviceCapabilityService.shared.depth(for: profile)
         let deeper = depth != .standard
         let searching = DeviceCapabilityService.coreMLComputeUnits(for: profile)
-        let importing = DeviceCapabilityService.embeddingComputeUnits(for: profile)
+        // The rule `embeddingComputeUnitsDuringIngestion` applies: without Apple Intelligence an import never asks for
+        // the GPU, in any profile (2026-12-24).
+        let importing: MLComputeUnits =
+            DeviceCapabilityService.shared.tier == .unsupported
+            ? .cpuAndNeuralEngine : DeviceCapabilityService.embeddingComputeUnits(for: profile)
         let cleanup = DeviceCapabilityService.cleansScannedPagesOnGPU(for: profile)
         let large = DeviceCapabilityService.searchesLargeLibrariesOnGPU(for: profile)
         let backgroundGPU = systemOffersBackgroundGPU && backgroundGPUProfiles.contains(profile)
-        // On a Mac a new library embeds with Core AI, which runs on the GPU whatever the profile (5.8 review; the
-        // profile's Core ML units apply to a library made with Core ML).
-        let coreAI = EmbeddingProviderDefaults.preferredSentenceProviderId == EmbeddingProviderDefaults.coreAI
-        let coreAINote =
-            " On this Mac a new library embeds with Core AI, which runs on the GPU in every profile and one passage at a "
-            + "time; these Core ML units apply to a library made with Core ML."
         // These sentences name their exception paths after the Gemini review (2026-11-10); each was then checked
         // against the code by a Claude reviewer on 2026-11-11, and the ones it refuted were corrected.
         return [
             Workload(
                 id: "search", name: "Search by meaning", icon: "magnifyingglass",
-                chips: coreAI ? [.gpu] : Self.chips(searching),
-                engine: coreAI
-                    ? "Core AI on the GPU (new Mac libraries)" : "Core ML, asks for MLComputeUnits \(Self.unitsName(searching))",
+                chips: Self.chips(searching),
+                engine: "Core ML, asks for MLComputeUnits \(Self.unitsName(searching))",
                 detail: "A question is usually turned into one 384-number embedding by the app's embedding model (some "
                     + "searches embed several phrasings, and a repeated one can come from a cache). Core ML decides "
                     + "where each layer runs among \(GPUExecutionProfile.chipNames(searching)). The model's chips are set "
                     + "when it loads, so a change applies to searching from the next launch."
-                    + (coreAI ? coreAINote : "")
                     + (deeper
-                        ? " In a Standard search \(profile.displayName) reranks up to \(depth.rerankCeiling) passages (250 in Balanced) and takes up to \(depth.keywordLimit) keyword results (60); the Deep Think and Maximum answer modes search more narrowly and stop at smaller numbers."
+                        ? " In a Standard search \(profile.displayName) reranks up to \(depth.rerankCeiling) passages (250 in Balanced) and takes up to \(depth.keywordLimit) keyword results (60). The Deep Think and Maximum answer modes search more narrowly and stop at smaller numbers."
                         : "")
                     + (profile == .maximum ? " Full Power also loads its Core ML models for prediction speed." : ""),
                 note: nil),
             Workload(
                 id: "import", name: "Import documents", icon: "square.and.arrow.down",
-                chips: coreAI ? [.gpu] : Self.chips(importing),
-                engine: coreAI
-                    ? "Core AI on the GPU (new Mac libraries)" : "Core ML, asks for MLComputeUnits \(Self.unitsName(importing))",
+                chips: Self.chips(importing),
+                engine: "Core ML, asks for MLComputeUnits \(Self.unitsName(importing))",
                 detail: "A new document's passages are handed to the embedding model up to \(concurrency.embeddingParallel) "
                     + "at a time (Core ML runs more than 4 side by side), on \(GPUExecutionProfile.chipNames(importing)). "
                     + "How many is set by the \(chipName) and its memory"
@@ -164,7 +159,6 @@ struct ComputeProfileCard: View {
                         ? "; Efficiency takes about half, so an import runs cooler and slower, with the same search depth and re-reading. Its pages skip the extra cleanup pass."
                         : ".")
                     + " A background import without the GPU asks for the CPU and Neural Engine."
-                    + (coreAI ? coreAINote : "")
                     + (depth == .performance
                         ? " \(profile.displayName) re-reads up to \(depth.rescueRegions) hard regions a page (12 in Balanced). It steps down while the device is hot, in Low Power Mode or in a background import without the GPU."
                         : "")
@@ -187,7 +181,7 @@ struct ComputeProfileCard: View {
                 engine: large ? "Metal on the GPU, the rest on the CPU" : "Accelerate on the CPU",
                 detail: large
                     ? "A library of 1,000 passages or more is scored on the GPU, and the step that keeps results varied "
-                        + "compares more than 50 candidates there; its final picking, smaller libraries, a search inside "
+                        + "compares more than 50 candidates there. Its final picking, smaller libraries, a search inside "
                         + "one document and a background import without the GPU stay on the CPU."
                     : "Every vector search and diversity step runs on the CPU with Accelerate, however large the library.",
                 note: nil),
@@ -195,7 +189,7 @@ struct ComputeProfileCard: View {
             // showed no GPU on a Mac while the note said the setting works the same way).
             Workload(
                 id: "background", name: "GPU in the background", icon: "moon.zzz",
-                chips: deviceNoun == "Mac" ? (coreAI ? [.gpu] : Self.chips(importing)) : (backgroundGPU ? [.gpu] : []),
+                chips: deviceNoun == "Mac" ? Self.chips(importing) : (backgroundGPU ? [.gpu] : []),
                 engine: deviceNoun == "Mac"
                     ? "Same as in front"
                     : (backgroundGPU ? "Continued processing task, GPU when the system allows" : "No GPU request in the background"),
@@ -460,7 +454,7 @@ struct ComputeProfileCard: View {
             detail =
                 all.isEmpty
                 ? (profile == .maximum
-                    ? "Same chips and depth; it only loads its Core ML models for prediction speed."
+                    ? "Same chips and depth. It only loads its Core ML models for prediction speed."
                     : "Every job uses the same chips and the same depth.")
                 : all.joined(separator: "\n")
             symbol = all.isEmpty ? "equal.circle.fill" : "plus.circle.fill"
@@ -694,15 +688,15 @@ struct ComputeProfileCard: View {
                 fixedRow(
                     "Reranking passages", chips: [.cpu, .neuralEngine],
                     detail:
-                        "Core ML asks for .cpuAndNeuralEngine in every profile: the reranker scores the top candidates against your question. How many it scores, and Full Power's prediction-speed loading, follow the profile."
+                        "The reranker scores the top candidates against your question. In every profile it starts on the CPU, and the form that asks Core ML for .cpuAndNeuralEngine takes over once it has loaded. How many it scores, and Full Power's prediction-speed loading, follow the profile."
                 )
                 fixedRow(
                     "Writing the answer", chips: [],
                     detail:
-                        "Apple's own model, on the device or in Private Cloud Compute as your route allows; Quotes only writes none. The app can't see which chips Apple's model uses, so none are lit. Not set here.")
+                        "Apple's own model, on the device or in Private Cloud Compute as your route allows. Quotes only writes none. The app can't see which chips Apple's model uses, so none are lit. Not set here.")
                 fixedRow(
                     "Preparing pages for text recognition", chips: [.gpu],
-                    detail: "Core Image prepares each PDF page on the GPU before Vision reads it; Vision decides where recognition itself runs. How many pages at once, their detail and re-reads follow the profile (How Hard).")
+                    detail: "Core Image prepares each PDF page on the GPU before Vision reads it. Vision decides where recognition itself runs. How many pages at once, their detail and re-reads follow the profile (How Hard).")
                 // "Pages at a time" left this list in 5.8: Efficiency halves it, and How Hard shows it per profile.
             }
         }

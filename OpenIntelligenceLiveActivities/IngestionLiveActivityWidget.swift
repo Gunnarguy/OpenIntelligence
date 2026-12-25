@@ -47,7 +47,10 @@ struct IngestionLiveActivityWidget: Widget {
 
     private func expandedHeader(_ context: ActivityViewContext<IngestionLiveActivityAttributes>) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("Import Queue", systemImage: "tray.and.arrow.down.fill")
+            Label(
+                context.state.isRebuild == true ? "Library Rebuild" : "Import Queue",
+                systemImage: context.state.isRebuild == true
+                    ? "arrow.triangle.2.circlepath" : "tray.and.arrow.down.fill")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
 
@@ -64,7 +67,7 @@ struct IngestionLiveActivityWidget: Widget {
 
     private func expandedStats(_ context: ActivityViewContext<IngestionLiveActivityAttributes>) -> some View {
         VStack(alignment: .trailing, spacing: 6) {
-            Text(context.state.currentStage)
+            Text(OutOfDateImport.stage(context))
                 .font(.headline)
 
             Text("\(context.state.processedCount)/\(context.state.totalCount)")
@@ -85,12 +88,12 @@ struct IngestionLiveActivityWidget: Widget {
 
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(context.state.performanceSummary)
+                    Text(OutOfDateImport.summary(context))
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
                     if context.state.thermalBucket == .serious || context.state.thermalBucket == .critical {
-                        Label("Thermal state: \(context.state.thermalBucket.displayName)", systemImage: "thermometer.medium")
+                        Label("The device is hot", systemImage: "thermometer.medium")
                             .font(.caption)
                             .foregroundStyle(.orange)
                     }
@@ -132,7 +135,7 @@ struct IngestionLiveActivityWidget: Widget {
                 .foregroundStyle(keylineTint(for: context.state))
         }
         .frame(width: 24, height: 24)
-        .accessibilityLabel("Document ingestion in progress")
+        .accessibilityLabel(context.state.isRebuild == true ? "Rebuilding a library" : "Documents importing")
     }
 
     private func compactTrailing(_ context: ActivityViewContext<IngestionLiveActivityAttributes>) -> some View {
@@ -154,7 +157,24 @@ struct IngestionLiveActivityWidget: Widget {
             Text("\(max(1, context.state.activeCount))")
                 .font(.system(size: 11, weight: .bold, design: .rounded))
         }
-        .accessibilityLabel("\(context.state.activeCount) active document imports")
+        .accessibilityLabel(
+            context.state.isRebuild == true
+                ? "\(context.state.activeCount) left to rebuild"
+                : "\(context.state.activeCount) active document imports")
+    }
+}
+
+/// What an import's card says once the app has sent nothing for some minutes (`ImportLiveActivityRule.outOfDateAfter`),
+/// most often because iOS closed it. Through 5.9 the last step stayed up as if it were still running (2026-12-24).
+@available(iOSApplicationExtension 17.0, *)
+private enum OutOfDateImport {
+    static func stage(_ context: ActivityViewContext<IngestionLiveActivityAttributes>) -> String {
+        let stage = context.state.currentStage
+        return context.isStale && !stage.hasPrefix("Paused") ? "No updates" : stage
+    }
+
+    static func summary(_ context: ActivityViewContext<IngestionLiveActivityAttributes>) -> String {
+        context.isStale ? "Open OpenIntelligence to check on it." : context.state.performanceSummary
     }
 }
 
@@ -198,7 +218,7 @@ private struct IngestionLiveActivityLockScreenView: View {
                 }
 
                 if context.state.thermalBucket == .serious || context.state.thermalBucket == .critical {
-                    Label("Thermal management active", systemImage: "thermometer.medium")
+                    Label("The device is hot", systemImage: "thermometer.medium")
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
@@ -230,7 +250,7 @@ private struct IngestionLiveActivityLockScreenView: View {
                     .lineLimit(1)
                 
                 HStack(spacing: 4) {
-                    Text(context.state.currentStage)
+                    Text(OutOfDateImport.stage(context))
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -288,7 +308,7 @@ private struct IngestionLiveActivityLockScreenView: View {
 
     private var headerMeta: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            Text(context.state.currentStage)
+            Text(OutOfDateImport.stage(context))
                 .font(.caption.weight(.semibold))
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
@@ -321,7 +341,7 @@ private struct IngestionLiveActivityLockScreenView: View {
 
     private var statusCopy: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(context.state.performanceSummary)
+            Text(OutOfDateImport.summary(context))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
@@ -353,7 +373,8 @@ struct QueryLiveActivityWidget: Widget {
 
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: QueryLiveActivityAttributes.self) { context in
-            QueryLiveActivityLockScreenView(state: context.state, sessionID: context.attributes.sessionID)
+            QueryLiveActivityLockScreenView(
+                state: context.state, isStale: context.isStale, sessionID: context.attributes.sessionID)
                 .activityBackgroundTint(LiveActivityTint.color(hex: context.state.tintHex).opacity(0.22))
                 .activitySystemActionForegroundColor(.white)
                 .widgetURL(Self.chatURL)
@@ -386,7 +407,7 @@ struct QueryLiveActivityWidget: Widget {
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(context.state.subtitle)
+                        Text(QueryLiveActivityStyle.subtitle(context.state, isStale: context.isStale))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -440,6 +461,11 @@ private enum QueryLiveActivityStyle {
         return state.isSetup == true ? "magnifyingglass" : "text.bubble.fill"
     }
 
+    /// The step, or what to do when the app has sent nothing for a while, most often because iOS closed it (2026-12-24).
+    static func subtitle(_ state: QueryLiveActivityAttributes.ContentState, isStale: Bool) -> String {
+        isStale && state.finished != true && !isPaused(state) ? "Open OpenIntelligence to check on it." : state.subtitle
+    }
+
     static func percent(_ state: QueryLiveActivityAttributes.ContentState) -> Int {
         Int((state.progress * 100).rounded())
     }
@@ -450,6 +476,7 @@ private enum QueryLiveActivityStyle {
 @available(iOSApplicationExtension 17.0, *)
 private struct QueryLiveActivityLockScreenView: View {
     let state: QueryLiveActivityAttributes.ContentState
+    let isStale: Bool
     let sessionID: UUID
 
     @Environment(\.activityFamily) private var activityFamily
@@ -480,7 +507,7 @@ private struct QueryLiveActivityLockScreenView: View {
                     .accessibilityLabel("Stop")
                 }
             }
-            Text(state.subtitle)
+            Text(QueryLiveActivityStyle.subtitle(state, isStale: isStale))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -688,11 +715,6 @@ struct LibraryWidgetSnapshot: Codable, Equatable {
 /// chosen to hide private widget data (developer.apple.com, "Creating a widget extension", read
 /// 2026-10-15). The app redraws the widget when either changes (`WidgetSnapshot.write`). With no app
 /// group, or before the app has written anything, it asks to open the app.
-///
-/// Not in `OpenIntelligenceLiveActivitiesBundle` yet: until the App ID carries the app group, a device
-/// build has no container, and the widget could only ask to open the app. It goes into the bundle in
-/// the same commit as the App Group entitlement. Seen working in the iOS 27 Simulator with the group
-/// on 2026-10-15.
 @available(iOSApplicationExtension 17.0, *)
 struct LibraryWidget: Widget {
     var body: some WidgetConfiguration {

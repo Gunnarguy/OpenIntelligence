@@ -80,4 +80,24 @@ struct ModelExecutionReceipt: Identifiable, Codable, Sendable, Equatable {
         }
         return "Completed \(completedTarget.rawValue) as planned"
     }
+
+    /// The receipt that stands for an answer several calls wrote, as in Deep Think and Maximum: the last call Private
+    /// Cloud Compute completed, else the last one meant for it, else the last one, so a badge never says On-device
+    /// when passages were sent.
+    static func standing(for receipts: [ModelExecutionReceipt]) -> ModelExecutionReceipt? {
+        receipts.last { $0.completedTarget == .privateCloudCompute }
+            ?? receipts.last { receipt in
+                receipt.intendedTarget == .privateCloudCompute
+                    || receipt.attempts.contains { $0.target == .privateCloudCompute }
+            }
+            ?? receipts.last
+    }
+
+    /// The route an answer's details and badge show.
+    var route: ResponseMetadata.ExecutionRoute {
+        let onPCC = completedTarget == .privateCloudCompute
+        return ResponseMetadata.ExecutionRoute(
+            path: onPCC ? "Private Cloud Compute" : "On-Device", reason: summary, policyApplied: policyVersion,
+            emoji: onPCC ? "☁️" : "📱")
+    }
 }

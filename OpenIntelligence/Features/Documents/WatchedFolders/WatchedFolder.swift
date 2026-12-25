@@ -28,6 +28,11 @@ nonisolated struct WatchedFolder: Codable, Identifiable, Equatable, Sendable {
         var replacesDocumentId: UUID?
         /// The queue's item, so an import stopped by a restart can be continued without asking.
         var queueItemId: UUID?
+        /// The launches in a row that continued the import, and how much of it was saved at the last one: the queue's
+        /// share, and the bytes of finished work beside it (`WatchedFolderService.savedBytes`).
+        var tries: Int?
+        var triedAtProgress: Double?
+        var triedAtBytes: Int64?
     }
 
     let id: UUID
@@ -83,10 +88,36 @@ nonisolated enum WatchedFolderChanges {
         return result
     }
 
-    /// What the library shows about a check. Nil when there is nothing to say.
-    static func note(overLimit: Int, waitingForDownload: Int, failed: Int = 0, unreadable: Int = 0) -> String? {
+    /// How many launches in a row continue an import that saves nothing more of itself (`SharedInbox.maxAttempts`).
+    static let maxTries = 3
+
+    /// A file whose import a restart stopped, counted as continued once more, or nil when it has had its tries. An
+    /// import that has saved more since the last try starts the count again: a long one takes several launches.
+    static func continued(
+        _ seen: WatchedFolder.SeenFile, savedProgress: Double, savedBytes: Int64
+    ) -> WatchedFolder.SeenFile? {
+        let savedMore = savedProgress > (seen.triedAtProgress ?? 0) || savedBytes > (seen.triedAtBytes ?? 0)
+        let tries = savedMore ? 0 : seen.tries ?? 0
+        guard tries < maxTries else { return nil }
+        var next = seen
+        next.tries = tries + 1
+        next.triedAtProgress = savedProgress
+        next.triedAtBytes = savedBytes
+        return next
+    }
+
+    /// What the library shows about a check. Nil when there is nothing to say. `stopped` is the file that has had its
+    /// tries, which keeps the import queue paused.
+    static func note(
+        overLimit: Int, waitingForDownload: Int, failed: Int = 0, unreadable: Int = 0, stopped: String? = nil
+    ) -> String? {
         func files(_ count: Int) -> String { "\(count) \(count == 1 ? "file is" : "files are")" }
         var parts: [String] = []
+        if let stopped {
+            parts.append(
+                "Importing \(stopped) stopped early and didn't finish in \(maxTries) more tries, so the import queue is paused. Cancel that file there, or choose Continue to try again."
+            )
+        }
         if overLimit > 0 { parts.append("\(files(overLimit)) over your plan's document limit.") }
         if waitingForDownload > 0 { parts.append("\(files(waitingForDownload)) still downloading.") }
         if unreadable > 0 {

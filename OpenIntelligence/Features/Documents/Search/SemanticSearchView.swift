@@ -34,6 +34,14 @@ struct SemanticSearchView: View {
                     query = handedOver
                     performSearch()
                 }
+                // The strip below changes the library: the passages on screen were the last one's.
+                .onChange(of: containerService.activeContainerId) { _, _ in
+                    let hadSearched = isSearching || !results.isEmpty || errorMessage != nil
+                    results = []
+                    errorMessage = nil
+                    isSearching = false
+                    if hadSearched { performSearch() }
+                }
                 .navigationTitle("Semantic Search")
                 // Inline, as every other sheet and page (5.8 premium pass).
                 .iOSNavigationBarInline()
@@ -101,6 +109,8 @@ struct SemanticSearchView: View {
             if enforceThreshold {
                 VStack(alignment: .leading, spacing: DSSpacing.xs) {
                     Slider(value: $minSimilarity, in: 0.2 ... 0.8, step: 0.05)
+                        .accessibilityLabel("Minimum similarity")
+                        .accessibilityValue(similarityLabel(minSimilarity))
                     Text("Threshold: \(similarityLabel(minSimilarity))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -152,7 +162,8 @@ struct SemanticSearchView: View {
             if isSearching {
                 StatusBanner(
                     icon: "hourglass", color: Color.secondary,
-                    message: "Running hybrid search (vector + BM25) across \(scopedDocuments.count) document(s)..."
+                    // `semanticSearch` compares vectors only: no keyword search, fusion or reranker.
+                    message: "Searching by meaning across \(scopedDocuments.count) document\(scopedDocuments.count == 1 ? "" : "s")…"
                 )
             } else if let message = errorMessage {
                 StatusBanner(
@@ -162,7 +173,7 @@ struct SemanticSearchView: View {
             } else if results.isEmpty {
                 let hint = scopedDocuments.isEmpty
                     ? "Add documents to \(activeContainerName) before running semantic search."
-                    : "Enter a question or keywords to retrieve the most relevant passages."
+                    : "Enter a question to find the passages closest to it in meaning."
                 StatusBanner(icon: "lightbulb.fill", color: .accentColor, message: hint)
             }
         }
@@ -229,6 +240,8 @@ struct SemanticSearchView: View {
 
         let selectedTopK = max(1, Int(topK))
         let threshold = enforceThreshold ? Float(minSimilarity) : nil
+        // A search still running when the library changes is dropped: its passages belong to the library it began in.
+        let searchedLibrary = containerService.activeContainerId
 
         Task {
             do {
@@ -238,14 +251,18 @@ struct SemanticSearchView: View {
                     minSimilarity: threshold
                 )
                 await MainActor.run {
+                    guard containerService.activeContainerId == searchedLibrary else { return }
                     self.results = chunks
                     self.isSearching = false
                     if chunks.isEmpty {
-                        self.errorMessage = "No relevant passages found. Try different keywords."
+                        self.errorMessage = enforceThreshold
+                            ? "No passage is close enough in meaning. Ask it another way, or lower the minimum similarity."
+                            : "No passages found. Ask it another way."
                     }
                 }
             } catch {
                 await MainActor.run {
+                    guard containerService.activeContainerId == searchedLibrary else { return }
                     self.results = []
                     self.isSearching = false
                     self.errorMessage = error.localizedDescription

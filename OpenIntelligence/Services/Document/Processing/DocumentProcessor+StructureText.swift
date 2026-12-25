@@ -565,6 +565,21 @@ extension DocumentProcessor {
         return candidate
     }
 
+    /// A page title of more than twelve words as text for a passage, or nil. It can name no section
+    /// (`isLikelyStructuredHeading`), and skipped it was in no passage at all. Page furniture, a title the page does not
+    /// print and one a paragraph already holds are left out.
+    func longPageTitleText(_ title: String, paragraphs: [String], pageText: String) -> String? {
+        guard title.split(whereSeparator: \.isWhitespace).count > 12, !Self.isPageFurnitureLabel(title),
+            let text = sanitizeStructuredNarrativeText(title, edgeLines: (head: 0, tail: 0)),
+            titleMatchesTrustedPageText(text, pageText: pageText)
+        else { return nil }
+        let key = StructuredPageContent.normalizedForCoverage(text)
+        guard !paragraphs.contains(where: { StructuredPageContent.normalizedForCoverage($0).contains(key) }) else {
+            return nil
+        }
+        return text
+    }
+
     func sanitizedSectionPath(_ rawPath: [String]) -> [String] {
         rawPath.reduce(into: [String]()) { result, component in
             guard let cleaned = sanitizeStructuredLabel(component) else { return }
@@ -989,9 +1004,11 @@ extension DocumentProcessor {
 
     /// Sanitizes narrative structured text used for chunking/storage.
     /// Reject low-confidence OCR wrappers and text that collapses to garbage after cleanup.
-    func sanitizeStructuredNarrativeText(_ raw: String, pageHasTables: Bool = false) -> String? {
+    func sanitizeStructuredNarrativeText(
+        _ raw: String, tableWords: Set<String>? = nil, edgeLines: (head: Int, tail: Int) = (2, 2)
+    ) -> String? {
         let normalized = OCRConfiguration
-            .normalizeExtractedText(raw)
+            .normalizeExtractedText(raw, edgeLines: edgeLines)
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard !normalized.isEmpty else { return nil }
@@ -1003,7 +1020,7 @@ extension DocumentProcessor {
 
         let (cleaned, _) = OCRConfiguration.filterGarbageText(normalized, revertIfTooAggressive: false)
         let candidate = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard candidate.count >= 3 else { return nil }
+        guard candidate.count >= 3 || candidate.contains(where: \.isNumber) else { return nil }
 
         let scalars = candidate.unicodeScalars
         let alnumCount = scalars.filter { CharacterSet.alphanumerics.contains($0) }.count
@@ -1012,11 +1029,22 @@ extension DocumentProcessor {
             return nil
         }
 
-        if pageHasTables, isLikelyTableLeakageNarrative(candidate) {
-            return nil
+        if let tableWords, isLikelyTableLeakageNarrative(candidate) {
+            // Dropped only when the page's stored tables already hold its words. Through 5.9 the look of the text was
+            // enough, so rows read outside a table and joined with "|", and prose that said "row 4", were lost
+            // (2026-12-24).
+            let words = Self.wordsForTableCheck(candidate)
+            let held = words.filter(tableWords.contains).count
+            if !words.isEmpty, Double(held) >= Double(words.count) * 0.9 { return nil }
         }
 
         return candidate
+    }
+
+    /// The words and numbers of a text, for telling whether a page's tables hold them already.
+    nonisolated static func wordsForTableCheck(_ text: String) -> [String] {
+        text.lowercased().components(separatedBy: CharacterSet.alphanumerics.union(["."]).inverted)
+            .map { $0.trimmingCharacters(in: ["."]) }.filter { !$0.isEmpty }
     }
 
     private func isLikelyTableLeakageNarrative(_ text: String) -> Bool {

@@ -26,6 +26,25 @@ import PDFKit
 extension RAGService {
     // MARK: - Direct Chat Fallback Helper
 
+    /// The words of a refusal: why there's no answer, then what to try. A library with no passages gets no tips about the
+    /// question (5.9.1), since no wording finds anything there and its reason says what to do.
+    nonisolated static func refusalText(reason: String, gatingDecision: String) -> String {
+        let opening = """
+            I want to stay grounded in your library, but I don't have enough evidence to answer that reliably.
+
+            \(reason)
+            """
+        guard gatingDecision != "no_documents" else { return opening }
+        return opening + """
+
+
+            Try:
+            • Add or select a library with relevant documents.
+            • Ask about a specific document title or section.
+            • Include keywords that appear in your sources.
+            """
+    }
+
     /// Build a grounded-only abstain response when evidence is insufficient.
     func makeGroundedAbstainResponse(
         question _: String,
@@ -39,16 +58,7 @@ extension RAGService {
     ) async -> RAGResponse {
         Log.info("ℹ️  Grounded-only abstain: \(gatingDecision)", category: .retrieval)
 
-        let responseText = """
-            I want to stay grounded in your library, but I don't have enough evidence to answer that reliably.
-
-            \(reason)
-
-            Try:
-            • Add or select a library with relevant documents.
-            • Ask about a specific document title or section.
-            • Include keywords that appear in your sources.
-            """
+        let responseText = Self.refusalText(reason: reason, gatingDecision: gatingDecision)
 
         let metadata = ResponseMetadata(
             timeToFirstToken: nil,
@@ -83,12 +93,16 @@ extension RAGService {
     }
 
     /// Up to six excerpts, each copied from its passage around the question's words, with the passage's section and its
-    /// source label. Shared by the excerpts fallback and Quotes only (5.8), so both show the same words.
+    /// source label. Shared by the excerpts fallback and Quotes only (5.8), so both show the same words. A model-written
+    /// overview is left out, its place in the numbering kept.
     func excerptBullets(question: String, passages: [RetrievedChunk]) -> [String] {
         let terms = extractQueryTerms(question)
         return passages.prefix(6).enumerated().compactMap { idx, retrieved -> String? in
+            guard !retrieved.chunk.metadata.abstractionLevel.isSummary else { return nil }
             let sectionLabel = retrieved.chunk.metadata.sectionTitle.flatMap { $0.isEmpty ? nil : "**\($0)**: " } ?? ""
-            let sourceName = retrieved.sourceDocument.isEmpty ? "Document" : retrieved.sourceDocument
+            // A bracket in a file name would end the label early.
+            let sourceName = (retrieved.sourceDocument.isEmpty ? "Document" : retrieved.sourceDocument)
+                .replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")")
             let snippet = Self.tidiedExcerpt(
                 extractSnippet(
                     from: retrieved.chunk.content,
@@ -303,7 +317,7 @@ extension RAGService {
                 } ?? false
 
             if shouldUseExtractiveFallback {
-                warnings.append("Best-effort synthesis failed verification; showing excerpts instead.")
+                warnings.append("Best-effort synthesis failed verification. Showing excerpts instead.")
                 Log.warning(
                     "[RAG] Reliability fallback answer failed verification — using extractive fallback",
                     category: .pipeline)
@@ -352,15 +366,20 @@ extension RAGService {
         let snippetBullets = excerptBullets(question: question, passages: usedRetrieved)
         // Both texts name the real reason when the model cannot run on this device (5.7).
         let capabilities = Self.checkDeviceCapabilities()
+        // Asking again doesn't help with a language the model lacks, so both name it too (2026-12-24).
+        let languageReason = ModelErrorClassifier.languageReason(in: reason)
         let responseText: String
         if snippetBullets.isEmpty {
             responseText =
-                capabilities.supportsFoundationModels
-                ? "I can't reach the model right now, but your documents are still available. Please try again in a moment."
-                : AppleIntelligenceCopy.chatMessage(for: capabilities.foundationModelUnavailability)
+                languageReason
+                ?? (capabilities.supportsFoundationModels
+                    ? "I can't reach the model right now, but your documents are still available. Please try again in a moment."
+                    : AppleIntelligenceCopy.chatMessage(for: capabilities.foundationModelUnavailability))
         } else {
-            let closing = AppleIntelligenceCopy.excerptClosing(
-                for: capabilities.foundationModelUnavailability, isAvailable: capabilities.supportsFoundationModels)
+            let closing =
+                languageReason.map { "These are excerpts, not a written answer: \($0)" }
+                ?? AppleIntelligenceCopy.excerptClosing(
+                    for: capabilities.foundationModelUnavailability, isAvailable: capabilities.supportsFoundationModels)
             VerificationJournal.record(
                 "answer.excerpts",
                 [
@@ -673,19 +692,15 @@ extension RAGService {
         // ═══════════════════════════════════════════════════════════════
         // LAYER 1: Sentence-level repetition dominance detector
         // ═══════════════════════════════════════════════════════════════
-        let sentences = text.components(separatedBy: CharacterSet(charactersIn: ".!?\n"))
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-            .filter { $0.count >= 20 }
+        // Counted by what each stands under: one sentence that is true of three leases is no loop (2026-12-24).
+        let sentences = AnswerTextCleanup.longPieces(in: text)
 
         if sentences.count >= 4 {
             var counts: [String: Int] = [:]
             for sentence in sentences {
-                let key =
-                    sentence
-                    .replacingOccurrences(of: #"[^a-z0-9\s]"#, with: "", options: .regularExpression)
-                    .split(separator: " ")
-                    .joined(separator: " ")
-                counts[key, default: 0] += 1
+                let key = AnswerSentenceSplitter.repeatKey(sentence.text)
+                guard !key.isEmpty else { continue }
+                counts[sentence.above + "\n\n" + key, default: 0] += 1
             }
             if let dominant = counts.values.max(), Double(dominant) / Double(sentences.count) >= 0.45, dominant >= 3 {
                 issues.append("dominant_repetition")
@@ -889,6 +904,39 @@ extension RAGService {
             """
     }
 
+    /// Whether an answer repeats itself, the fault `compactDegenerateResponse` is for.
+    nonisolated static func isRepetition(_ issues: [String]) -> Bool {
+        !Set(issues).isDisjoint(with: ["dominant_repetition", "low_entropy", "low_lexical_diversity"])
+    }
+
+    /// The sentences of an answer with the line each stands on. A list's number stays with its sentence, and a source
+    /// label with the sentence before it.
+    nonisolated static func sentencesByLine(_ text: String) -> [(text: String, line: Int)] {
+        var pieces: [(text: String, line: Int)] = []
+        for (line, content) in text.components(separatedBy: .newlines).enumerated() {
+            var number = ""
+            for sentence in AnswerSentenceSplitter.sentences(in: content) {
+                if sentence.range(of: #"^\d{1,3}\.$"#, options: .regularExpression) != nil {
+                    number = sentence + " "
+                    continue
+                }
+                var rest = sentence
+                if number.isEmpty, let last = pieces.indices.last, pieces[last].line == line,
+                    let labels = rest.range(of: #"^(?:\[[^\]]*\][\s,.;]*)+"#, options: .regularExpression)
+                {
+                    pieces[last].text += " " + rest[labels].trimmingCharacters(in: .whitespaces)
+                    rest.removeSubrange(labels)
+                }
+                if !rest.isEmpty { pieces.append((number + rest, line)) }
+                number = ""
+            }
+        }
+        return pieces
+    }
+
+    /// Condenses an answer that repeats itself: each sentence once, the ones nearest the question first when there are
+    /// too many, in the order they were written. Through 5.9 it cut at every full stop, "2.5" included, and put the
+    /// pieces in order of their words in common with the question (found 2026-12-24).
     func compactDegenerateResponse(
         _ text: String,
         question: String,
@@ -901,34 +949,28 @@ extension RAGService {
                 .filter { $0.count > 2 && !Self.stopWords.contains($0) }
         )
 
-        let sentenceRegex = try? NSRegularExpression(pattern: #"[^.!?\n]+[.!?]?"#)
-        guard let sentenceRegex else { return normalized }
-
-        let fullRange = NSRange(normalized.startIndex..<normalized.endIndex, in: normalized)
-        let matches = sentenceRegex.matches(in: normalized, options: [], range: fullRange)
-        guard !matches.isEmpty else { return normalized }
+        let sentences = Self.sentencesByLine(normalized)
+        guard !sentences.isEmpty else { return normalized }
 
         struct Candidate {
             let text: String
+            let line: Int
             let key: String
             let score: Int
             let order: Int
         }
 
         var candidates: [Candidate] = []
-        candidates.reserveCapacity(matches.count)
+        candidates.reserveCapacity(sentences.count)
 
-        for (idx, match) in matches.enumerated() {
-            guard let range = Range(match.range, in: normalized) else { continue }
-            let sentence = String(normalized[range]).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard sentence.count >= 10 else { continue }
-
-            let key =
-                sentence
-                .lowercased()
-                .replacingOccurrences(of: #"[^a-z0-9\s]"#, with: "", options: .regularExpression)
-                .split(separator: " ")
-                .joined(separator: " ")
+        for (idx, piece) in sentences.enumerated() {
+            let sentence = piece.text
+            // What it says, without its number in a list and its source labels. A line of numbers alone, a date or a
+            // telephone number, is told apart by its digits; one of labels or rules alone says nothing.
+            let words = sentence.replacingOccurrences(
+                of: #"^\d{1,3}\.\s+|\[S?\d+(?:,\s*S?\d+)*\]"#, with: "", options: .regularExpression)
+            var key = AnswerSentenceSplitter.repeatKey(words)
+            if key.isEmpty { key = words.filter(\.isNumber) }
             guard !key.isEmpty else { continue }
 
             let lower = sentence.lowercased()
@@ -938,7 +980,7 @@ extension RAGService {
             let digitBoost = lower.rangeOfCharacter(from: .decimalDigits) != nil ? 1 : 0
             let score = overlap * 3 + digitBoost
 
-            candidates.append(Candidate(text: sentence, key: key, score: score, order: idx))
+            candidates.append(Candidate(text: sentence, line: piece.line, key: key, score: score, order: idx))
         }
 
         guard !candidates.isEmpty else { return normalized }
@@ -979,20 +1021,27 @@ extension RAGService {
             maxWords = 800
         }
 
-        var chosen: [String] = []
+        var chosen: [Candidate] = []
         var totalWords = 0
         for candidate in ordered.prefix(max(6, maxSentences * 2)) {
             let sentenceWords = candidate.text.split(separator: " ").count
             if totalWords + sentenceWords > maxWords, !chosen.isEmpty { continue }
-            chosen.append(candidate.text)
+            chosen.append(candidate)
             totalWords += sentenceWords
             if chosen.count >= maxSentences || totalWords >= maxWords { break }
         }
 
         guard !chosen.isEmpty else { return normalized }
-        // Preserve paragraph structure: use double-newline between sentences
-        // so downstream Markdown rendering can format them properly
-        let compacted = chosen.joined(separator: "\n\n")
+        // As they were written: sentences of one line together, and a blank line where the answer had one.
+        var compacted = ""
+        var previousLine = 0
+        for candidate in chosen.sorted(by: { $0.order < $1.order }) {
+            if !compacted.isEmpty {
+                compacted += candidate.line == previousLine ? " " : candidate.line == previousLine + 1 ? "\n" : "\n\n"
+            }
+            compacted += candidate.text
+            previousLine = candidate.line
+        }
         return normalizeMalformedResponseArtifacts(compacted)
     }
 
@@ -1361,18 +1410,75 @@ extension RAGService {
         )
     }
 
-    func renderCloudEvidenceEnvelope(_ envelope: CloudEvidenceEnvelope) -> String {
-        envelope.evidence.enumerated().map { index, item in
+    /// Labels number the envelope's own order, or each passage's place in `order` when the caller's prompt and its
+    /// answer's citations already number that list.
+    func renderCloudEvidenceEnvelope(
+        _ envelope: CloudEvidenceEnvelope, labelledBy order: [RetrievedChunk]? = nil
+    ) -> String {
+        Self.cloudEvidenceText(envelope, labelledBy: order)
+    }
+
+    nonisolated static func cloudEvidenceText(
+        _ envelope: CloudEvidenceEnvelope, labelledBy order: [RetrievedChunk]?
+    ) -> String {
+        var places: [String: Int] = [:]
+        for (index, chunk) in (order ?? []).enumerated() where places[chunk.chunk.id.uuidString] == nil {
+            places[chunk.chunk.id.uuidString] = index + 1
+        }
+        // A passage outside the list is numbered after it, so no label names two passages.
+        var last = order?.count ?? 0
+        return envelope.evidence.map { item in
+            let place: Int
+            if let listed = places[item.sourceID] {
+                place = listed
+            } else {
+                last += 1
+                place = last
+            }
             let page = item.pageNumber.map { " p. \($0)" } ?? ""
-            return "[S\(index + 1)] \(item.documentName)\(page)\n\(item.text)"
+            return "[S\(place)] \(item.documentName)\(page)\n\(item.text)"
         }.joined(separator: "\n\n---\n\n")
+    }
+
+    // MARK: - Cut-Off Answers
+
+    /// What a cut-off answer says under its text. The background is named only when the app was there and the model was
+    /// on this device (2026-12-24: every rate limit was put down to it, also with the app in front).
+    nonisolated static func stopNote(rateLimited: Bool, inBackground: Bool, onDevice: Bool) -> String {
+        guard rateLimited else {
+            return stopNoteLead + " because the model stopped. Ask again to get the whole answer.*"
+        }
+        return stopNoteLead
+            + (inBackground && onDevice
+                ? ": Apple paused the on-device model while the app was in the background, and it couldn't be finished."
+                : ": Apple's model was too busy to finish it.")
+            + " Ask again to get the whole answer.*"
+    }
+
+    private nonisolated static let stopNoteLead = "\n\n*This answer stopped early"
+
+    /// The model's own words and that note apart, the note "" when there is none. A working step's text goes into other
+    /// prompts without it (2026-12-24: it went into the findings); a step whose text becomes the answer puts it back.
+    nonisolated static func splittingStopNote(_ text: String) -> (text: String, note: String) {
+        guard text.hasSuffix("the whole answer.*"), let note = text.range(of: stopNoteLead, options: .backwards)
+        else { return (text, "") }
+        return (String(text[..<note.lowerBound]), String(text[note.lowerBound...]))
+    }
+
+    nonisolated static func removingStopNote(_ text: String) -> String { splittingStopNote(text).text }
+
+    /// Where a call with this plan runs, by `FoundationModelRoutePolicy`'s rule: a cloud plan runs on the device, and
+    /// keeps its plan, once consent is refused.
+    static func targetThatRuns(_ plan: ModelExecutionPlan, in context: ExecutionContext) -> ModelExecutionTarget {
+        plan.synthesisTarget == .privateCloudCompute && context == .onDeviceOnly && plan.fallback.target == .onDevice
+            ? .onDevice : plan.synthesisTarget
     }
 
     // MARK: - Apple Intelligence Feedback (iOS 26+)
 
     #if canImport(FoundationModels)
-        /// Submit positive feedback for the last Apple Intelligence response
-        /// This helps Apple improve model quality
+        /// Records positive feedback on the last response with Apple's framework. Nothing is sent: the framework hands
+        /// back a report to attach in Feedback Assistant, and the app does not keep it.
         @available(iOS 26.0, *)
         func submitPositiveFeedback() {
             guard let fmService = _llmService as? AppleFoundationLLMService else {
@@ -1380,10 +1486,10 @@ extension RAGService {
                 return
             }
             _ = fmService.submitPositiveFeedback()
-            Log.info("✓ Positive feedback submitted to Apple Intelligence", category: .llm)
+            Log.info("Positive feedback recorded with Apple's framework; nothing was sent", category: .llm)
         }
 
-        /// Submit negative feedback for the last Apple Intelligence response
+        /// Records negative feedback on the last response with Apple's framework; nothing is sent, as above.
         @available(iOS 26.0, *)
         func submitNegativeFeedback() {
             guard let fmService = _llmService as? AppleFoundationLLMService else {
@@ -1391,7 +1497,7 @@ extension RAGService {
                 return
             }
             _ = fmService.submitNegativeFeedback()
-            Log.info("✓ Negative feedback submitted to Apple Intelligence", category: .llm)
+            Log.info("Negative feedback recorded with Apple's framework; nothing was sent", category: .llm)
         }
 
         /// Check if feedback is available (using Apple Intelligence)
@@ -1657,6 +1763,12 @@ extension RAGService {
                         if LLMStreamingContext.handler != nil {
                             LLMStreamingContext.emit(text: "", isFinal: true)
                         }
+                        // Where it ran, not where it was planned (2026-12-24: an answer written here after Don't Allow
+                        // was recorded as Private Cloud Compute's).
+                        let ranOn: ModelExecutionTarget =
+                            attemptConfig.modelExecutionPlan.map {
+                                Self.targetThatRuns($0, in: attemptConfig.executionContext)
+                            } ?? .onDevice
                         let partialReceipt = attemptConfig.modelExecutionPlan.map { plan in
                             ModelExecutionReceipt(
                                 planID: plan.id,
@@ -1664,29 +1776,27 @@ extension RAGService {
                                 intendedTarget: plan.synthesisTarget,
                                 attempts: [
                                     ModelExecutionAttempt(
-                                        target: plan.synthesisTarget,
+                                        target: ranOn,
                                         startedAt: attemptStart,
                                         result: .partial,
                                         failureCode: "partial_stream"
                                     )
                                 ],
-                                actualTarget: plan.synthesisTarget,
-                                completedTarget: plan.synthesisTarget,
+                                actualTarget: ranOn,
+                                completedTarget: ranOn,
+                                fallbackReason: ranOn == plan.synthesisTarget ? nil : plan.fallback.reason,
                                 pccQuotaAtPlanning: plan.pccQuotaAtPlanning
                             )
                         }
                         // Say the answer stopped (5.8). It was kept half-written with nothing to say so, which read as
                         // a complete answer (the owner's iPhone, 2026-11-17). The service first tries to finish it when
                         // the stop was Apple pausing the model (`AppleFoundationLLMService.resumeAfterPause`).
-                        let stopNote: String
-                        if case LLMError.rateLimited = error {
-                            stopNote =
-                                "\n\n*This answer stopped early: Apple paused the on-device model while the app was in "
-                                + "the background, and it couldn't be finished. Ask again to get the whole answer.*"
-                        } else {
-                            stopNote =
-                                "\n\n*This answer stopped early because the model stopped. Ask again to get the whole answer.*"
-                        }
+                        var pausedByAppleModel = false
+                        if case LLMError.rateLimited = error { pausedByAppleModel = true }
+                        let inBackground = await MainActor.run { Self.appIsInBackground }
+                        let stopNote = Self.stopNote(
+                            rateLimited: pausedByAppleModel, inBackground: inBackground,
+                            onDevice: ranOn != .privateCloudCompute)
                         return LLMResponse(
                             text: capturedTrimmed + stopNote,
                             tokensGenerated: capturedTrimmed.split(whereSeparator: { $0.isWhitespace }).count,
@@ -1742,7 +1852,9 @@ extension RAGService {
                             let delays = [2, 5, 12]
                             guard ModelErrorClassifier.kind(of: error) == .rateLimited, localAttempt < delays.count
                             else { throw error }
-                            if await Self.waitWhileAppIsInBackground() < 1 {
+                            // Only a Chat answer waits for the app; a Siri or Shortcuts one backs off and then fails.
+                            let waited = Self.answerAskedInChat ? await Self.waitWhileAppIsInBackground() : 0
+                            if waited < 1 {
                                 try? await Task.sleep(for: .seconds(delays[localAttempt]))
                             }
                             if Task.isCancelled { throw CancellationError() }

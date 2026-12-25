@@ -409,6 +409,7 @@ extension ContainerSettingsSheet {
                     libraryEmbedding: activeContainer.map {
                         (providerId: $0.embeddingProviderId, dimension: $0.embeddingDim)
                     },
+                    libraryRetrieval: retrievalConfig,
                     isAutoEnabled: autoAdaptDimension,
                     onToggleAuto: {
                         autoAdaptDimension.toggle()
@@ -419,16 +420,16 @@ extension ContainerSettingsSheet {
             Section(header: Text("Auto Intelligence snapshot")) {
                 SettingHelpCallout(
                     icon: "sparkles",
-                    title: "Awaiting first ingest",
+                    title: "Waiting for the first import",
                     description:
-                        "Drop a few documents into this library and the dynamic engine will profile everything, set chunking windows, and pick a splitting style for each new file.",
+                        "Drop a few documents into this library and the app will profile them and pick a splitting style for each new file.",
                     bullets: [
                         "New files get a style picked from their text. Rebuilding is always your choice",
                         // Was "You'll get recommendations before anything hits the cloud (and only with your
                         // consent)", corrected 2026-11-18: the plan comes from local text checks
                         // (`AdaptiveEmbeddingOptimizer.recommendChunkingPlan`), with no model call and no network.
-                        "The style is picked on this device from the file's text; nothing is sent anywhere",
-                        "Pause auto mode anytime to freeze the current profile",
+                        "The style is picked on this device from the file's text. Nothing is sent anywhere",
+                        "Turn Auto Intelligence off to choose the settings yourself",
                     ],
                     accent: .accentColor
                 )
@@ -442,7 +443,7 @@ extension ContainerSettingsSheet {
         // (`supportedDimensions: [384]`), from the app bundle, so nothing here uses the network.
         Section(header: Text("Embedding model")) {
             Text(
-                "The model that turns each passage and each question into numbers, so search can match meaning. The bundled model is IBM's granite-embedding-small-english-r2, 384 numbers a passage, run on this device; the Core AI option is retired."
+                "The model that turns each passage and each question into numbers, so search can match meaning. The bundled model is IBM's granite-embedding-small-english-r2, 384 numbers a passage, run on this device. The Core AI option is retired."
             )
             .font(.caption)
             .foregroundStyle(.secondary)
@@ -572,50 +573,4 @@ extension ContainerSettingsSheet {
         default: return "Apple Natural Language"
         }
     }
-
-    @ViewBuilder
-    var vectorDatabaseSection: some View {
-        Section(header: Text("Vector database — where embeddings live")) {
-            vectorDatabaseContent
-        }
-    }
-
-    @ViewBuilder
-    private var vectorDatabaseContent: some View {
-        Text("Choose how search indexes are stored. For maximum reliability, use the exact/persistent engine.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
-
-        // Warn if changing from persistent to in-memory with existing data
-        if dbKind == .inMemory, activeContainer?.vectorDBKind != .inMemory, !activeContainerDocuments.isEmpty {
-            SettingHelpCallout(
-                icon: "exclamationmark.triangle.fill",
-                title: "Data will be lost on restart",
-                description:
-                    "In-Memory storage doesn't persist. Your \(activeContainerDocuments.count) document(s) will need to be re-indexed after every app restart.",
-                bullets: ["Consider using Persistent JSON for production use", "In-Memory is ideal for testing only"],
-                accent: .orange
-            )
-        }
-
-        ForEach(vectorDBOptions) { option in
-            SelectableOptionCard(
-                icon: option.icon,
-                title: option.title,
-                subtitle: option.caption,
-                detail: option.detail,
-                isActive: dbKind == option.kind
-            ) {
-                let previousKind = dbKind
-                dbKind = option.kind
-
-                // Warn about switching to in-memory if docs exist
-                if option.kind == .inMemory, previousKind != .inMemory, !activeContainerDocuments.isEmpty {
-                    pendingDBChange = option.kind
-                    showingDBChangeConfirmation = true
-                }
-            }
-        }
-    }
-
 }

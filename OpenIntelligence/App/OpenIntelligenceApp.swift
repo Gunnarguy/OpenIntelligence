@@ -48,6 +48,9 @@ struct OpenIntelligenceApp: App {
         }
         #endif
 
+        // Which documents are the app's guides, for every engine: an action builds its own.
+        RAGService.appGuideCheck = { SampleDocumentManager.shared.isGuide(filename: $0.filename) }
+
         configureIngestionRuntimeBridge()
         configureQueryRuntimeBridge()
 
@@ -96,7 +99,6 @@ struct OpenIntelligenceApp: App {
                 // View > Show/Hide Sidebar and the toolbar's commands, as every Mac app with a sidebar has them (5.8).
                 SidebarCommands()
                 ToolbarCommands()
-                InspectorCommands()
             #endif
         }
         #if os(macOS)
@@ -155,10 +157,14 @@ struct OpenIntelligenceApp: App {
                 fraction: fraction
             )
         }
-        IngestionRuntimeBridge.shared.completeUserInitiatedIngestionHandler = { success in
+        IngestionRuntimeBridge.shared.completeUserInitiatedIngestionHandler = { success, stoppedByPerson in
             AppStateReporting.importEnded()
-            BackgroundTaskService.shared.completeUserInitiatedIngestion(success: success)
-            CompletionNotificationService.shared.importFinished(success: success)
+            BackgroundTaskService.shared.completeUserInitiatedIngestion(
+                success: success, stoppedByPerson: stoppedByPerson)
+            // The list still holds what ended here (`syncIngestionLiveActivity`).
+            let ended = RAGService.activePresentedInstance?.currentImportItems ?? []
+            CompletionNotificationService.shared.importFinished(
+                success: success, isRebuild: ImportProgress.isRebuild(ended))
         }
         IngestionRuntimeBridge.shared.beginForegroundFallbackIngestionHandler = { reason in
             BackgroundTaskService.shared.beginForegroundFallbackIngestionExtensionIfNeeded(reason: reason)
@@ -182,6 +188,7 @@ struct OpenIntelligenceApp: App {
                 // dismissed or cleared), where the complete handler is not, so the import's state
                 // ends here too.
                 AppStateReporting.importEnded()
+                BackgroundTaskService.shared.importWasStopped()
                 IngestionLiveActivityService.shared.endCurrentActivity(finalState: nil)
             }
         } else {
@@ -248,9 +255,9 @@ struct OpenIntelligenceApp: App {
                 QueryLiveActivityService.shared.update(title: title, subtitle: subtitle, fraction: fraction)
             #endif
         }
-        QueryRuntimeBridge.shared.completeUserInitiatedQueryHandler = { success in
+        QueryRuntimeBridge.shared.completeUserInitiatedQueryHandler = { success, stoppedByPerson in
             AppStateReporting.answerEnded()
-            BackgroundTaskService.shared.completeUserInitiatedQuery(success: success)
+            BackgroundTaskService.shared.completeUserInitiatedQuery(success: success, stoppedByPerson: stoppedByPerson)
             CompletionNotificationService.shared.answerFinished(success: success)
             #if os(iOS) && canImport(ActivityKit) && !targetEnvironment(macCatalyst)
                 QueryLiveActivityService.shared.complete(success: success)
@@ -307,30 +314,31 @@ struct OpenIntelligenceApp: App {
             }
         #endif
 
+        // These three on the main queue: their handlers run on the main actor, and `nil` is a background queue.
         // Background index maintenance (vector DB compaction, entity index cleanup)
         BGTaskScheduler.shared.register(
             forTaskWithIdentifier: "com.openintelligence.index-maintenance",
-            using: nil
+            using: DispatchQueue.main
         ) { task in
-            guard let processingTask = task as? BGProcessingTask else { return }
+            guard let processingTask = task as? BGProcessingTask else { return task.setTaskCompleted(success: false) }
             BackgroundTaskService.shared.handleIndexMaintenance(task: processingTask)
         }
 
         // Background Spotlight re-index (keeps system search up to date)
         BGTaskScheduler.shared.register(
             forTaskWithIdentifier: "com.openintelligence.spotlight-reindex",
-            using: nil
+            using: DispatchQueue.main
         ) { task in
-            guard let processingTask = task as? BGProcessingTask else { return }
+            guard let processingTask = task as? BGProcessingTask else { return task.setTaskCompleted(success: false) }
             BackgroundTaskService.shared.handleSpotlightReindex(task: processingTask)
         }
 
         // Periodic app refresh (precompute embeddings, cache warmup)
         BGTaskScheduler.shared.register(
             forTaskWithIdentifier: "com.openintelligence.app-refresh",
-            using: nil
+            using: DispatchQueue.main
         ) { task in
-            guard let refreshTask = task as? BGAppRefreshTask else { return }
+            guard let refreshTask = task as? BGAppRefreshTask else { return task.setTaskCompleted(success: false) }
             BackgroundTaskService.shared.handleAppRefresh(task: refreshTask)
         }
 

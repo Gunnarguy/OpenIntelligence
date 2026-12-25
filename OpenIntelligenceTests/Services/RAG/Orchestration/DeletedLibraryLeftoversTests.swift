@@ -336,7 +336,9 @@ final class DeletedLibraryLeftoversTests: XCTestCase {
 
         XCTAssertEqual(item?.stage, .queued, "the item stays queued")
         XCTAssertEqual(item?.detail, RAGService.waitingForLibraryDetail)
-        XCTAssertNil(item?.leaseOwnerDeviceId, "and unleased")
+        XCTAssertEqual(item?.hasActiveLease(), false, "and unleased")
+        XCTAssertEqual(
+            item?.leaseOwnerDeviceId, WorkspaceSyncService.currentDeviceID(), "it names the device its file is on")
         XCTAssertNil(engine.ingestionTask, "the queue doesn't take it again and again")
         XCTAssertFalse(engine.documents.contains { $0.filename.hasPrefix(name) }, "nothing was imported anywhere")
         XCTAssertEqual(journalled("import.libraryNotHereYet").count, 1)

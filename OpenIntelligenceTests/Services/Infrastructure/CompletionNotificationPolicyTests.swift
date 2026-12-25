@@ -49,7 +49,7 @@ final class CompletionNotificationPolicyTests: XCTestCase {
         XCTAssertEqual(stopped.title, "Import stopped")
         let unfinished = try XCTUnwrap(
             Policy.content(for: .answerFinished(success: false, duration: 60), isEnabled: true, appIsActive: false))
-        XCTAssertEqual(unfinished.title, "Your question did not finish")
+        XCTAssertEqual(unfinished.title, "Your question didn't finish")
     }
 
     /// The rule is handed whether something finished and how long it took, never the question or a
@@ -62,7 +62,7 @@ final class CompletionNotificationPolicyTests: XCTestCase {
         let shown = events.compactMap { Policy.content(for: $0, isEnabled: true, appIsActive: false) }
         XCTAssertEqual(
             shown.map(\.title),
-            ["Import finished", "Import stopped", "Your answer is ready", "Your question did not finish"])
+            ["Import finished", "Import stopped", "Your answer is ready", "Your question didn't finish"])
         XCTAssertEqual(
             shown.map(\.body),
             [

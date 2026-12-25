@@ -478,9 +478,19 @@ nonisolated func axisLabelSpot(
 
 // MARK: - Scene construction
 
-func buildScene(points: [SCNVector3], colors: [PlatformColor], options: Embedding3DSceneView.SceneOptions, annotations: [Embedding3DSceneView.AnnotationData]) -> SCNScene {
+/// `view` is where the camera stood, how far it was zoomed in and how far the map had turned in the scene this one
+/// replaces, when both draw the same points; nil starts at the map's own angle.
+func buildScene(
+    points: [SCNVector3], colors: [PlatformColor], options: Embedding3DSceneView.SceneOptions,
+    annotations: [Embedding3DSceneView.AnnotationData], view: SceneViewAngle? = nil
+) -> SCNScene {
     let scene = SCNScene()
-    scene.rootNode.addChildNode(makeCameraNode(depthCue: options.depthCue))
+    let cameraNode = makeCameraNode(depthCue: options.depthCue)
+    if let view {
+        cameraNode.simdTransform = view.camera
+        cameraNode.camera?.fieldOfView = view.fieldOfView
+    }
+    scene.rootNode.addChildNode(cameraNode)
 
     let contentRoot = SCNNode()
     contentRoot.name = "contentRoot"
@@ -496,7 +506,9 @@ func buildScene(points: [SCNVector3], colors: [PlatformColor], options: Embeddin
         pinAxisLabels(of: axes, to: scene.rootNode)
     }
 
-    addPointNodes(points, colors, scale: options.pointScale, depthCue: options.depthCue, into: contentRoot)
+    addPointNodes(
+        points, colors, scale: options.pointScale, smallestRadius: options.smallestPointRadius,
+        depthCue: options.depthCue, into: contentRoot)
     addClusterLabels(annotations, backgroundStyle: options.backgroundStyle, into: contentRoot)
     pinClusterLabels(of: contentRoot, to: scene.rootNode)
     if options.showLines {
@@ -504,7 +516,7 @@ func buildScene(points: [SCNVector3], colors: [PlatformColor], options: Embeddin
     }
     addLighting(into: scene.rootNode, depthCue: options.depthCue)
     applyBackground(style: options.backgroundStyle, to: scene)
-    applyAutoRotate(options.autoRotate, to: contentRoot)
+    applyAutoRotate(options.autoRotate, from: view?.turn ?? 0, to: contentRoot)
 
     if options.depthCue {
         // From just in front of the middle of the map to past the far axis labels, and light enough that a label on
@@ -796,7 +808,10 @@ private func makeCameraNode(depthCue: Bool) -> SCNNode {
     return node
 }
 
-private func addPointNodes(_ points: [SCNVector3], _ colors: [PlatformColor], scale: CGFloat, depthCue: Bool, into root: SCNNode) {
+private func addPointNodes(
+    _ points: [SCNVector3], _ colors: [PlatformColor], scale: CGFloat, smallestRadius: CGFloat, depthCue: Bool,
+    into root: SCNNode
+) {
     let count = min(points.count, colors.count)
     guard count > 0 else { return }
 
@@ -804,7 +819,7 @@ private func addPointNodes(_ points: [SCNVector3], _ colors: [PlatformColor], sc
     // Range: 10 points → 0.12 radius, 500 points → 0.025 radius
     let countFactor = max(0.3, min(1.0, 50.0 / CGFloat(count)))
     let baseRadius: CGFloat = 0.08 * countFactor
-    let radius = max(0.02, min(0.12, baseRadius * scale))
+    let radius = max(smallestRadius, min(0.12, baseRadius * scale))
 
     // OPTIMIZATION: Reduce geometry complexity based on point count
     // More points = simpler spheres (8 segments vs 16 for few points)
@@ -1428,16 +1443,52 @@ private func addLighting(into root: SCNNode, depthCue: Bool) {
     root.addChildNode(ambientNode)
 }
 
-private func applyAutoRotate(_ isEnabled: Bool, to node: SCNNode) {
+/// The camera's place, its field of view in degrees and how far the map has turned about its vertical, in radians: what
+/// a person changes by turning the map or pinching it, carried over when a control rebuilds the scene
+/// (`SceneViewContainer.installScene`).
+struct SceneViewAngle {
+    var camera: simd_float4x4
+    var turn: Float
+    /// A pinch on an iPhone or iPad zooms by this, not by moving the camera (SCNView.h, iOS 27 SDK).
+    var fieldOfView: CGFloat
+
+    /// A new camera's (SCNCamera.h, iOS 27 SDK).
+    static let startingFieldOfView: CGFloat = 60
+
+    /// The angle a scene is seen from now. Nil when there is no scene or nothing has drawn it yet: only a running
+    /// renderer fills in the presentation nodes, and until it has, the camera reads as standing in the middle of the map.
+    init?(of scene: SCNScene?, pointOfView: SCNNode?) {
+        guard let pointOfView, let content = scene?.rootNode.childNode(withName: "contentRoot", recursively: false)
+        else { return nil }
+        let place = pointOfView.presentation.simdWorldPosition
+        let distance = (place.x * place.x + place.y * place.y + place.z * place.z).squareRoot()
+        guard distance.isFinite, distance > 0.1 else { return nil }
+        camera = pointOfView.presentation.simdWorldTransform
+        let orientation = content.presentation.simdOrientation
+        turn = 2 * atan2(orientation.imag.y, orientation.real)
+        let zoom = pointOfView.camera?.fieldOfView ?? Self.startingFieldOfView
+        fieldOfView = zoom.isFinite && zoom > 0 ? zoom : Self.startingFieldOfView
+        guard turn.isFinite else { return nil }
+    }
+
+    init(camera: simd_float4x4, turn: Float, fieldOfView: CGFloat = SceneViewAngle.startingFieldOfView) {
+        self.camera = camera
+        self.turn = turn
+        self.fieldOfView = fieldOfView
+    }
+}
+
+private func applyAutoRotate(_ isEnabled: Bool, from turn: Float, to node: SCNNode) {
     // Always remove any existing animation first
     node.removeAnimation(forKey: "autoRotate")
+    node.simdOrientation = simd_quatf(angle: turn, axis: SIMD3(0, 1, 0))
 
     // Only add rotation if explicitly enabled
     guard isEnabled else { return }
 
     let animation = CABasicAnimation(keyPath: "rotation")
-    animation.fromValue = SCNVector4(0, 1, 0, 0)
-    animation.toValue = SCNVector4(0, 1, 0, Float.pi * 2)
+    animation.fromValue = SCNVector4(0, 1, 0, turn)
+    animation.toValue = SCNVector4(0, 1, 0, turn + Float.pi * 2)
     animation.duration = 30 // Slower rotation
     animation.repeatCount = .greatestFiniteMagnitude
     node.addAnimation(animation, forKey: "autoRotate")

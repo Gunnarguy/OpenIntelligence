@@ -14,6 +14,10 @@ import XCTest
 
 @MainActor
 final class PauseIngestionTests: XCTestCase {
+    override func setUp() async throws {
+        keepTheAppsSavedImportQueue()
+    }
+
     private func file(_ name: String) throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(name)-\(UUID().uuidString).txt")
         try Data("A note to import.".utf8).write(to: url)

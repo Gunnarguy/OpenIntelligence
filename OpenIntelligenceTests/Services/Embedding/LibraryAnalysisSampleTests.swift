@@ -261,7 +261,7 @@ final class LibraryAnalysisSampleTests: XCTestCase {
         // A document that has no passages at all still says so.
         let empty = await LibraryIntelligenceCenter().analyzeLibrary(
             documents: [document(missed, name: "b.txt", passages: 0)], chunks: [])
-        XCTAssertEqual(empty.documents.first?.preview, "Awaiting chunk extraction.")
+        XCTAssertEqual(empty.documents.first?.preview, "No passages yet.")
     }
 
     // MARK: - The kept files

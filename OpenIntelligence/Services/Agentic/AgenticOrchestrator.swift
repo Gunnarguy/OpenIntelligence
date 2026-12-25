@@ -43,7 +43,7 @@ final class AgenticOrchestrator: Sendable {
     /// stand-in for "this is Deep Think" that the A17 Pro's step budget of 5 never reached
     /// (`DeviceCapabilityService.optimizedAgenticConfig`), so Deep Think on an iPhone 15 Pro skipped the check every
     /// newer device runs. The step budget still picks the chain's starting length (`reasoningChainConfig`); Maximum runs
-    /// its own check.
+    /// its own check, after a search that graded excellent only.
     static func runsDeepThinkSelfRAG(qualityMode: RAGQualityMode, config: AgenticConfig) -> Bool {
         qualityMode.canonical == .deepThink && !config.isUnlimited
     }
@@ -207,7 +207,7 @@ final class AgenticOrchestrator: Sendable {
                 category: .retrieval
             )
             await detailedForwarder?(
-                .retrieval, "Retrying", "Expansion found nothing — searching your original wording")
+                .retrieval, "Retrying", "Those searches found nothing, so it searches your own wording")
 
             let (retryStep, retryChunks) = try await executeMultiQuerySearch(
                 queries: [query],
@@ -224,10 +224,56 @@ final class AgenticOrchestrator: Sendable {
                 initialChunks = retryChunks
             }
         }
+        // Still nothing, so one wider search before the run stops (5.9.1): 40 candidates reach the reranker where each
+        // search above sends 30, at the same floor. The fallback stage's own floor is higher (0.08 at least).
+        if initialChunks.isEmpty {
+            await detailedForwarder?(.retrieval, "Fallback search", "Nothing yet, so it looks through more passages")
+            let started = Date()
+            let widerChunks = try await ragService.executeFullRetrievalPipeline(
+                query: query,
+                topK: 20,
+                minSimilarity: 0.05,
+                qualityMode: qualityMode,
+                onDetailedEvent: detailedForwarder
+            )
+            if !widerChunks.isEmpty {
+                Log.info("[Agentic] The wider search found \(widerChunks.count) chunk(s)", category: .retrieval)
+                multiQueryStep = ThinkingStep(
+                    id: UUID(), type: .searching, input: query,
+                    output: "Wider search for: \(query)\n\nFound \(widerChunks.count) chunks\n", tokensUsed: 0,
+                    duration: Date().timeIntervalSince(started), timestamp: started)
+                initialChunks = widerChunks
+            }
+        }
         steps.append(multiQueryStep)
         logStepTokens("Multi-Query Search", multiQueryStep.tokensUsed)
         allRetrievedChunks.append(contentsOf: initialChunks)
         await onStep?(multiQueryStep)
+
+        // No passages at all: there is nothing to check, and nothing to write from. The run ends with what Standard says
+        // (5.9.1). Through 5.9 a question of short words ("Is it OK?") went past the checks below, which score it 0.5, and
+        // was written from nothing, and the others were told that "the retrieved content" didn't match.
+        if initialChunks.isEmpty {
+            Log.warning("[Agentic] HARD EXIT: No search found a passage", category: .retrieval)
+            let nothingFoundStep = ThinkingStep(
+                id: UUID(), type: .analyzing, input: "Relevance check",
+                output: "No passages were found. The documents may not contain information about this topic.",
+                tokensUsed: 0, duration: 0.1, timestamp: Date())
+            steps.append(nothingFoundStep)
+            await onStep?(nothingFoundStep)
+            return AgenticResult(
+                finalAnswer: RAGService.refusalText(
+                    reason: RAGService.nothingFoundReason, gatingDecision: "no_sources"),
+                steps: steps,
+                totalTokens: totalTokens,
+                totalDuration: Date().timeIntervalSince(startTime),
+                confidence: 0.0,
+                sourcesUsed: 0,
+                retrievedChunks: [],
+                refused: true,
+                foundNothing: true
+            )
+        }
 
         // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
         // STEP 2: Hard Relevance Gate (CRITICAL - prevents hallucination)
@@ -240,11 +286,20 @@ final class AgenticOrchestrator: Sendable {
         let lexicalRelevance = checkLexicalRelevance(query: query, chunks: initialChunks)
 
         // HARD CHECK 2: Semantic intent - does content address the question?
-        let (intentValid, intentReason) = try await validateSemanticIntent(
-            query: query,
-            chunks: initialChunks,
-            ragService: ragService
-        )
+        // A failed check says nothing about the passages, so it counts as passed (2026-12-24: it ended the answer).
+        let (intentValid, intentReason): (Bool, String)
+        do {
+            (intentValid, intentReason) = try await validateSemanticIntent(
+                query: query,
+                chunks: initialChunks,
+                ragService: ragService
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            Log.warning("[Agentic] Intent check failed (\(type(of: error))); counting it as passed", category: .llm)
+            (intentValid, intentReason) = (true, "Intent check failed")
+        }
 
         Log.info(
             "[Agentic] Relevance check: lexical=\(String(format: "%.0f%%", lexicalRelevance * 100)), intent=\(intentValid)",
@@ -416,7 +471,6 @@ final class AgenticOrchestrator: Sendable {
 
                 // Add all steps to result
                 steps.append(contentsOf: unlimitedResult.steps)
-                totalTokens += unlimitedResult.totalTokens
                 logStepTokens("Unlimited (\(unlimitedResult.sessionsRun) sessions)", unlimitedResult.totalTokens)
 
                 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -429,7 +483,7 @@ final class AgenticOrchestrator: Sendable {
                     let verification = await verifySelfRAG(
                         query: query,
                         answer: unlimitedResult.finalAnswer,
-                        sourceChunks: allChunksForMultiChain,
+                        sourceChunks: unlimitedResult.sources,
                         ragService: ragService
                     )
 
@@ -467,8 +521,8 @@ final class AgenticOrchestrator: Sendable {
                         totalTokens: totalTokens,
                         totalDuration: Date().timeIntervalSince(startTime),
                         confidence: finalConfidence,
-                        sourcesUsed: allChunksForMultiChain.count,
-                        retrievedChunks: allChunksForMultiChain
+                        sourcesUsed: unlimitedResult.sources.count,
+                        retrievedChunks: unlimitedResult.sources
                     )
                 }
             }
@@ -500,7 +554,6 @@ final class AgenticOrchestrator: Sendable {
                 steps.append(chainStep)
             }
 
-            totalTokens += chainResult.totalTokens
             logStepTokens("Reasoning Chain (\(chainResult.sessionCount) sessions)", chainResult.totalTokens)
 
             // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -738,7 +791,6 @@ final class AgenticOrchestrator: Sendable {
                 steps.append(chainStep)
             }
 
-            totalTokens += chainResult.totalTokens
             logStepTokens("Reasoning Chain (Good)", chainResult.totalTokens)
 
             // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -792,11 +844,20 @@ final class AgenticOrchestrator: Sendable {
             Log.info("[Agentic] Moderate confidence → trying to improve retrieval", category: .llm)
 
             // First, try a HyDE-style reformulation to find better matches
-            let reformulatedQuery = try await reformulateQuery(
-                originalQuery: query,
-                retrievedContext: multiQueryStep.output,
-                ragService: ragService
-            )
+            // Rewording is optional: when it fails, the first search's passages stand.
+            let reformulatedQuery: String?
+            do {
+                reformulatedQuery = try await reformulateQuery(
+                    originalQuery: query,
+                    retrievedContext: multiQueryStep.output,
+                    ragService: ragService
+                )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                Log.warning("[Agentic] Rewording failed (\(type(of: error))); using the question as asked", category: .llm)
+                reformulatedQuery = nil
+            }
 
             if let reformulatedQuery = reformulatedQuery, reformulatedQuery != query {
                 let reformulationStep = ThinkingStep(
@@ -836,7 +897,7 @@ final class AgenticOrchestrator: Sendable {
                     // Combine both search results
                     let combinedResults = multiQueryStep.output + "\n\n---\n\n" + reformulatedSearchStep.output
 
-                    let synthesisStep = try await executeDirectSynthesis(
+                    let (synthesisStep, synthesisSources) = try await executeDirectSynthesis(
                         query: query,
                         searchResults: combinedResults,
                         chunks: allRetrievedChunks,
@@ -852,8 +913,8 @@ final class AgenticOrchestrator: Sendable {
                         totalTokens: totalTokens,
                         totalDuration: Date().timeIntervalSince(startTime),
                         confidence: newQuality.confidenceScore,
-                        sourcesUsed: allRetrievedChunks.count,
-                        retrievedChunks: allRetrievedChunks
+                        sourcesUsed: synthesisSources.count,
+                        retrievedChunks: synthesisSources
                     )
                 }
             }
@@ -863,7 +924,7 @@ final class AgenticOrchestrator: Sendable {
             Log.info("[Agentic] Moderate confidence → synthesizing with available context", category: .llm)
 
             let combinedResults = multiQueryStep.output
-            let synthesisStep = try await executeDirectSynthesis(
+            let (synthesisStep, synthesisSources) = try await executeDirectSynthesis(
                 query: query,
                 searchResults: combinedResults,
                 chunks: allRetrievedChunks,
@@ -879,8 +940,8 @@ final class AgenticOrchestrator: Sendable {
                 totalTokens: totalTokens,
                 totalDuration: Date().timeIntervalSince(startTime),
                 confidence: AgenticPolicyService.moderateReturnConfidence(for: retrievalQuality),
-                sourcesUsed: allRetrievedChunks.count,
-                retrievedChunks: allRetrievedChunks
+                sourcesUsed: synthesisSources.count,
+                retrievedChunks: synthesisSources
             )
 
         case .low:
@@ -963,7 +1024,7 @@ final class AgenticOrchestrator: Sendable {
                 }
 
                 // Synthesize with everything we found
-                let synthesisStep = try await executeDirectSynthesis(
+                let (synthesisStep, synthesisSources) = try await executeDirectSynthesis(
                     query: query,
                     searchResults: expandedResults,
                     chunks: allRetrievedChunks,
@@ -979,8 +1040,8 @@ final class AgenticOrchestrator: Sendable {
                     totalTokens: totalTokens,
                     totalDuration: Date().timeIntervalSince(startTime),
                     confidence: 0.4,  // Low but we tried our best
-                    sourcesUsed: allRetrievedChunks.count,
-                    retrievedChunks: allRetrievedChunks
+                    sourcesUsed: synthesisSources.count,
+                    retrievedChunks: synthesisSources
                 )
             }
         }

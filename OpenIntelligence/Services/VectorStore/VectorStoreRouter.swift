@@ -267,10 +267,12 @@ final class VectorStoreRouter {
         }
     }
 
-    /// On-disk signature of a store's backing files, used to skip reloads that would be no-ops.
-    /// Size and modification date together: mtime alone misses a same-second rewrite, size alone
-    /// misses an in-place edit that preserves length.
+    /// On-disk signature of a store's backing files, used to skip reloads that would be no-ops. A store's own save
+    /// changes it too, and the store then has nothing to read (`BNNSVectorDatabase.reload`).
     private var lastSeenDiskSignature: [UUID: [String: String]] = [:]
+
+    /// The files a library's store was last read from, for a caller that has to know whether it changed since.
+    func filesLastRead(for containerId: UUID) -> [String: String]? { lastSeenDiskSignature[containerId] }
 
     /// Number of consecutive `clearAll()` calls that found nothing changed. Logged when it becomes
     /// large, because a silent no-op repeated hundreds of times is indistinguishable from a working
@@ -279,15 +281,7 @@ final class VectorStoreRouter {
 
     /// Current on-disk signature for a container's vector files, or `nil` if none exist yet.
     nonisolated static func diskSignature(for containerId: UUID) -> [String: String] {
-        let legacyURL = AppSupportPaths.vectorsFileURL(containerId: containerId)
-        var signature: [String: String] = [:]
-        for fileURL in BNNSVectorDatabase.binaryFileURLs(from: legacyURL) {
-            guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path) else { continue }
-            let size = (attrs[.size] as? Int64) ?? -1
-            let modified = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? -1
-            signature[fileURL.lastPathComponent] = "\(size)@\(modified)"
-        }
-        return signature
+        BNNSVectorDatabase.signature(ofFilesAt: AppSupportPaths.vectorsFileURL(containerId: containerId))
     }
 
     /// Refresh cached stores from disk.

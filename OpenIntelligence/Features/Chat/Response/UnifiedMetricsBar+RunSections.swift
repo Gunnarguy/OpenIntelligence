@@ -123,7 +123,7 @@ extension UnifiedMetricsBar {
                                         .scaledFont(size: SettingsStatusPanel.minimumTextSize)
                                         .foregroundStyle(.cyan)
                                 }
-                                Text(hierarchicalChunkingActive ? "Smart Context" : "Context Window")
+                                Text(hierarchicalChunkingActive ? "Wider Context" : "Context Window")
                                     .scaledFont(size: SettingsStatusPanel.minimumTextSize, weight: .medium)
                                     .foregroundStyle(DSColors.secondaryText)
                             }
@@ -201,6 +201,10 @@ extension UnifiedMetricsBar {
 
     // MARK: - Section: Agentic Tools Used
 
+    var toolEvents: [ThinkingEvent] {
+        thinkingEvents.filter { $0.kind == .toolCall || $0.kind == .agentic }
+    }
+
     var agenticToolsSection: some View {
         VStack(alignment: .leading, spacing: DSSpacing.sm) {
             HStack(spacing: DSSpacing.xs) {
@@ -213,13 +217,12 @@ extension UnifiedMetricsBar {
 
                 Spacer()
 
-                Text("\(toolCallCount) invoked")
+                Text(toolCallCount > 0 ? "\(toolCallCount) invoked" : "\(toolEvents.count) \(toolEvents.count == 1 ? "step" : "steps")")
                     .scaledFont(size: 11, weight: .medium)
                     .monospacedDigit()
                     .foregroundStyle(.purple)
             }
 
-            let toolEvents = thinkingEvents.filter { $0.kind == .toolCall || $0.kind == .agentic }
             if !toolEvents.isEmpty {
                 VStack(alignment: .leading, spacing: DSSpacing.xxs) {
                     ForEach(toolEvents) { event in
@@ -243,7 +246,7 @@ extension UnifiedMetricsBar {
                     }
                 }
                 .padding(.top, DSSpacing.xxs)
-            } else if toolCallCount > 0 {
+            } else {
                 VStack(alignment: .leading, spacing: DSSpacing.xxs) {
                     HStack(alignment: .top, spacing: DSSpacing.xs) {
                         Image(systemName: "circle.fill")
@@ -251,10 +254,10 @@ extension UnifiedMetricsBar {
                             .foregroundStyle(.purple.opacity(0.6))
                             .padding(.top, DSSpacing.xxs)
                         VStack(alignment: .leading, spacing: DSSpacing.xxs) {
-                            Text("Vector Search Engine")
+                            Text("Document Search")
                                 .scaledFont(size: 11, weight: .medium)
                                 .foregroundStyle(DSColors.primaryText)
-                            Text("The AI autonomously searched your documents and retrieved additional context.")
+                            Text("The app searched your documents again for this answer.")
                                 .scaledFont(size: SettingsStatusPanel.minimumTextSize)
                                 .foregroundStyle(DSColors.secondaryText)
                                 .lineLimit(1)
@@ -262,11 +265,6 @@ extension UnifiedMetricsBar {
                     }
                 }
                 .padding(.top, DSSpacing.xxs)
-            } else {
-                Text("No additional tools were required to answer this query.")
-                    .scaledFont(size: 11)
-                    .foregroundStyle(DSColors.secondaryText)
-                    .lineLimit(1)
             }
         }
         .padding(DSSpacing.md)
@@ -364,7 +362,7 @@ extension UnifiedMetricsBar {
                         Image(systemName: "checkmark.circle.fill")
                             .scaledFont(size: SettingsStatusPanel.minimumTextSize)
                             .foregroundStyle(.green)
-                        Text("Smart chunking enabled")
+                        Text("Split at section boundaries")
                             .scaledFont(size: 11)
                     }
                 }
@@ -379,9 +377,9 @@ extension UnifiedMetricsBar {
     }
 
     private var diversityDescription: String {
-        if mmrDiversity >= 0.8 { return "High (varied sources)" }
+        if mmrDiversity >= 0.8 { return "Low (best matches)" }
         if mmrDiversity >= 0.5 { return "Balanced" }
-        return "Low (focused)"
+        return "High (varied passages)"
     }
 
     // MARK: - Section: What It Found

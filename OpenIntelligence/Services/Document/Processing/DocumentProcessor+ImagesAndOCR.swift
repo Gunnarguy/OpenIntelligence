@@ -13,6 +13,7 @@ import PDFKit
 import UniformTypeIdentifiers
 import Vision
 import CoreImage
+import ImageIO
 import Metal
 import Tokenizers
 import Compression
@@ -29,8 +30,12 @@ extension DocumentProcessor {
     /// Analyze embedded images in PDF pages and create searchable chunks
     /// Uses ImageUnderstandingService for classification, OCR, and AI description
     /// Returns StructuredElementWrapper entries for each analyzed image
+    ///
+    /// Only the pages asked for: a PDF over 10 MB comes in 15 pages at a time, and through 5.9 each of those batches read
+    /// every picture in the whole file and stored a passage for each, so a 300-page scan was read 20 times over and held
+    /// 20 copies of every figure (since 4.5, found 2026-12-24).
     @available(iOS 26.0, *)
-    func analyzeEmbeddedImages(pdfDocument: PDFDocument, pageCount: Int) async -> [StructuredElementWrapper] {
+    func analyzeEmbeddedImages(pdfDocument: PDFDocument, pageCount: Int, pages: Range<Int>) async -> [StructuredElementWrapper] {
         var imageElements: [StructuredElementWrapper] = []
 
         // MEMORY OPTIMIZATION: Process images in small batches to avoid OOM on large PDFs.
@@ -42,8 +47,8 @@ extension DocumentProcessor {
 
         emitProgress(stage: "visual", detail: "🖼 Scanning for embedded images...", page: 0, totalPages: pageCount)
 
-        for batchStart in stride(from: 0, to: pageCount, by: imageBatchSize) {
-            let batchEnd = min(batchStart + imageBatchSize, pageCount)
+        for batchStart in stride(from: pages.lowerBound, to: min(pages.upperBound, pageCount), by: imageBatchSize) {
+            let batchEnd = min(batchStart + imageBatchSize, pages.upperBound, pageCount)
 
             // Extract images for just this batch of pages
             var batchImages: [(image: CIImage, pageNumber: Int, bounds: CGRect)] = []
@@ -174,8 +179,9 @@ extension DocumentProcessor {
         var extractedImages: [(CIImage, CGRect)] = []
         let pageBounds = page.bounds(for: .cropBox)
 
-        // Strategy 1: Look for image annotations (link, stamp, etc. that might contain images)
-        for annotation in page.annotations {
+        // Strategy 1: Look for image annotations. A picture placed on a page is a stamp; a link, a form field or a
+        // highlight is an area of the page, whose text is read with the page.
+        for annotation in page.annotations where annotation.type == "Stamp" {
             if let bounds = annotation.bounds as CGRect?,
                bounds.width > 100, bounds.height > 100  // Larger threshold for meaningful images
             {
@@ -226,31 +232,27 @@ extension DocumentProcessor {
     }
 
     /// Render a specific region of a PDF page as an image
-    private func renderPDFRegion(page: PDFPage, region: CGRect) -> CIImage? {
-        #if canImport(UIKit)
-            let scale: CGFloat = 2.0 // 2x for better quality
-            let size = CGSize(width: region.width * scale, height: region.height * scale)
-
-            // Use opaque format to avoid alpha channel overhead
-            let format = UIGraphicsImageRendererFormat()
-            format.opaque = true
-            format.scale = 1.0
-
-            let renderer = UIGraphicsImageRenderer(size: size, format: format)
-            let image = renderer.image { context in
-                UIColor.white.set()
-                context.fill(CGRect(origin: .zero, size: size))
-
-                context.cgContext.scaleBy(x: scale, y: scale)
-                context.cgContext.translateBy(x: -region.minX, y: region.maxY - page.bounds(for: .cropBox).height)
-                context.cgContext.scaleBy(x: 1.0, y: -1.0)
-
-                page.draw(with: .cropBox, to: context.cgContext)
-            }
-            return CIImage(image: image)
-        #else
-            return nil
-        #endif
+    /// Drawn in a bitmap whose origin is at the bottom left, as a page's is, on every platform. On iPhone the page was
+    /// moved out of the picture, which came out white, and on the Mac nothing was drawn (2026-12-24). Nil for a turned
+    /// page, whose drawing is turned and whose annotation bounds are not.
+    func renderPDFRegion(page: PDFPage, region: CGRect) -> CIImage? {
+        let scale: CGFloat = 2.0 // 2x for better quality
+        let crop = page.bounds(for: .cropBox)
+        let region = region.intersection(crop)
+        let width = Int((region.width * scale).rounded())
+        let height = Int((region.height * scale).rounded())
+        guard page.rotation == 0, !region.isEmpty, width > 0, height > 0,
+            let context = CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { return nil }
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.scaleBy(x: scale, y: scale)
+        // `PDFPage.draw` puts the crop box's corner at the origin.
+        context.translateBy(x: crop.minX - region.minX, y: crop.minY - region.minY)
+        page.draw(with: .cropBox, to: context)
+        return context.makeImage().map { CIImage(cgImage: $0) }
     }
 
     /// Extract images from entire PDF document with page tracking
@@ -427,9 +429,63 @@ extension DocumentProcessor {
         return attributedString.string
     }
 
+    /// The text of an image file. A TIFF can hold a page in each of its images, as a scanner or a fax writes it;
+    /// through 5.9 only the first was read (2026-12-24).
+    func extractTextFromImage(url: URL) async throws -> String {
+        var parts = [try await extractTextFromFirstImage(url: url)]
+        let furtherPages = Self.furtherTIFFPages(of: url)
+        for (offset, index) in furtherPages.enumerated() {
+            try Task.checkCancellation()
+            progressHandler?("Reading page \(offset + 2) of \(furtherPages.count + 1)")
+            guard let image = Self.tiffPage(index, of: url) else {
+                Log.warning(
+                    "[DocumentProcessor] Page \(offset + 2) of \(url.lastPathComponent) could not be opened",
+                    category: .ingestion)
+                continue
+            }
+            let structured = try? await StructuredDocumentParser.shared.parsePageImage(
+                image, pageNumber: offset + 2, customWords: [])
+            let pageText =
+                structured?.effectiveContent.map(StructuredPageContent.plainText(of:))
+                .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                .joined(separator: "\n\n") ?? ""
+            if pageText.isEmpty {
+                parts.append(await ImageUnderstandingService.shared.analyzeStandaloneImage(image).structuredText)
+            } else {
+                parts.append(pageText)
+            }
+        }
+        return parts.joined(separator: "\n\n")
+    }
+
+    /// The positions of a TIFF's pages after the first. An image under 500 pixels on its long side is a small copy of
+    /// a page for a preview, not a page. Empty for every other format, whose further images are frames or thumbnails.
+    nonisolated static func furtherTIFFPages(of url: URL) -> [Int] {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+            CGImageSourceGetType(source) as String? == UTType.tiff.identifier
+        else { return [] }
+        return (0..<CGImageSourceGetCount(source)).dropFirst().filter { index in
+            guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
+                let width = properties[kCGImagePropertyPixelWidth] as? Int,
+                let height = properties[kCGImagePropertyPixelHeight] as? Int
+            else { return true }
+            return max(width, height) >= 500
+        }
+    }
+
+    /// One image of a TIFF, turned upright by its own orientation.
+    nonisolated static func tiffPage(_ index: Int, of url: URL) -> CIImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+            let image = CGImageSourceCreateImageAtIndex(source, index, nil)
+        else { return nil }
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
+        let orientation = (properties?[kCGImagePropertyOrientation] as? NSNumber)?.int32Value ?? 1
+        return CIImage(cgImage: image).oriented(forExifOrientation: orientation)
+    }
+
     /// Extract text from images using Vision framework OCR + Visual Understanding
     /// Enhanced for standalone image files: includes classification, AI description, and OCR
-    func extractTextFromImage(url: URL) async throws -> String {
+    private func extractTextFromFirstImage(url: URL) async throws -> String {
         progressHandler?("Analyzing image")
         await Task.yield()
 
@@ -486,7 +542,7 @@ extension DocumentProcessor {
                         + "\(structuredText.count) chars (quality \(String(format: "%.2f", structured.qualityScore)))",
                     category: .ingestion
                 )
-                return structuredText + "\n\n" + analysis.structuredText
+                return structuredText + "\n\n" + analysis.text(besides: structuredText)
             }
         }
 

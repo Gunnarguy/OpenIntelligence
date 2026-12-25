@@ -52,7 +52,7 @@ extension SQLiteFullTextService {
 
         sqlite3_bind_text(statement, 1, docIdStr, -1, SQLITE_TRANSIENT)
         sqlite3_bind_text(statement, 2, containerIdStr, -1, SQLITE_TRANSIENT)
-        sqlite3_bind_text(statement, 3, finalC, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(statement, 3, KeywordText.indexed(finalC), -1, SQLITE_TRANSIENT)
 
         if sqlite3_step(statement) != SQLITE_DONE {
             let error = String(cString: sqlite3_errmsg(db))
@@ -73,7 +73,7 @@ extension SQLiteFullTextService {
 
         // Store metadata
         let wordCount = countWords(in: finalC)
-        let metaSQL = "INSERT OR REPLACE INTO document_meta (document_id, container_id, character_count, word_count, created_at) VALUES (?, ?, ?, ?, ?)"
+        let metaSQL = "INSERT OR REPLACE INTO document_meta (document_id, container_id, character_count, word_count, created_at, text_form) VALUES (?, ?, ?, ?, ?, 1)"
         var metaStmt: OpaquePointer?
 
         if sqlite3_prepare_v2(db, metaSQL, -1, &metaStmt, nil) == SQLITE_OK {
@@ -88,6 +88,132 @@ extension SQLiteFullTextService {
 
         checkpoint()
         Log.debug("[SQLiteFTS5] Stored document \(documentId) (\(finalC.count) chars, \(wordCount) words)", category: .vectorDB)
+    }
+
+    /// Puts a document's text, pages, passages and tables in the index in place of what it held for it, in one
+    /// transaction with no pause inside. Through 5.9 a keyword rebuild took the old rows out first and wrote the new
+    /// ones after, so a full disk or the app ending between the two lost the document's words (2026-12-24).
+    /// - Returns: false when anything could not be written, and then the index holds what it held before.
+    func replaceDocument(
+        _ documentId: UUID, containerId: UUID, text: String,
+        pages: [(pageNumber: Int, content: String)], chunks: [ChunkRow]
+    ) -> Bool {
+        ensureInitialized()
+        guard let db = database else { return false }
+        let document = documentId.uuidString
+        let container = containerId.uuidString
+
+        func run(_ sql: String, _ bind: (OpaquePointer?) -> Void) -> Bool {
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return false }
+            defer { sqlite3_finalize(statement) }
+            bind(statement)
+            return sqlite3_step(statement) == SQLITE_DONE
+        }
+        func write() -> Bool {
+            for table in ["documents", "document_meta", "document_content", "document_pages"] {
+                guard run("DELETE FROM \(table) WHERE document_id = ?", { sqlite3_bind_text($0, 1, document, -1, SQLITE_TRANSIENT) })
+                else { return false }
+            }
+            // The search table holds the text as it is searched, and `document_content` the text itself.
+            for (table, text) in [("documents", KeywordText.indexed(text)), ("document_content", text)] {
+                let stored = run("INSERT INTO \(table) (document_id, container_id, content) VALUES (?, ?, ?)") {
+                    sqlite3_bind_text($0, 1, document, -1, SQLITE_TRANSIENT)
+                    sqlite3_bind_text($0, 2, container, -1, SQLITE_TRANSIENT)
+                    sqlite3_bind_text($0, 3, text, -1, SQLITE_TRANSIENT)
+                }
+                guard stored else { return false }
+            }
+            let words = countWords(in: text)
+            let metaStored = run(
+                "INSERT INTO document_meta (document_id, container_id, character_count, word_count, created_at, text_form) VALUES (?, ?, ?, ?, ?, 1)"
+            ) {
+                sqlite3_bind_text($0, 1, document, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_text($0, 2, container, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_int64($0, 3, Int64(text.count))
+                sqlite3_bind_int64($0, 4, Int64(words))
+                sqlite3_bind_double($0, 5, Date().timeIntervalSince1970)
+            }
+            guard metaStored else { return false }
+            for page in pages {
+                let content = page.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !content.isEmpty else { continue }
+                let stored = run(
+                    "INSERT INTO document_pages (page_id, document_id, container_id, page_number, content) VALUES (?, ?, ?, ?, ?)"
+                ) {
+                    sqlite3_bind_text($0, 1, "\(document)_p\(page.pageNumber)", -1, SQLITE_TRANSIENT)
+                    sqlite3_bind_text($0, 2, document, -1, SQLITE_TRANSIENT)
+                    sqlite3_bind_text($0, 3, container, -1, SQLITE_TRANSIENT)
+                    sqlite3_bind_int64($0, 4, Int64(page.pageNumber))
+                    sqlite3_bind_text($0, 5, KeywordText.indexed(content), -1, SQLITE_TRANSIENT)
+                }
+                guard stored else { return false }
+            }
+            return deleteChunkRows(for: documentId, using: db)
+                && insertChunkRows(chunks, documentId: documentId, containerId: containerId, using: db)
+        }
+
+        beginTransaction()
+        guard write(), execute(sql: "COMMIT") else {
+            Log.error(
+                "[SQLiteFTS5] Could not write document \(documentId) again, so it stays as it was: \(String(cString: sqlite3_errmsg(db)))",
+                category: .vectorDB)
+            rollbackTransaction()
+            return false
+        }
+        checkpoint()
+        return true
+    }
+
+    /// How long the text stored for a document is, in bytes, which a large PDF's saved position keeps.
+    func storedTextBytes(for documentId: UUID) -> Int? {
+        ensureInitialized()
+        guard let db = database else { return nil }
+        var statement: OpaquePointer?
+        let sql = "SELECT length(CAST(content AS BLOB)) FROM document_content WHERE document_id = ?"
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return nil }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_text(statement, 1, documentId.uuidString, -1, SQLITE_TRANSIENT)
+        return sqlite3_step(statement) == SQLITE_ROW ? Int(sqlite3_column_int64(statement, 0)) : nil
+    }
+
+    /// Takes out what a batch of a large PDF left behind when it was cut short: the text after the first `textBytes`
+    /// bytes, and the passages numbered from `firstChunk` on. Its pages are stored again under their own numbers.
+    /// - Returns: false when it could not, and then nothing was taken out.
+    func cutBack(_ documentId: UUID, toTextBytes textBytes: Int?, firstChunk: Int) async -> Bool {
+        ensureInitialized()
+        guard let db = database else { return false }
+        var kept: String?
+        if let textBytes, let stored = storedTextBytes(for: documentId), stored > textBytes {
+            guard let text = await retrieve(for: documentId),
+                let cut = String(bytes: text.utf8.prefix(textBytes), encoding: .utf8)
+            else { return false }
+            kept = cut
+        }
+
+        func putKeptText() -> Bool {
+            guard let kept else { return true }
+            for (table, kept) in [("documents", KeywordText.indexed(kept)), ("document_content", kept)] {
+                var statement: OpaquePointer?
+                guard sqlite3_prepare_v2(db, "UPDATE \(table) SET content = ? WHERE document_id = ?", -1, &statement, nil) == SQLITE_OK
+                else { return false }
+                defer { sqlite3_finalize(statement) }
+                sqlite3_bind_text(statement, 1, kept, -1, SQLITE_TRANSIENT)
+                sqlite3_bind_text(statement, 2, documentId.uuidString, -1, SQLITE_TRANSIENT)
+                guard sqlite3_step(statement) == SQLITE_DONE else { return false }
+            }
+            return true
+        }
+
+        beginTransaction()
+        guard putKeptText(), deleteChunkRows(for: documentId, from: firstChunk, using: db),
+            execute(sql: "COMMIT")
+        else {
+            rollbackTransaction()
+            return false
+        }
+        checkpoint()
+        return true
     }
 
     /// Store per-page text in FTS5 index for page-level search and context isolation
@@ -143,7 +269,7 @@ extension SQLiteFullTextService {
             sqlite3_bind_text(statement, 2, docIdStr, -1, SQLITE_TRANSIENT)
             sqlite3_bind_text(statement, 3, containerIdStr, -1, SQLITE_TRANSIENT)
             sqlite3_bind_int64(statement, 4, Int64(pageNumber))
-            sqlite3_bind_text(statement, 5, trimmed, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text(statement, 5, KeywordText.indexed(trimmed), -1, SQLITE_TRANSIENT)
 
             if sqlite3_step(statement) != SQLITE_DONE {
                 let error = String(cString: sqlite3_errmsg(db))
@@ -176,7 +302,7 @@ extension SQLiteFullTextService {
         let searchSQL = """
             SELECT page_id, document_id, page_number, content,
                    bm25(document_pages) as score,
-                   snippet(document_pages, 4, '<b>', '</b>', '...', 32) as snip
+                   snippet(document_pages, 4, '<b>', '</b>', '...', \(Self.snippetLength(32, for: query))) as snip
             FROM document_pages
             WHERE document_pages MATCH ? AND container_id = ?
             ORDER BY bm25(document_pages), page_id
@@ -191,18 +317,22 @@ extension SQLiteFullTextService {
 
         defer { sqlite3_finalize(statement) }
 
-        sqlite3_bind_text(statement, 1, query, -1, SQLITE_TRANSIENT)
+        // Escaped as the passage search does: a question mark, a hyphen or an apostrophe is a syntax error in a MATCH, and
+        // a question typed with one found no page through 5.9 (found 2026-12-24).
+        sqlite3_bind_text(statement, 1, escapeFTS5Query(query), -1, SQLITE_TRANSIENT)
         sqlite3_bind_text(statement, 2, containerId.uuidString, -1, SQLITE_TRANSIENT)
         sqlite3_bind_int64(statement, 3, Int64(limit))
 
         var results: [PageSearchResult] = []
-        while sqlite3_step(statement) == SQLITE_ROW {
+        var step = sqlite3_step(statement)
+        while step == SQLITE_ROW {
+            defer { step = sqlite3_step(statement) }
             guard let docIdStr = sqlite3_column_text(statement, 1),
                   let documentId = UUID(uuidString: String(cString: docIdStr)) else { continue }
             let pageNumber = Int(sqlite3_column_int64(statement, 2))
-            let content = sqlite3_column_text(statement, 3).map { String(cString: $0) } ?? ""
+            let content = sqlite3_column_text(statement, 3).map { KeywordText.original(String(cString: $0)) } ?? ""
             let score = sqlite3_column_double(statement, 4)
-            let snippet = sqlite3_column_text(statement, 5).map { String(cString: $0) } ?? ""
+            let snippet = sqlite3_column_text(statement, 5).map { KeywordText.piece(String(cString: $0)) } ?? ""
 
             results.append(PageSearchResult(
                 documentId: documentId,
@@ -211,6 +341,9 @@ extension SQLiteFullTextService {
                 bm25Score: score,
                 snippet: snippet
             ))
+        }
+        if step != SQLITE_DONE {
+            Log.error("[SQLiteFTS5] Page search stopped: \(String(cString: sqlite3_errmsg(db)))", category: .vectorDB)
         }
 
         return results
@@ -232,7 +365,7 @@ extension SQLiteFullTextService {
 
         if sqlite3_step(statement) == SQLITE_ROW,
            let text = sqlite3_column_text(statement, 0) {
-            return String(cString: text)
+            return KeywordText.original(String(cString: text))
         }
         return nil
     }
@@ -254,7 +387,7 @@ extension SQLiteFullTextService {
         while sqlite3_step(statement) == SQLITE_ROW {
             let pageNumber = Int(sqlite3_column_int64(statement, 0))
             if let text = sqlite3_column_text(statement, 1) {
-                pages.append((pageNumber: pageNumber, content: String(cString: text)))
+                pages.append((pageNumber: pageNumber, content: KeywordText.original(String(cString: text))))
             }
         }
         return pages
@@ -265,24 +398,125 @@ extension SQLiteFullTextService {
         ensureInitialized()
         guard let db = database else { return nil }
 
-        let selectSQL = "SELECT content FROM documents WHERE document_id = ?"
-        var statement: OpaquePointer?
+        // `document_content` has an index on the document; the search table is read from end to end for one.
+        for table in ["document_content", "documents"] {
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "SELECT content FROM \(table) WHERE document_id = ?", -1, &statement, nil) == SQLITE_OK
+            else { continue }
+            defer { sqlite3_finalize(statement) }
 
-        guard sqlite3_prepare_v2(db, selectSQL, -1, &statement, nil) == SQLITE_OK else {
-            return nil
-        }
+            sqlite3_bind_text(statement, 1, documentId.uuidString, -1, SQLITE_TRANSIENT)
 
-        defer { sqlite3_finalize(statement) }
-
-        sqlite3_bind_text(statement, 1, documentId.uuidString, -1, SQLITE_TRANSIENT)
-
-        if sqlite3_step(statement) == SQLITE_ROW {
-            if let contentPtr = sqlite3_column_text(statement, 0) {
-                return String(cString: contentPtr)
+            if sqlite3_step(statement) == SQLITE_ROW, let contentPtr = sqlite3_column_text(statement, 0) {
+                let stored = String(cString: contentPtr)
+                return table == "documents" ? KeywordText.original(stored) : stored
             }
         }
 
         return nil
+    }
+
+    // MARK: - Text stored before 5.9.1
+
+    /// Whether 5.9 or an earlier version wrote a document here, which one look at the documents' own table says.
+    func hasTextToSplit() -> Bool {
+        ensureInitialized()
+        guard let db = database else { return false }
+        var statement: OpaquePointer?
+        let sql = "SELECT 1 FROM document_meta WHERE text_form = 0 LIMIT 1"
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return false }
+        defer { sqlite3_finalize(statement) }
+        return sqlite3_step(statement) == SQLITE_ROW
+    }
+
+    /// Puts the text 5.9 and earlier stored in the form the index holds now (`KeywordText`), from what is stored here and
+    /// never from the files. Only rows with Chinese, Japanese, Thai or another language without spaces are written.
+    ///
+    /// A few rows at a time, each time in one transaction, with searches let in between. A row is found the old way
+    /// until it is written and the new way after, so a library can be searched all through. Each row says for itself
+    /// which form it has, so when the app ends halfway the next pass reads past the ones that are done.
+    /// - Returns: how many rows it wrote, or nil when it stopped before the end.
+    @discardableResult
+    func splitStoredText() async -> Int? {
+        guard hasTextToSplit() else { return 0 }
+        let start = Date()
+        var written = 0
+        // The passages come first: they are what a question is answered from.
+        for (table, columns) in [
+            ("chunks", ["section_title", "section_path", "content"]), ("document_pages", ["content"]), ("documents", ["content"]),
+        ] {
+            var last: Int64? = 0
+            while let after = last {
+                guard !Task.isCancelled, let batch = splitRows(of: table, columns: columns, after: after) else { return nil }
+                last = batch.last
+                written += batch.written
+                await Task.yield()
+            }
+        }
+        guard execute(sql: "UPDATE document_meta SET text_form = 1 WHERE text_form = 0") else { return nil }
+        // A search saved meanwhile was made with part of the words.
+        if written > 0 { deleteAllCachedQueries() }
+        Log.info(
+            "[SQLiteFTS5] Text without spaces: \(written) row(s) written again in \(String(format: "%.1f", Date().timeIntervalSince(start))) s",
+            category: .vectorDB)
+        return written
+    }
+
+    /// One step of `splitStoredText`: the rows after `last`, up to 200 of them or about a megabyte of text.
+    /// - Returns: nil when they could not be written, and `last` nil when there are no more.
+    private func splitRows(of table: String, columns: [String], after last: Int64) -> (last: Int64?, written: Int)? {
+        guard let db = database else { return nil }
+        var through: Int64?
+        var changed: [(row: Int64, texts: [String])] = []
+        var read = 0
+        var count = 0
+        var statement: OpaquePointer?
+        let sql = "SELECT rowid, \(columns.joined(separator: ", ")) FROM \(table) WHERE rowid > ? ORDER BY rowid LIMIT 200"
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return nil }
+        sqlite3_bind_int64(statement, 1, last)
+        var step = sqlite3_step(statement)
+        while step == SQLITE_ROW {
+            let stored = columns.indices.map { column in
+                sqlite3_column_text(statement, Int32(column + 1)).map { String(cString: $0) } ?? ""
+            }
+            let row = sqlite3_column_int64(statement, 0)
+            let texts = stored.map { KeywordText.isMarked($0) ? $0 : KeywordText.indexed($0) }
+            if texts != stored { changed.append((row, texts)) }
+            through = row
+            count += 1
+            read += stored.reduce(0) { $0 + $1.utf8.count }
+            guard read < 1_000_000 else { break }
+            step = sqlite3_step(statement)
+        }
+        sqlite3_finalize(statement)
+        guard step == SQLITE_ROW || step == SQLITE_DONE else { return nil }
+        guard !changed.isEmpty else { return (through, 0) }
+
+        func write() -> Bool {
+            var update: OpaquePointer?
+            let sql = "UPDATE \(table) SET \(columns.map { "\($0) = ?" }.joined(separator: ", ")) WHERE rowid = ?"
+            guard sqlite3_prepare_v2(db, sql, -1, &update, nil) == SQLITE_OK else { return false }
+            defer { sqlite3_finalize(update) }
+            for (row, texts) in changed {
+                sqlite3_reset(update)
+                for (index, text) in texts.enumerated() {
+                    sqlite3_bind_text(update, Int32(index + 1), text, -1, SQLITE_TRANSIENT)
+                }
+                sqlite3_bind_int64(update, Int32(texts.count + 1), row)
+                guard sqlite3_step(update) == SQLITE_DONE else { return false }
+            }
+            return true
+        }
+        beginTransaction()
+        guard write(), execute(sql: "COMMIT") else {
+            Log.error(
+                "[SQLiteFTS5] Could not write \(changed.count) row(s) of \(table) again, so they stay as they were: \(String(cString: sqlite3_errmsg(db)))",
+                category: .vectorDB)
+            rollbackTransaction()
+            return nil
+        }
+        checkpoint()
+        return (through, changed.count)
     }
 
     /// Delete document from FTS5 index

@@ -127,19 +127,21 @@ struct ModernDocumentCard: View {
             if !ragService.isProtectedGuideDocument(document) {
                 Divider()
 
-                Button(role: .destructive) {
-                    deleteMode = .local
-                    showingDeleteAlert = true
-                } label: {
-                    Label(isSharedICloudDocument ? "Remove Local Copy" : "Delete", systemImage: "trash")
-                }
-
+                // One item: both modes delete an iCloud document on every device, and "Delete" beside "Delete
+                // Everywhere" read as this device only (2026-12-24).
                 if isSharedICloudDocument {
                     Button(role: .destructive) {
                         deleteMode = .everywhere
                         showingDeleteAlert = true
                     } label: {
                         Label("Delete Everywhere", systemImage: "cloud.moon.fill")
+                    }
+                } else {
+                    Button(role: .destructive) {
+                        deleteMode = .local
+                        showingDeleteAlert = true
+                    } label: {
+                        Label("Delete", systemImage: "trash")
                     }
                 }
             }
@@ -173,7 +175,7 @@ struct ModernDocumentCard: View {
     // `deleteDocumentFromICloud` first and then `removeDocument`. The difference is that
     // `.everywhere` removes the shared file immediately while `.local` leaves the tombstone to
     // do it on the next sync pass. That is a timing difference, not a scope one, and calling
-    // the first "Remove Local Copy" told users the opposite.
+    // the first "Remove Local Copy" told users the opposite. The menu said it through 5.9; the alert was corrected before.
     //
     // From 5.7 both run when the deletion's undo seconds end (`RAGService.scheduleRemoval`), so
     // until then nothing has left iCloud or this device and Undo puts the document back.
@@ -209,7 +211,7 @@ struct ModernDocumentCard: View {
                 return Self.sharedDeleteMessage(for: document.filename)
             } else {
                 return
-                    "This will remove \"\(document.filename)\" and all its chunks from your knowledge base on this device. You can undo it for a few seconds."
+                    "This will remove \"\(document.filename)\" and all its chunks from this library on this device. You can undo it for a few seconds."
             }
         case .everywhere:
             return

@@ -172,20 +172,37 @@ extension WorkspaceSyncService {
         if secondary.syncMode == .iCloudShared {
             merged.syncMode = .iCloudShared
         }
-        if merged.description?.isEmpty != false {
+        // The settings a person saved last win, blank ones included. Through 5.9 the shared copy's always won, so a new
+        // name, icon, colour or search setting on an iCloud library was undone by the next pass and never left the device.
+        // The embedding model and its size stay with the shared copy: its vectors were made with them.
+        let savedLater = secondary.settingsEditedAt.map { $0 > primary.settingsEditedAt ?? .distantPast } ?? false
+        if savedLater {
+            merged.name = secondary.name
+            merged.icon = secondary.icon
+            merged.colorHex = secondary.colorHex
+            merged.description = secondary.description
+            merged.retrievalConfig = secondary.retrievalConfig
+            merged.autoAdaptDimension = secondary.autoAdaptDimension
+            merged.autoTagOnIngestion = secondary.autoTagOnIngestion
+            merged.preferredTranslationLanguage = secondary.preferredTranslationLanguage
+            merged.chunkingDirective = secondary.chunkingDirective
+            merged.settingsEditedAt = secondary.settingsEditedAt
+        }
+        let settled = merged.settingsEditedAt != nil
+        if !settled, merged.description?.isEmpty != false {
             merged.description = secondary.description
         }
         merged.totalDocuments = max(primary.totalDocuments, secondary.totalDocuments)
         merged.totalChunks = max(primary.totalChunks, secondary.totalChunks)
         merged.dbSizeBytes = max(primary.dbSizeBytes, secondary.dbSizeBytes)
         merged.lastIndexedAt = [primary.lastIndexedAt, secondary.lastIndexedAt].compactMap { $0 }.max()
-        if merged.autoTagOnIngestion == nil {
+        if !settled, merged.autoTagOnIngestion == nil {
             merged.autoTagOnIngestion = secondary.autoTagOnIngestion
         }
-        if merged.preferredTranslationLanguage == nil {
+        if !settled, merged.preferredTranslationLanguage == nil {
             merged.preferredTranslationLanguage = secondary.preferredTranslationLanguage
         }
-        if merged.chunkingDirective == nil {
+        if !settled, merged.chunkingDirective == nil {
             merged.chunkingDirective = secondary.chunkingDirective
         }
         merged.lastSelfTuneAt = [primary.lastSelfTuneAt, secondary.lastSelfTuneAt].compactMap { $0 }.max()
@@ -612,7 +629,8 @@ extension WorkspaceSyncService {
         sharedRoot: URL,
         syncedContainerIDs: Set<UUID>,
         containerAliases: [UUID: UUID],
-        strategy: SyncResolutionStrategy
+        strategy: SyncResolutionStrategy,
+        leftToOtherDevices: Set<UUID> = []
     ) throws {
         let localQueueURL = localRoot.appendingPathComponent("ingestion_queue.json")
         let sharedQueueURL = sharedRoot.appendingPathComponent("ingestion_queue.json")
@@ -653,9 +671,14 @@ extension WorkspaceSyncService {
             try Self.writeJSON(finalLocalQueue, to: localQueueURL)
         }
 
-        if let mergedSyncedQueue {
-            if !Self.ingestionQueueStatesHoldTheSameWork(mergedSyncedQueue, sharedQueueOnDisk) {
-                try Self.writeJSON(mergedSyncedQueue, to: sharedQueueURL)
+        // Imports waiting in a library deleted here that other devices still sync stay in iCloud's queue.
+        var publishedQueue = mergedSyncedQueue
+        if let theirs = filterIngestionQueue(sharedQueue, mode: .including(leftToOtherDevices)) {
+            publishedQueue = mergeIngestionQueue(shared: theirs, local: mergedSyncedQueue)
+        }
+        if let publishedQueue {
+            if !Self.ingestionQueueStatesHoldTheSameWork(publishedQueue, sharedQueueOnDisk) {
+                try Self.writeJSON(publishedQueue, to: sharedQueueURL)
             }
         } else {
             try? Self.coordinatedRemoveItem(at: sharedQueueURL)

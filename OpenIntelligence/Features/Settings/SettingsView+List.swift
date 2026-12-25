@@ -99,6 +99,20 @@ extension SettingsView {
             #endif
         }
 
+        /// The rows only one platform's pages have: the X-Ray draws nothing on a Mac and Background Maintenance has
+        /// nothing to run there, and only a Mac has the menu bar item (2026-12-24).
+        #if os(macOS)
+            private static let generalSubtitle = "Accent color, Technical Details, the menu bar and notifications"
+            private static let generalPlatformKeywords = ["menu bar"]
+            private static let modelPlatformKeywords: [String] = []
+        #else
+            private static let generalSubtitle = "Accent color, Technical Details, the hardware HUD and notifications"
+            private static let generalPlatformKeywords = [
+                "hud", "silicon", "telemetry", "telemetry hud", "x-ray", "xray", "glow", "haptics",
+            ]
+            private static let modelPlatformKeywords = ["background maintenance"]
+        #endif
+
         private static let everyEntry: [SettingsEntry] = [
             .init(
                 id: .intelligenceMode, group: .intelligence,
@@ -120,8 +134,8 @@ extension SettingsView {
                     "apple intelligence", "smart replies", "content tagging", "spotlight", "writing tools", "speech",
                     "translation", "model", "foundation models", "languages", "language", "pcc", "private cloud compute",
                     "cloud", "privacy", "consent", "permission", "routing", "route", "on-device", "on device", "hybrid",
-                    "context window", "quota", "background maintenance",
-                ]
+                    "context window", "quota",
+                ] + modelPlatformKeywords
             ),
             .init(
                 id: .librariesSync, group: .library,
@@ -153,19 +167,18 @@ extension SettingsView {
             .init(
                 id: .general, group: .app,
                 title: "General",
-                subtitle: "Accent colour, Technical Details, the hardware HUD and notifications",
+                subtitle: generalSubtitle,
                 icon: "gearshape",
                 keywords: [
-                    "appearance", "accent", "colour", "color", "theme", "hud", "silicon", "telemetry", "telemetry hud",
-                    "x-ray", "xray", "glow", "haptics", "technical", "technical details", "technical version",
-                    "console", "stats", "simple", "menu bar", "notifications", "notify", "alert", "banner", "finished",
-                    "import", "background",
-                ]
+                    "appearance", "accent", "colour", "color", "theme", "technical", "technical details",
+                    "technical version", "console", "stats", "simple", "notifications", "notify", "alert", "banner",
+                    "finished", "import", "background",
+                ] + generalPlatformKeywords
             ),
             .init(
                 id: .siriShortcuts, group: .app,
                 title: "Siri & Shortcuts",
-                subtitle: "Voice commands and automation actions",
+                subtitle: "Phrases to say to Siri, and actions for Shortcuts",
                 icon: "mic",
                 keywords: ["siri", "shortcuts", "app intents", "automation", "voice"]
             ),
@@ -188,7 +201,7 @@ extension SettingsView {
             .init(
                 id: .glossary, group: .learn,
                 title: "Plain English",
-                subtitle: "Every word this app uses, defined twice",
+                subtitle: "The words this app uses, defined twice",
                 icon: "character.book.closed",
                 keywords: [
                     "glossary", "plain", "english", "definition", "definitions", "meaning",
@@ -381,7 +394,8 @@ extension SettingsView {
         var macSettingsWindow: some View {
             NavigationSplitView {
                 List(selection: macSettingsSelection) {
-                    if trimmedSearch.isEmpty {
+                    // Overview holds the Support & Feedback card, so a search that names the card shows it.
+                    if trimmedSearch.isEmpty || supportCardMatchesSearch {
                         Label("Overview", systemImage: "brain.head.profile")
                             .tag("overview")
                     }
@@ -401,7 +415,9 @@ extension SettingsView {
                 .listStyle(.sidebar)
                 .searchable(text: $settingsSearch, placement: .sidebar, prompt: "Search settings")
                 .overlay {
-                    if !trimmedSearch.isEmpty, SettingsGroup.allCases.allSatisfy({ visibleEntries(in: $0).isEmpty }) {
+                    if !trimmedSearch.isEmpty, !supportCardMatchesSearch,
+                        SettingsGroup.allCases.allSatisfy({ visibleEntries(in: $0).isEmpty })
+                    {
                         ContentUnavailableView.search(text: trimmedSearch)
                     }
                 }
@@ -492,24 +508,6 @@ extension SettingsView {
         .padding(.vertical, DSSpacing.sm)
     }
 
-    @ViewBuilder
-    func pccWindowRow(icon: String, label: String, value: String) -> some View {
-        HStack(spacing: DSSpacing.sm) {
-            Image(systemName: icon)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(width: 18)
-            Text(label)
-                .font(.subheadline)
-            Spacer()
-            Text(value)
-                .font(.subheadline.monospacedDigit())
-                .foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, DSSpacing.md)
-        .padding(.vertical, DSSpacing.sm)
-    }
-
     /// The PCC context window, read live where the system reports it.
     ///
     /// Never a hardcoded 32,768. `FoundationModelTokenBudget` falls back to that figure,
@@ -564,12 +562,12 @@ extension SettingsView {
     }
 
     var onDeviceWindowDescription: String {
+        // Asked first (2026-12-24): where Foundation Models are unavailable, which is every simulator, the snapshot and
+        // the budget still give 4,096, the figure Apple documents, for a model that isn't there.
+        guard deviceCapabilities.supportsFoundationModels else { return "Unavailable" }
         if let size = pccCapability?.onDeviceContextSize, size > 0 {
             return "\(size.formatted()) tokens"
         }
-        // Both the snapshot and `SystemLanguageModel.default.contextSize` report 0 where
-        // Foundation Models are unavailable, which is every simulator. Rendering that as
-        // "0 tokens" reads as a broken device rather than an absent model.
         let budget = FoundationModelTokenBudget.contextSize(isAppleFMOnDevice: true)
         return budget > 0 ? "\(budget.formatted()) tokens" : "Unavailable"
     }

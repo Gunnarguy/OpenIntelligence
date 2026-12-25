@@ -30,7 +30,7 @@ struct VersionHistoryRelease: Identifiable {
     let version: String
     /// "August 10, 2026", "June 2026", or `nil` when the heading carries no date.
     let date: String?
-    /// The single line under the heading that summarises the release.
+    /// The paragraph under the heading that summarises the release.
     let summary: String?
     var sections: [Section]
 }
@@ -40,14 +40,15 @@ struct VersionHistoryRelease: Identifiable {
 /// The bundled file is a copy of `Docs/USER_CHANGELOG.md`, which is the file the repo
 /// already requires to be updated whenever user-visible behaviour changes. Rendering that
 /// rather than hand-maintaining a second list in Swift means the in-app history cannot
-/// fall behind the written one — and `VersionHistoryFixtureTests` fails the build if the
+/// fall behind the written one — and `VersionHistoryTests` fails the build if the
 /// two copies ever diverge.
 ///
 /// The parser is deliberately narrow. It recognises exactly the shapes that file actually
-/// uses, counted across all eleven releases: `## vX.Y - Date` headings, `### Subheading`,
+/// uses, counted across all eleven releases: `## vX.Y - Date` headings, `### Subheading` (`####` in 4.0 & 4.1),
 /// `*   **Bold lead.** Remainder` bullets (119 of them), plain `*   ` bullets (about 19),
-/// and `> ` notes. Anything else is skipped rather than guessed at, so an unfamiliar line
-/// degrades to a missing bullet instead of a mangled one.
+/// `> ` notes, and paragraphs, which may run over several lines. A rule (`---`) and a `# ` title are
+/// skipped. Any other line is kept as paragraph text, in the summary or as an item of its own, so a bullet has to stay
+/// on one line: its wrapped half would show as a second item.
 enum VersionHistoryLoader {
     static func load(bundle: Bundle = .main) -> [VersionHistoryRelease] {
         guard
@@ -69,8 +70,24 @@ enum VersionHistoryLoader {
         var currentHeading: String?
         var currentItems: [VersionHistoryRelease.Item] = []
         var awaitingSummary = false
+        // The lines of a paragraph until something ends it. Through 5.9 only a summary's first line was kept, and a
+        // later paragraph was dropped (2026-12-24).
+        var paragraph: [String] = []
+
+        func closeParagraph() {
+            guard !paragraph.isEmpty else { return }
+            let text = stripEmphasis(paragraph.joined(separator: " "))
+            paragraph = []
+            if awaitingSummary {
+                summary = text
+                awaitingSummary = false
+            } else {
+                currentItems.append(.init(title: text, detail: nil))
+            }
+        }
 
         func closeSection() {
+            closeParagraph()
             guard !currentItems.isEmpty || currentHeading != nil else { return }
             guard !currentItems.isEmpty else {
                 currentHeading = nil
@@ -107,14 +124,15 @@ enum VersionHistoryLoader {
             // documentation-status banner, which is not user-facing content.
             guard version != nil else { continue }
 
-            if line.hasPrefix("### ") {
+            if line.hasPrefix("### ") || line.hasPrefix("#### ") {
                 closeSection()
-                currentHeading = String(line.dropFirst(4))
+                currentHeading = String(line.drop { $0 == "#" }).trimmingCharacters(in: .whitespaces)
                 awaitingSummary = false
                 continue
             }
 
             if line.hasPrefix("*   ") || line.hasPrefix("- ") {
+                closeParagraph()
                 awaitingSummary = false
                 let body = line.hasPrefix("*   ")
                     ? String(line.dropFirst(4))
@@ -127,6 +145,7 @@ enum VersionHistoryLoader {
 
             if line.hasPrefix(">") {
                 // Callouts read as ordinary guidance once the quote marker is gone.
+                closeParagraph()
                 awaitingSummary = false
                 let body = String(line.dropFirst()).trimmingCharacters(in: .whitespaces)
                 if !body.isEmpty {
@@ -136,14 +155,12 @@ enum VersionHistoryLoader {
             }
 
             if line.isEmpty || line.hasPrefix("---") || line.hasPrefix("# ") {
+                closeParagraph()
                 continue
             }
 
-            // A bare paragraph directly under a version heading is that release's summary.
-            if awaitingSummary {
-                summary = stripEmphasis(line)
-                awaitingSummary = false
-            }
+            // A bare paragraph directly under a version heading is that release's summary; a later one is an item.
+            paragraph.append(line)
         }
 
         closeRelease()

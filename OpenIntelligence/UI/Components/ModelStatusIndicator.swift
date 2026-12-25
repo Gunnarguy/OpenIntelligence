@@ -146,44 +146,27 @@ struct ModelStatusIndicator: View {
             Text(settings.fmPreference.pickerDisplayName)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.primary)
-            // The second line is unconditional. It carries the live route while a query
-            // runs, and otherwise a short description of where this preference sends
-            // work. Making it conditional is what let the pill collapse to one line and
-            // stop matching the quality pill beside it.
+            // The second line is unconditional: a short description of where this
+            // preference sends work. Making it conditional is what let the pill collapse
+            // to one line and stop matching the quality pill beside it.
             //
             // It also gives `statusColor` a non-colour rendering. A dot alone said
             // something was wrong without saying what, and said nothing at all to anyone
             // who cannot separate red from green, because the label above names the
             // selected *preference*, never the *status*.
-            if modelResolution.isProcessing {
-                // The route's short name (5.7): the pill is fixed size, and "Using Private Cloud Compute" (154
-                // points at the default size) made the row wider than the screen. These are never wider than the
-                // line they replace, so the row does not change shape when an answer starts.
-                Text(Self.routeName(of: modelResolution.currentState.executionPath))
-                    .font(.caption2)
-                    .lineLimit(1)
-            } else {
-                // One line at its full width, not shrunk (5.7): the shrink is what Apple's audit called partial Dynamic
-                // Type, and the pill is fixed size like the quality pill beside it, so it is never cut.
-                Text(statusText)
-                    .font(.caption2)
-                    .lineLimit(1)
-            }
+            //
+            // It is the same during an import: `isProcessing` is true only then, never for a question, and the line
+            // it used to switch to read "Hybrid" whatever was picked (2026-12-24).
+            //
+            // One line at its full width, not shrunk (5.7): the shrink is what Apple's audit called partial Dynamic
+            // Type, and the pill is fixed size like the quality pill beside it, so it is never cut.
+            Text(statusText)
+                .font(.caption2)
+                .lineLimit(1)
         }
     }
 
-    /// Where a running query went, in the names the pill's first line gives the preferences.
-    private static func routeName(of path: ModelResolutionState.ExecutionPath) -> String {
-        switch path {
-        case .onDevice: return "On-Device"
-        case .privateCloudCompute: return "PCC"
-        case .hybridAutomatic: return "Hybrid"
-        case .localServer: return "Local Server"
-        case .cloudAPI: return "Cloud API"
-        }
-    }
-
-    /// The pill's second line when no query is running.
+    /// The pill's second line.
     ///
     /// `.ready` is the common case on a capable device, so it needs a caption that is
     /// worth reading rather than a redundant "Ready" — these describe where each
@@ -223,16 +206,6 @@ struct ModelStatusIndicator: View {
     }
 
     private var statusColor: Color {
-        if modelResolution.isProcessing {
-            switch modelResolution.currentState.executionPath {
-            case .onDevice:
-                return .green
-            case .privateCloudCompute:
-                return .accentColor
-            default:
-                return .accentColor
-            }
-        }
         switch shownStatus {
         case .ready:
             switch settings.fmPreference.canonical {

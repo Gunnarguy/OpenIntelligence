@@ -18,8 +18,10 @@ extension WorkspaceSyncService {
         documentAliases: [UUID: UUID],
         sourceContainerIDsByCanonicalID: [UUID: [UUID]],
         librariesImportingAtPassStart: Set<UUID>,
+        localOnlyLibraries: Set<UUID> = [],
         strategy: SyncResolutionStrategy
     ) async throws {
+        let deletedOnlyHere = conversationsDeletedWhileLocalOnly(localRoot: localRoot, localOnly: localOnlyLibraries)
         let defaultContainerId = syncedContainers.first?.id
         let documentIdsByContainer = Dictionary(grouping: syncedDocuments, by: { resolvedContainerID(for: $0, defaultContainerId: defaultContainerId) })
             .mapValues { Set($0.map(\.id)) }
@@ -106,6 +108,8 @@ extension WorkspaceSyncService {
                 sourceContainerIDs: sourceContainerIDs,
                 localRoot: localRoot,
                 sharedRoot: sharedRoot,
+                localOnlyLibraries: localOnlyLibraries,
+                deletedOnlyHere: deletedOnlyHere,
                 strategy: strategy
             )
         }
@@ -336,7 +340,9 @@ extension WorkspaceSyncService {
                 category: .vectorDB
             )
         } else {
-            try await persistVectorChunks(resolvedChunks, dimension: container.embeddingDim, to: localVectorURL)
+            // Written beside the store, then put in its place, as the iCloud copy is. Through 5.9 the store was cleared
+            // first, so an app closed or a disk full in between lost passages only this device had (2026-12-24).
+            try await persistVectorChunksIntoICloud(resolvedChunks, dimension: container.embeddingDim, to: localVectorURL)
         }
 
         let sharedAlreadyCurrent = isSingleSourceMerge
@@ -458,7 +464,7 @@ extension WorkspaceSyncService {
     /// Writes a vector store that lives in iCloud (5.7): the store is written in a replacement folder
     /// on the same volume, then its files take the place of the ones in iCloud in one coordinated
     /// step (`coordinatedReplaceItems`). An empty `chunks` removes the store's files, as the
-    /// `clear()` this replaces did.
+    /// `clear()` this replaces did. A merge writes this device's own store the same way.
     @concurrent nonisolated func persistVectorChunksIntoICloud(_ chunks: [DocumentChunk], dimension: Int, to url: URL) async throws {
         let staging = try fileManager.url(
             for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: url, create: true)
@@ -533,6 +539,8 @@ extension WorkspaceSyncService {
         sourceContainerIDs: Set<UUID>,
         localRoot: URL,
         sharedRoot: URL,
+        localOnlyLibraries: Set<UUID>,
+        deletedOnlyHere: Set<String>,
         strategy: SyncResolutionStrategy
     ) async throws {
         let localThreadDir = localRoot.appendingPathComponent("EvidenceThreads/\(canonicalContainerID.uuidString)", isDirectory: true)
@@ -561,12 +569,25 @@ extension WorkspaceSyncService {
         // Conversations deleted on any device (`deleted_threads.json`, written by
         // `EvidenceThreadStore.deleteThread`, 5.7) are removed on both sides and never copied back:
         // without this list a conversation deleted here came back from iCloud on the next pass.
-        let deletedThreads = Self.mergeDeletedThreads(localRoot: localRoot, sharedRoot: sharedRoot)
+        let deletedThreads = Self.mergeDeletedThreads(
+            localRoot: localRoot, sharedRoot: sharedRoot, localOnly: localOnlyLibraries, deletedOnlyHere: deletedOnlyHere)
 
         try? ensureDirectory(localThreadDir)
         try? ensureDirectory(sharedThreadDir)
 
-        for filename in allThreadFilenames {
+        // A conversation iCloud has not finished downloading is joined at a later pass. Written over unread, it lost what
+        // the other device added.
+        let differing = allThreadFilenames.sorted().compactMap { filename -> URL? in
+            let shared = sharedThreadDir.appendingPathComponent(filename)
+            guard ubiquitousItemExists(at: shared),
+                !haveTheSameSizeAndDate(localThreadDir.appendingPathComponent(filename), shared)
+            else { return nil }
+            return shared
+        }
+        let stillDownloading = Set(
+            await ensureItemsAvailableLocally(differing, timeout: 5).map(\.lastPathComponent))
+
+        for filename in allThreadFilenames where !stillDownloading.contains(filename) {
             let localTargetURL = localThreadDir.appendingPathComponent(filename)
             let sharedTargetURL = sharedThreadDir.appendingPathComponent(filename)
 
@@ -577,26 +598,45 @@ extension WorkspaceSyncService {
                 sharedRoot.appendingPathComponent("EvidenceThreads/\($0.uuidString)/\(filename)")
             }
 
-            if deletedThreads.contains((filename as NSString).deletingPathExtension) {
-                for url in localCandidates + sharedCandidates + [localTargetURL, sharedTargetURL]
+            let threadName = (filename as NSString).deletingPathExtension
+            // Deleted here while the library was Local Only, which syncs again: iCloud's copy is the other devices'.
+            if EvidenceThreadStore.isDeleted(
+                threadName, in: [canonicalContainerID] + sourceContainerIDs, entries: deletedOnlyHere)
+            {
+                continue
+            }
+            if EvidenceThreadStore.isDeleted(
+                threadName, in: [canonicalContainerID] + sourceContainerIDs, entries: deletedThreads)
+            {
+                // 5.9 doesn't know an entry that names the library, and puts its copy back whenever iCloud's is gone. So
+                // iCloud's is removed for such an entry once, and stays hidden here if it returns (2026-12-24).
+                let entry = "\(canonicalContainerID.uuidString)/\(threadName)"
+                let removedBefore = defaults.stringArray(forKey: Self.conversationsRemovedOnceDefaultsKey) ?? []
+                let leaveICloud = !deletedThreads.contains(threadName) && removedBefore.contains(entry)
+                let inICloud = (sharedCandidates + [sharedTargetURL]).filter { fileManager.fileExists(atPath: $0.path) }
+                for url in localCandidates + [localTargetURL] + (leaveICloud ? [] : inICloud)
                 where fileManager.fileExists(atPath: url.path) {
                     try? Self.coordinatedRemoveItem(at: url)
+                }
+                // Only once it's gone: a removal that failed is tried again at the next pass.
+                if !deletedThreads.contains(threadName), !leaveICloud, !inICloud.isEmpty,
+                    inICloud.allSatisfy({ !fileManager.fileExists(atPath: $0.path) })
+                {
+                    defaults.set(removedBefore + [entry], forKey: Self.conversationsRemovedOnceDefaultsKey)
                 }
                 continue
             }
 
-            let preferredSource: URL?
-            switch strategy {
-            case .mergeLibraries:
-                preferredSource = (localCandidates + sharedCandidates)
-                    .filter { fileManager.fileExists(atPath: $0.path) }
-                    .max(by: { modificationDate(for: $0) < modificationDate(for: $1) })
-
-            case .useICloudWorkspace, .importExistingICloudLibraries:
-                preferredSource = sharedCandidates
-                    .filter { fileManager.fileExists(atPath: $0.path) }
-                    .max(by: { modificationDate(for: $0) < modificationDate(for: $1) })
+            if strategy == .mergeLibraries {
+                try? await joinConversation(
+                    from: (localCandidates + sharedCandidates).filter { fileManager.fileExists(atPath: $0.path) },
+                    local: localTargetURL, shared: sharedTargetURL)
+                continue
             }
+
+            let preferredSource = sharedCandidates
+                .filter { fileManager.fileExists(atPath: $0.path) }
+                .max(by: { modificationDate(for: $0) < modificationDate(for: $1) })
 
             guard let preferredSource else { continue }
 
@@ -616,17 +656,37 @@ extension WorkspaceSyncService {
         }
     }
 
-    /// The ids in `deleted_threads.json` on both sides, written back to a side that lacks some (5.7).
-    nonisolated static func mergeDeletedThreads(localRoot: URL, sharedRoot: URL) -> Set<String> {
+    /// Conversations whose copy in iCloud was removed once for an entry that names their library.
+    nonisolated static let conversationsRemovedOnceDefaultsKey = "openIntelligence.workspaceSync.conversationsRemovedOnce"
+
+    /// The ids in `deleted_threads.json` on both sides, written back to a side that lacks some (5.7), and the ones that
+    /// count for the libraries that sync.
+    ///
+    /// A side that holds the conversation in a library that is Local Only here isn't told (5.9.1). The list is one for
+    /// every library, so a conversation deleted on another device hid this device's own copy of it, and one deleted here
+    /// went from the devices that still sync its library.
+    nonisolated static func mergeDeletedThreads(
+        localRoot: URL, sharedRoot: URL, localOnly: Set<UUID> = [], deletedOnlyHere: Set<String> = []
+    ) -> Set<String> {
         let localURL = localRoot.appendingPathComponent(EvidenceThreadStore.deletedThreadsFileName)
         let sharedURL = sharedRoot.appendingPathComponent(EvidenceThreadStore.deletedThreadsFileName)
         let local = Set((try? readJSONIfPresent([String].self, from: localURL)) ?? [])
         let shared = Set((try? readJSONIfPresent([String].self, from: sharedURL)) ?? [])
-        let merged = local.union(shared)
-        let sorted = merged.sorted()
-        if merged != local { try? writeJSON(sorted, to: localURL) }
-        if merged != shared { try? writeJSON(sorted, to: sharedURL) }
-        return merged
+        func isHeld(_ entry: String, in root: URL) -> Bool {
+            let name = "\(entry.split(separator: "/").last ?? "").json"
+            return localOnly.contains { library in
+                let folder = root.appendingPathComponent("EvidenceThreads/\(library.uuidString)", isDirectory: true)
+                return [name, ".\(name).icloud"].contains {
+                    FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path)
+                }
+            }
+        }
+        let sent = local.subtracting(deletedOnlyHere)
+        let localAfter = local.union(shared.subtracting(local).filter { !isHeld($0, in: localRoot) })
+        let sharedAfter = shared.union(sent.subtracting(shared).filter { !isHeld($0, in: sharedRoot) })
+        if localAfter != local { try? writeJSON(localAfter.sorted(), to: localURL) }
+        if sharedAfter != shared { try? writeJSON(sharedAfter.sorted(), to: sharedURL) }
+        return sent.union(shared)
     }
 
     nonisolated func vectorStoreBaseURL(for containerId: UUID, in root: URL) -> URL {

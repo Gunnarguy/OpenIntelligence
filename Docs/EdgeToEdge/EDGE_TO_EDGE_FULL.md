@@ -214,7 +214,7 @@ Fourteen concepts. This module is the walls, the rooms, and the house rules. Not
 ### OpenIntelligence engine (Core, verified)
 - **Idiot:** the machine. Files in, cited answers out.
 - **Dot-connector:** one owner for the whole contract, so ingestion, storage, retrieval, generation and verification cannot each be locally right and jointly wrong about IDs, dimensions, budgets or citation numbering.
-- **Expert:** `RAGService` (28,780 lines across 33 files at 5.9) internally, `OIEngine` in `SDK/OpenIntelligenceEngine.swift` at the boundary. The SwiftPM target `OpenIntelligenceEngine` builds this without the app shell.
+- **Expert:** `RAGService` (28,780 lines across 33 files at 5.9) internally, `OIEngine` in `SDK/OpenIntelligenceEngine.swift` at the boundary. The SwiftPM target `OpenIntelligenceEngine` builds this without the app shell. It holds one library and five documents. From 5.9.1 the package can be used from a checkout of the repository, with C++ interoperability on. Through 5.9 every import in it failed.
 
 ### Quality mode (Core, verified)
 - **Idiot:** Standard, Deep Think, Maximum. A dial.
@@ -2706,7 +2706,7 @@ Thirty-five concepts. What comes back and how you can inspect it: typed answers,
 ### OICitation (Core, verified), OIEngine (Core, verified), OIQueryProgressEvent (Support, verified), OIQueryResult (Core, verified)
 - **Idiot:** the version of all this that other apps can use.
 - **Dot-connector:** a stable boundary above the 28,780-line orchestrator (33 files at 5.9); the same provenance and route as the first-party UI.
-- **Expert:** `SDK/OpenIntelligenceEngine.swift`.
+- **Expert:** `SDK/OpenIntelligenceEngine.swift`. From 5.9.1 `OIIngestResult.warnings` has a line with the reason for each file that failed, and `startNewConversation(in:)` starts a new conversation in a library.
 
 ### Pipeline signpost (Support, verified), Pipeline trace (Support, verified), PipelineTraceExporter (Support, verified)
 - **Idiot:** the diary, and the way to share it.

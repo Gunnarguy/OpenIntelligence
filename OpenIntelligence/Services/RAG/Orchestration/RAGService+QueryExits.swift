@@ -24,6 +24,19 @@ import PDFKit
 #endif
 
 extension RAGService {
+    /// Whether the model may answer a question that has no passages behind it (5.9.1, 2026-12-24).
+    ///
+    /// Only a greeting or a question to the app itself ("hi", "what can you do") may. Any other question is told that the
+    /// library holds nothing for it, as Deep Think and Maximum already said. Through 5.9 Standard answered it from the
+    /// model's own knowledge whenever `allowUngroundedFallback` was on, which is how the app ships, with only a No
+    /// Sources badge to say so. With that flag off, or in Quotes only, a greeting is refused too, as before.
+    nonisolated static func mayAnswerWithoutPassages(_ question: String, allowUngroundedFallback: Bool) -> Bool {
+        allowUngroundedFallback && QueryExecutionPlannerService.isSmallTalk(question)
+    }
+
+    /// What a question is told when the search found no passages for it, in every mode.
+    nonisolated static let nothingFoundReason = "I couldn't find relevant sources in your library for that question."
+
     /// Step 3 (empty): answers by direct chat or abstains when retrieval found no passages.
     /// Moved unchanged from `queryInternal` on 2026-11-06 (`BenchmarkRuns/2026-11-06-decomposition`).
     func handleNoRetrievedPassages(retrievedChunks: [RetrievedChunk], question: String, retrievalTime: TimeInterval, allowUngroundedFallback: Bool, ragQueryValue: RAGQuery, inferenceConfig: InferenceConfig, pipelineStartTime: Date, selectedId: UUID, selectedName: String, retrievalConfig: RetrievalConfig, embeddingProviderId: String) async throws -> RAGResponse? {
@@ -47,7 +60,7 @@ extension RAGService {
                 title: "Insufficient evidence",
                 detail: "No relevant chunks found"
             )
-            if allowUngroundedFallback {
+            if Self.mayAnswerWithoutPassages(question, allowUngroundedFallback: allowUngroundedFallback) {
                 // Fallback to direct LLM chat mode
                 let response = try await generateDirectChatResponse(
                     question: question,
@@ -72,7 +85,7 @@ extension RAGService {
                 retrievalTime: retrievalTime,
                 retrievalConfig: retrievalConfig,
                 embeddingProviderId: embeddingProviderId,
-                reason: "I couldn't find relevant sources in your library for that question.",
+                reason: Self.nothingFoundReason,
                 gatingDecision: "no_sources"
             )
             return await finalizeResponse(
@@ -98,7 +111,7 @@ extension RAGService {
                 title: "Re-ranking exhausted",
                 detail: "No viable candidates"
             )
-            if allowUngroundedFallback {
+            if Self.mayAnswerWithoutPassages(question, allowUngroundedFallback: allowUngroundedFallback) {
                 let response = try await generateDirectChatResponse(
                     question: question,
                     ragQuery: ragQueryValue,
@@ -121,7 +134,7 @@ extension RAGService {
                 retrievalTime: retrievalTime,
                 retrievalConfig: retrievalConfig,
                 embeddingProviderId: embeddingProviderId,
-                reason: "I couldn't identify reliable sources after re-ranking.",
+                reason: "I couldn't find passages in your library that fit that question closely enough.",
                 gatingDecision: "rerank_empty"
             )
             return await finalizeResponse(
@@ -213,7 +226,7 @@ extension RAGService {
                 title: "MMR exhausted",
                 detail: "No diverse candidates"
             )
-            if allowUngroundedFallback {
+            if Self.mayAnswerWithoutPassages(question, allowUngroundedFallback: allowUngroundedFallback) {
                 let response = try await generateDirectChatResponse(
                     question: question,
                     ragQuery: ragQueryValue,
@@ -237,7 +250,7 @@ extension RAGService {
                 retrievalTime: retrievalTime,
                 retrievalConfig: retrievalConfig,
                 embeddingProviderId: embeddingProviderId,
-                reason: "I couldn't build a diverse evidence set to answer reliably.",
+                reason: "I couldn't find passages in your library that fit that question closely enough.",
                 gatingDecision: "mmr_empty"
             )
             return await finalizeResponse(
@@ -336,7 +349,7 @@ extension RAGService {
                 title: "Context empty",
                 detail: "Insufficient evidence"
             )
-            if allowUngroundedFallback {
+            if Self.mayAnswerWithoutPassages(question, allowUngroundedFallback: allowUngroundedFallback) {
                 let response = try await generateDirectChatResponse(
                     question: question,
                     ragQuery: ragQueryValue,
@@ -359,7 +372,7 @@ extension RAGService {
                 retrievalTime: retrievalTime,
                 retrievalConfig: retrievalConfig,
                 embeddingProviderId: embeddingProviderId,
-                reason: "I couldn't assemble enough context to answer reliably.",
+                reason: "I couldn't put together enough text from your library to answer that reliably.",
                 gatingDecision: "context_empty"
             )
             return await finalizeResponse(
@@ -635,7 +648,8 @@ extension RAGService {
                     let abstainResponse = verificationService.generateAbstentionResponse(
                         query: question,
                         verificationResult: vr,
-                        retrievedChunks: generationRetrievedChunks
+                        retrievedChunks: generationRetrievedChunks,
+                        askedInChat: Self.answerAskedInChat
                     )
                     let response = await makeGroundedAbstainResponse(
                         question: question,
@@ -674,7 +688,7 @@ extension RAGService {
         if recoveredText.isEmpty {
             recoveredStructuredAnswer = StructuredAnswer.refusal(
                 reason: "Error processing response",
-                missing: ["The response could not be processed safely."],
+                missing: ["The response couldn't be processed safely."],
                 topScore: generationRetrievedChunks.first?.similarityScore ?? 0,
                 loops: 1,
                 retrievedChunks: generationRetrievedChunks
@@ -725,15 +739,117 @@ extension RAGService {
         )
     }
 
-    /// Step ND: answers a question to a library with no documents, abstaining for actions and grounded-only mode and otherwise by direct chat.
+    /// Why a library whose index holds no passages can't answer (5.9.1).
+    enum LibraryWithoutPassages {
+        /// An import into it is queued, paused or running, here or on another of the person's devices.
+        case addingDocuments
+        /// Its index is being rebuilt, or waits its turn.
+        case rebuildingIndex
+        /// Its documents are listed and its index is empty, with no rebuild under way.
+        case indexNeedsRebuild
+        case noDocuments
+    }
+
+    /// This engine, and the app's own when this is one an action built for its question: only the app's has the import
+    /// queue and the rebuilds.
+    private var enginesThatImport: [RAGService] {
+        guard let app = Self.activePresentedInstance, app !== self else { return [self] }
+        return [self, app]
+    }
+
+    /// The unfinished rows of the saved import queue, for an action's engine while the app isn't open. That engine doesn't
+    /// restore the queue, so without them a library whose first import was cut short had "no documents yet". Read only.
+    private var importsLeftInTheSavedQueue: [IngestionItem] {
+        guard asksThroughRelay, Self.activePresentedInstance == nil,
+            let data = try? Data(contentsOf: AppSupportPaths.ingestionQueueURL()),
+            let saved = try? JSONDecoder().decode(PersistedIngestionQueueState.self, from: data)
+        else { return [] }
+        let discarded = Set(saved.tombstones.map(\.id))
+        return saved.items.filter { !$0.stage.isTerminal && !discarded.contains($0.id) }
+    }
+
+    /// Whether an import into any library is queued, paused or running. An action asks it before it says there are no
+    /// documents at all.
+    var isAddingDocuments: Bool {
+        enginesThatImport.contains { engine in
+            engine.ingestionItems.contains { !$0.stage.isTerminal && !$0.metrics.isRebuild }
+        } || importsLeftInTheSavedQueue.contains { !$0.metrics.isRebuild }
+    }
+
+    /// Which of the four a library is in. Read only when its index holds no passages.
+    func stateWithoutPassages(of containerId: UUID) -> LibraryWithoutPassages {
+        let firstLibrary = containerService.containers.first?.id
+        let saved = importsLeftInTheSavedQueue.filter { ($0.containerId ?? firstLibrary) == containerId }
+        if saved.contains(where: { !$0.metrics.isRebuild }) { return .addingDocuments }
+        let adding = enginesThatImport.contains { engine in
+            engine.isAnotherDeviceImporting(into: containerId)
+                || engine.ingestionItems.contains {
+                    !$0.stage.isTerminal && !$0.metrics.isRebuild && ($0.containerId ?? firstLibrary) == containerId
+                }
+        }
+        if adding { return .addingDocuments }
+        guard !documentsForContainer(containerId).isEmpty else { return .noDocuments }
+        let rebuilding = enginesThatImport.contains { engine in
+            engine.libraryRebuildProgress?.libraryId == containerId
+                || engine.librariesWaitingForRebuild.contains(containerId)
+                || engine.pendingReembedContainerIds.contains(containerId)
+                || engine.ingestionItems.contains {
+                    $0.containerId == containerId && !$0.stage.isTerminal && $0.metrics.isRebuild
+                }
+        }
+        return rebuilding || !saved.isEmpty ? .rebuildingIndex : .indexNeedsRebuild
+    }
+
+    /// What a question to a library with no passages is told. Through the first 5.9.1 builds that was "no documents yet"
+    /// for a library still importing, and for one whose index was empty with its documents listed.
+    private func noPassagesReason(in containerId: UUID, asksForAnAction: Bool) async -> String {
+        var state = stateWithoutPassages(of: containerId)
+        if state == .indexNeedsRebuild {
+            // The check that flags an empty index and starts its rebuild, which Deep Think's empty search already ran. An
+            // action's engine ends with its question, so the app's runs it.
+            await (asksForAnAction ? Self.activePresentedInstance : self)?.evaluateSemanticIndexHealth(for: containerId)
+            state = stateWithoutPassages(of: containerId)
+        }
+        return Self.reason(
+            for: state, guideLibrary: asksForAnAction ? nil : guideLibraryToChoose(from: containerId))
+    }
+
+    /// The guide library's name when a question about the app has its answer there: it isn't the library asked, and it
+    /// holds the guides with an index that works.
+    func guideLibraryToChoose(from containerId: UUID) -> String? {
+        guard let guide = containerService.guideLibraryId, guide != containerId,
+            !documentsForContainer(guide).isEmpty, !librariesNeedingIndexRebuild.contains(guide)
+        else { return nil }
+        return ContainerService.guideLibraryName
+    }
+
+    nonisolated static func reason(for state: LibraryWithoutPassages, guideLibrary: String?) -> String {
+        switch state {
+        case .addingDocuments:
+            return "This library's documents are still being added. Ask again when that's done."
+        case .rebuildingIndex:
+            return "This library's search index is being rebuilt. Ask again when that's done."
+        case .indexNeedsRebuild:
+            return "This library's search index needs a rebuild before it can answer. Open the library in Documents and "
+                + "tap Rebuild, then ask again."
+        case .noDocuments:
+            return "This library has no documents yet. Add one or choose another library, then ask again."
+                + (guideLibrary.map { " For questions about the app, choose the \($0) library." } ?? "")
+        }
+    }
+
+    /// Step ND: answers a question to a library with no passages: a greeting or a question to the app by direct chat, and any other by saying why the library can't answer. Every mode ends here (5.9.1).
     /// Moved unchanged from `queryInternal` on 2026-11-06 (`BenchmarkRuns/2026-11-06-decomposition`).
     func answerWithoutDocuments(allowUngroundedFallback: Bool, asksForAnAction: Bool, question: String, ragQueryValue: RAGQuery, retrievalConfig: RetrievalConfig, embeddingProviderId: String, selectedId: UUID, selectedName: String, inferenceConfig: InferenceConfig, pipelineStartTime: Date) async throws -> RAGResponse {
         // No documents case. An action's question never gets the direct chat below (5.7): its answer goes back
         // as "Ask My Documents" or "Ask a Library", and one written by the model alone would read as if it came
         // from the library. `reliabilityModeEnabled` is on by default, so through the first 5.7 builds an
         // action asking an empty library got the model's own answer; `ShortcutsActionTests` found it on
-        // 2026-10-19 ("Direct chat mode" in the trace).
-        if !allowUngroundedFallback || asksForAnAction {
+        // 2026-10-19 ("Direct chat mode" in the trace). Since 5.9.1 the chat's question doesn't either, unless it is a
+        // greeting or a question to the app (`mayAnswerWithoutPassages`).
+        if asksForAnAction
+            || !Self.mayAnswerWithoutPassages(question, allowUngroundedFallback: allowUngroundedFallback)
+        {
             let response = await makeGroundedAbstainResponse(
                 question: question,
                 ragQuery: ragQueryValue,
@@ -741,7 +857,7 @@ extension RAGService {
                 retrievalTime: 0,
                 retrievalConfig: retrievalConfig,
                 embeddingProviderId: embeddingProviderId,
-                reason: "This library has no documents yet.",
+                reason: await noPassagesReason(in: selectedId, asksForAnAction: asksForAnAction),
                 gatingDecision: "no_documents"
             )
             return await finalizeResponse(
@@ -917,7 +1033,8 @@ extension RAGService {
                     embeddingProviderId: embeddingProviderId,
                     retrievedChunks: recoveryRetrievedChunks,
                     retrievalTime: recoveryRetrievalTime,
-                    reason: "AI System Limit: Switching to Safe Mode"
+                    reason: ModelErrorClassifier.languageReason(in: errorMessage)
+                        ?? "The first try failed, so the app tried again with the passages it had found"
                 )
 
                 return await finalizeResponse(

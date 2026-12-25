@@ -44,7 +44,7 @@ extension EmbeddingSpaceRenderer {
 
     private var gestureHelpContent: some View {
         VStack(alignment: .leading, spacing: DSSpacing.md) {
-            Text("Navigate Your Knowledge")
+            Text("Moving Around the Map")
                 .font(.headline)
                 .foregroundStyle(.primary)
 
@@ -725,11 +725,11 @@ extension EmbeddingSpaceRenderer {
     var projectionExplainer: String {
         switch projectionMethod {
         case .pca:
-            return "PCA keeps the broadest themes intact—use it for a fast sanity check."
+            return "PCA is quick and shows the biggest differences between passages."
         case .tsne:
-            return "t-SNE squeezes tiny topic bubbles apart; look for tight clusters."
+            return "t-SNE pulls small groups of similar passages apart."
         case .umap:
-            return "UMAP balances global + local structure, great for mixed-format libraries."
+            return "UMAP keeps both the small groups and the overall layout."
         }
     }
 
@@ -1001,13 +1001,13 @@ extension EmbeddingSpaceRenderer {
         VStack(alignment: .leading, spacing: DSSpacing.sm) {
             HStack(spacing: DSSpacing.sm) {
                 Image(systemName: "chart.xyaxis.line")
-                Text("Axis cheat sheet")
+                Text("What the axes show")
                     .font(.caption)
                     .fontWeight(.semibold)
             }
-            axisHintRow(label: "X axis", detail: "Left ↔ Right splits the strongest topic contrast.", color: .blue)
-            axisHintRow(label: "Y axis", detail: "Up ↕ Down separates structure—narrative vs. tabular.", color: .green)
-            axisHintRow(label: "Z axis", detail: "Depth stacks subtopics; tilt the view to reveal layers.", color: .purple)
+            axisHintRow(label: "X axis", detail: "With PCA, left ↔ right is the biggest difference.", color: .blue)
+            axisHintRow(label: "Y axis", detail: "With PCA, up ↕ down is the second biggest.", color: .green)
+            axisHintRow(label: "Z axis", detail: "With PCA, depth is the third. Tilt the view to see it.", color: .purple)
         }
     }
 

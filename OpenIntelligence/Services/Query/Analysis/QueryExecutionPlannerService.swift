@@ -46,9 +46,17 @@ struct QueryExecutionPlan: Sendable {
 final class QueryExecutionPlannerService {
     static let shared = QueryExecutionPlannerService()
 
-    private static let conversationalPrefixes: [String] = [
+    private nonisolated static let conversationalPhrases: [String] = [
         "hello", "hi", "hey", "thanks", "thank you", "bye", "goodbye",
         "how are you", "what's your name", "who are you", "help", "what can you do",
+        "good morning", "good afternoon", "good evening", "good night",
+    ]
+
+    /// Words that can stand beside a greeting or a thank-you without asking anything.
+    private nonisolated static let smallTalkWords: Set<String> = [
+        "there", "you", "so", "much", "very", "a", "lot", "again", "everyone", "all", "for", "your", "the", "that",
+        "this", "that's", "is", "was", "it", "really", "just", "help", "helps", "helped", "helpful", "great", "good",
+        "nice", "perfect", "awesome", "ok", "okay", "got", "now",
     ]
 
     private static let decompositionMarkers: [String] = [
@@ -135,6 +143,154 @@ final class QueryExecutionPlannerService {
         )
     }
 
+    /// A greeting or a question to the app itself, the only kind answered without the documents. The whole message has
+    /// to be one of the phrases, since "history" begins with "hi", or a short greeting or thank-you with nothing else in
+    /// it but small talk ("Hi there", "Thanks, that helps").
+    nonisolated static func isConversational(_ query: String) -> Bool {
+        let edges = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
+        let text = query.lowercased().replacingOccurrences(of: "\u{2019}", with: "'").trimmingCharacters(in: edges)
+        if conversationalPhrases.contains(text) { return true }
+        guard text.split(whereSeparator: \.isWhitespace).count <= 8 else { return false }
+
+        let greetings: Set<String> = ["hello", "hi", "hey", "thanks", "thank", "bye", "goodbye"]
+        var greets = false
+        for part in text.components(separatedBy: CharacterSet(charactersIn: ",.!?;\n")) {
+            let clause = part.trimmingCharacters(in: edges)
+            let words = clause.split(whereSeparator: \.isWhitespace).map(String.init)
+            if words.contains(where: greetings.contains) { greets = true }
+            guard conversationalPhrases.contains(clause)
+                || words.allSatisfy({ greetings.contains($0) || smallTalkWords.contains($0) })
+            else { return false }
+        }
+        return greets
+    }
+
+    /// Whether a message is only small talk, for the one place that has no passages to answer from
+    /// (`RAGService.mayAnswerWithoutPassages`, 5.9.1). Wider than `isConversational`, which also decides that the
+    /// documents aren't searched: "Great" in a library with documents still reads them.
+    ///
+    /// Every clause has to be made whole of the phrases in `SmallTalk`, so one word that isn't in them ("Good evening,
+    /// what is my rent?") makes the message a question. It's a list because no rule by word class held (NLTagger on macOS
+    /// 27.2, 2026-12-24): "Good evening" is tagged as "Late fee" is, "Can you help me?" as "Can you sublet?" is, and
+    /// Swedish, Russian, Vietnamese, Chinese, Japanese and Korean come back as unclassified words. A greeting it doesn't
+    /// hold gets the empty library's own words, which is the safe way to be wrong.
+    nonisolated static func isSmallTalk(_ message: String) -> Bool {
+        if isConversational(message) { return true }
+        var said = false
+        var clause = ""
+        for character in message + "\n" {
+            guard SmallTalk.clauseEnds.contains(character) else {
+                clause.append(character)
+                continue
+            }
+            let words = SmallTalk.words(in: clause)
+            clause = ""
+            guard !words.isEmpty else { continue }
+            // "Nice." answers, and "Nice?" asks about the city.
+            let asks = "?\u{FF1F}\u{061F}".contains(character)
+            guard words.count <= 12, SmallTalk.isMadeOfPhrases(words[...], asks: asks, isStart: true) else {
+                return false
+            }
+            said = true
+        }
+        return said
+    }
+
+    /// Greetings, thanks, goodbyes, short replies and requests for help, in the languages Apple's on-device model
+    /// writes. Each is a whole utterance that names nothing in the world. Bare "yes" and "no" are left out: they answer
+    /// something asked before.
+    private nonisolated enum SmallTalk {
+        static let clauseEnds = Set<Character>(
+            ".,!?;:\n\r\u{2026}\u{00BF}\u{00A1}\u{3001}\u{3002}\u{FF01}\u{FF1F}\u{FF0C}\u{FF1B}\u{FF1A}\u{060C}\u{061F}")
+
+        /// A clause's words, without case, accents, width, emoji or dashes, so "Qué tal" and "que tal" are the same, and
+        /// "nasılsın" is "nasilsin".
+        static func words(in clause: String) -> [String] {
+            clause.replacingOccurrences(of: "\u{2019}", with: "'")
+                .replacingOccurrences(of: "\u{0131}", with: "i")
+                .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+                .split { !$0.isLetter && !$0.isNumber && $0 != "'" }
+                .map(String.init)
+        }
+
+        /// `asks` leaves out the replies, which a question mark turns into a question about something.
+        static func isMadeOfPhrases(_ words: ArraySlice<String>, asks: Bool, isStart: Bool) -> Bool {
+            guard !words.isEmpty else { return true }
+            return (1...words.count).contains { count in
+                let phrase = words.prefix(count).joined(separator: " ")
+                let fits =
+                    openers.contains(phrase) || (!asks && replies.contains(phrase))
+                    || (!isStart && additions.contains(phrase))
+                return fits && isMadeOfPhrases(words.dropFirst(count), asks: asks, isStart: false)
+            }
+        }
+
+        private static func table(_ phrases: String...) -> Set<String> {
+            Set(phrases.flatMap { $0.split(separator: "|") }.map { words(in: String($0)).joined(separator: " ") })
+        }
+
+        /// What can follow a phrase ("Hi there", "How are you today?") and is no small talk by itself.
+        private static let additions = table("there|everyone|again|today|please")
+
+        /// Greetings, goodbyes and "can you help me".
+        private static let openers = table(
+            // English
+            "hi|hello|hey|hiya|howdy|greetings|good morning|good afternoon|good evening|good night|good day",
+            "how are you|how are you doing|how's it going|how is it going|how do you do|what's up",
+            "nice to meet you|good to see you|bye|goodbye|see you|see you later|see you soon|take care|have a nice day",
+            "have a good day|who are you|what can you do|what's your name|help|help me|please help me|i need help",
+            "i need some help|i need your help|can you help|can you help me|can you please help me|could you help",
+            "could you help me|could you please help me|will you help me|would you help me",
+            // Danish, Norwegian, Swedish
+            "hej|hejsan|hei|hallo|hallå|godmorgen|god morgen|god morgon|goddag|god dag|god eftermiddag|god aften",
+            "godaften|god kveld|god kväll|godnat|god nat|god natt|farvel|hej då|ha det|ha det bra|hvordan har du det",
+            "hvordan går det|hur mår du|hur är läget|kan du hjælpe mig|kan du hjelpe meg|kan du hjälpa mig|hjälp mig",
+            // German, Dutch
+            "guten tag|guten morgen|guten abend|gute nacht|grüß gott|servus|moin|tschüss|tschüß|auf wiedersehen",
+            "wie geht es dir|wie geht es ihnen|wie geht's|wie gehts|kannst du mir helfen|können sie mir helfen|hilfe",
+            "hoi|goedemorgen|goedemiddag|goedenavond|goedendag|goedenacht|welterusten|tot ziens|doei|hoe gaat het",
+            "hoe gaat het met je|hoe gaat het met u|kun je me helpen|kan je me helpen|kunt u me helpen",
+            // French, Spanish, Italian, Portuguese
+            "bonjour|bonsoir|salut|coucou|bonne nuit|bonne journée|au revoir|à bientôt|ça va|comment ça va",
+            "comment vas-tu|comment allez-vous|peux-tu m'aider|tu peux m'aider|pouvez-vous m'aider|aide-moi|aidez-moi",
+            "hola|buenas|buenos días|buenas tardes|buenas noches|adiós|hasta luego|hasta pronto|qué tal|cómo estás",
+            "cómo está|cómo está usted|puedes ayudarme|me puedes ayudar|puede ayudarme|me puede ayudar|ayúdame|ayuda",
+            "ciao|buongiorno|buon giorno|buonasera|buona sera|buonanotte|buona notte|arrivederci|a presto",
+            "come stai|come sta|come va|puoi aiutarmi|mi puoi aiutare|può aiutarmi|mi può aiutare|aiutami|aiuto",
+            "olá|oi|bom dia|boa tarde|boa noite|tchau|adeus|até logo|até mais|tudo bem|tudo bom|como vai|como vai você",
+            "como você está|pode me ajudar|você pode me ajudar|podes ajudar-me|me ajude|ajuda",
+            // Turkish, Vietnamese
+            "merhaba|selam|günaydın|iyi günler|iyi akşamlar|iyi geceler|hoşça kal|nasılsın|nasılsınız",
+            "bana yardım edebilir misin|bana yardım edebilir misiniz|yardım edebilir misin|yardım edebilir misiniz",
+            "xin chào|chào bạn|chào buổi sáng|chào buổi tối|tạm biệt|bạn khỏe không|bạn có khỏe không",
+            "bạn có thể giúp tôi không",
+            // Japanese, Korean, Chinese
+            "こんにちは|こんばんは|おはよう|おはようございます|おやすみ|おやすみなさい|はじめまして|さようなら|またね",
+            "お元気ですか|元気ですか|手伝って|手伝ってください|手伝ってくれますか|助けて|助けてください",
+            "안녕|안녕하세요|안녕하십니까|안녕히 계세요|좋은 아침|좋은 아침이에요|잘 지내|잘 지내세요|어떻게 지내세요",
+            "도와줘|도와주세요|도와줄 수 있어|도와주실 수 있나요",
+            "你好|您好|你们好|你們好|大家好|早安|早上好|下午好|晚上好|晚安|再见|再見|你好吗|你好嗎|帮帮我|幫幫我",
+            "你能帮我吗|你能幫我嗎|可以帮我吗|可以幫我嗎|你可以帮我吗|你可以幫我嗎")
+
+        /// Thanks and short replies.
+        private static let replies = table(
+            "thanks|thank you|thanks a lot|thanks so much|thank you so much|thank you very much|many thanks|ok|okay",
+            "great|good|cool|nice|perfect|awesome|excellent|amazing|wonderful|lovely|very good|very nice|well done",
+            "good job|great job|got it|sounds good|understood|i see|never mind|no problem|no worries|you're welcome",
+            "all good|alright|all right",
+            "tak|mange tak|tusind tak|takk|tusen takk|tack|tack så mycket|tusen tack|toppen|perfekt",
+            "danke|danke schön|danke sehr|danke dir|vielen dank|super|toll|prima|sehr gut|alles klar|verstanden",
+            "dank je|dank je wel|dankjewel|dank u|dank u wel|bedankt|geweldig|goed|begrepen",
+            "merci|merci beaucoup|génial|parfait|d'accord|très bien|compris",
+            "gracias|muchas gracias|genial|perfecto|vale|de acuerdo|muy bien|entendido|estupendo",
+            "grazie|grazie mille|molte grazie|perfetto|ottimo|va bene|bene|benissimo|capito|fantastico",
+            "obrigado|obrigada|muito obrigado|muito obrigada|ótimo|perfeito|entendi|está bem",
+            "teşekkürler|teşekkür ederim|sağ ol|tamam|harika|cảm ơn|cám ơn|cảm ơn bạn|tuyệt vời",
+            "ありがとう|ありがとうございます|どうもありがとう|どうもありがとうございます|わかりました|了解|了解です|すごい|いいね|素晴らしい",
+            "감사합니다|고마워|고마워요|고맙습니다|좋아|좋아요|알겠습니다",
+            "谢谢|謝謝|谢谢你|謝謝你|多谢|多謝|好的|太好了|很好|明白了")
+    }
+
     private func buildHeuristicPlan(
         for query: String,
         profile: QueryProfile,
@@ -142,9 +298,7 @@ final class QueryExecutionPlannerService {
         allowToolCalling: Bool
     ) -> QueryExecutionPlan {
         let normalized = query.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        let isConversational = profile.isTrivial && Self.conversationalPrefixes.contains { normalized == $0 || normalized.hasPrefix($0) }
-
-        if isConversational {
+        if Self.isConversational(query) {
             return QueryExecutionPlan(
                 query: query,
                 profile: profile,
@@ -447,7 +601,9 @@ private extension QueryExecutionPlannerService {
             return QueryExecutionPlan(
                 query: query,
                 profile: profile,
-                needsRetrieval: content.needsRetrieval,
+                // The model may skip the documents only where the rule above agrees (2026-12-24: its word alone sent a
+                // question about the documents to be answered from general knowledge).
+                needsRetrieval: content.needsRetrieval || !Self.isConversational(query),
                 executionMode: executionMode,
                 preferLiteralQuery: content.preferLiteralQuery,
                 useToolCalling: allowToolCalling && content.useToolCalling,

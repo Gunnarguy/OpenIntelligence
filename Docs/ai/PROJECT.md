@@ -1,6 +1,6 @@
 # Project
 
-What the app is for, what it does and doesn't do, and the constraints on changing it. It describes version 5.9 (build 519).
+What the app is for, what it does and doesn't do, and the constraints on changing it. It describes version 5.9 (build 519), and says "from 5.9.1" where the next version differs.
 Line numbers were read in 5.9's code on 2026-12-24.
 
 ## Purpose
@@ -87,12 +87,23 @@ These are decisions, not gaps in the roadmap.
   `swiftLanguageModes: [.v5]` in `Package.swift`, whose tools version is 6.0. The vendored `swift-transformers` package
   declares tools 6.0 and sets no language mode. `[evidence_level: code_verified+grep_verified, confidence: exact,
   evidence_source: grep -o 'SWIFT_VERSION = [^;]*' OpenIntelligence.xcodeproj/project.pbxproj (14 matches, all 5.0);
-  Package.swift:1 and 97-99]`
+  Package.swift:1 and 109-111]`
 - Built with Xcode 27.0 (`27A266a`, Swift 6.4) at `/Applications/Xcode.app`; the beta application was removed on 2026-09-10 (`CLAUDE.md`).
 - Targets: `OpenIntelligence` (app), `OpenIntelligenceEngine` (an Xcode framework target; `Package.swift` also builds it as
   a SwiftPM library), `OpenIntelligenceLiveActivities` (widget extension), `OpenIntelligenceShare` (share extension),
   `OpenIntelligenceCapture` (the Lock Screen camera, iOS only, 5.7), `OpenIntelligenceTests` and
   `OpenIntelligenceUITests`.
+- The engine as a package, from 5.9.1. It's set up to build from a checkout of the repository. Another package can't
+  depend on it by its address, because it sets its own compiler flags and depends on the `swift-transformers` package
+  inside the checkout. A target that uses it turns on C++ interoperability too: `.interoperabilityMode(.Cxx)` in a
+  package, `SWIFT_OBJC_INTEROP_MODE = objcxx` in Xcode. Its public type is `OIEngine`, with the free plan's limits: one
+  library, "Library 1", which is there from the start, and five documents. A sixth file fails, and
+  `OIIngestResult.warnings` has a line with the reason for each file that failed. `startNewConversation(in:)` clears what
+  the engine remembers of a library's conversation. The package ships its two search models uncompiled, compiles each
+  once, and keeps the result. Through 5.9 the package was missing the interoperability setting, without which its source
+  doesn't compile, and it never compiled the models, so every import in it failed.
+  `[evidence_level: code_verified, confidence: high, evidence_source: Package.swift, SDK/OpenIntelligenceEngine.swift,
+  RerankerModelLocation.swift, read 2026-12-25; not built or run]`
 
 ## Critical dependencies
 

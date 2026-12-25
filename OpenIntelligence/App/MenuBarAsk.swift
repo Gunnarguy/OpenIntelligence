@@ -20,7 +20,7 @@
 
         @State private var question = ""
         @FocusState private var isFocused: Bool
-        /// The libraries as last saved, read each time the panel opens, and the one the question goes to.
+        /// The libraries, read each time the panel opens, and the one the question goes to.
         @State private var libraries: [KnowledgeContainer] = []
         @State private var libraryId: UUID?
 
@@ -79,13 +79,12 @@
             .frame(width: 360)
             .onAppear {
                 isFocused = true
-                let saved = ContainerService.savedLibraries()
-                // The guide library first, as in the app's library rows (2026-11-18).
-                let guide = UserDefaults.standard.string(forKey: ContainerService.guideLibraryIdKey).flatMap(UUID.init(uuidString:))
-                let order = ContainerService.guideFirst(saved.libraries.map(\.id), guide: guide)
-                libraries = order.compactMap { id in saved.libraries.first { $0.id == id } }
-                if libraryId == nil || !saved.libraries.contains(where: { $0.id == libraryId }) {
-                    libraryId = saved.openId ?? saved.libraries.first?.id
+                // The ones the chat's own picker offers, in its order: a Focus filter and a dragged order counted for
+                // nothing here through 5.9 (2026-12-24).
+                let service = IntentSupport.libraries()
+                libraries = service.pickableContainers
+                if libraryId == nil || !libraries.contains(where: { $0.id == libraryId }) {
+                    libraryId = service.activeContainerId
                 }
             }
         }
@@ -96,7 +95,7 @@
             VerificationJournal.record(
                 "menuBar.ask",
                 [
-                    "windowOpen": "\(NSApplication.shared.windows.contains { $0.isVisible && $0.canBecomeMain })",
+                    "windowOpen": "\(MacShellCommands.front != nil)",
                     "library": libraryId.map(VerificationJournal.anon) ?? "open",
                 ])
             show(.ask(text, sendsAtOnce: true, libraryId: libraryId), opening: .chat)

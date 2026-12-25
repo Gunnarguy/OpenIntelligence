@@ -23,6 +23,12 @@ import PDFKit
     import FoundationModels
 #endif
 
+/// A page or section a passage names, and the document that names it.
+nonisolated struct CitedPlace<Place: Hashable & Sendable>: Hashable, Sendable {
+    let documentId: UUID
+    let place: Place
+}
+
 extension RAGService {
     // MARK: - Cross-Reference Resolution (Standard Pipeline)
 
@@ -94,12 +100,15 @@ extension RAGService {
             options: .caseInsensitive
         )
 
-        var referencedSections: Set<String> = []
-        var referencedPages: Set<Int> = []
+        // Each with the document that names it, and looked up only there: through 5.9 "see page 12" brought in page 12 of
+        // every document in the library (found 2026-12-24).
+        var referencedSections: Set<CitedPlace<String>> = []
+        var referencedPages: Set<CitedPlace<Int>> = []
 
         // Scan top chunks for cross-references
         for chunk in chunks.prefix(10) {
             let content = chunk.chunk.content
+            let documentId = chunk.chunk.documentId
             let range = NSRange(content.startIndex..., in: content)
 
             for target in chunk.chunk.metadata.resolvedReferences {
@@ -110,11 +119,11 @@ extension RAGService {
                     let pageParts = parts[1].components(separatedBy: CharacterSet(charactersIn: "-–"))
                     for pagePart in pageParts {
                         if let pageNum = Int(pagePart.trimmingCharacters(in: .whitespaces)) {
-                            referencedPages.insert(pageNum)
+                            referencedPages.insert(CitedPlace(documentId: documentId, place: pageNum))
                         }
                     }
                 case "section", "chapter", "appendix":
-                    referencedSections.insert(parts[1])
+                    referencedSections.insert(CitedPlace(documentId: documentId, place: parts[1]))
                 default:
                     break
                 }
@@ -132,7 +141,7 @@ extension RAGService {
                     if reference.count >= 5,
                         reference.range(of: #"^\d+[-–]?\d*$"#, options: .regularExpression) == nil
                     {
-                        referencedSections.insert(reference)
+                        referencedSections.insert(CitedPlace(documentId: documentId, place: reference))
                     }
                 }
             }
@@ -149,7 +158,7 @@ extension RAGService {
                     let parts = pageStr.components(separatedBy: CharacterSet(charactersIn: "-–"))
                     for part in parts {
                         if let pageNum = Int(part.trimmingCharacters(in: .whitespaces)) {
-                            referencedPages.insert(pageNum)
+                            referencedPages.insert(CitedPlace(documentId: documentId, place: pageNum))
                         }
                     }
                 }
@@ -159,7 +168,7 @@ extension RAGService {
         guard !referencedSections.isEmpty || !referencedPages.isEmpty else { return [] }
 
         Log.info(
-            "[CrossRef-Std] Found \(referencedSections.count) section refs: [\(referencedSections.joined(separator: ", "))], \(referencedPages.count) page refs: \(referencedPages.sorted())",
+            "[CrossRef-Std] Found \(referencedSections.count) section refs: [\(referencedSections.map(\.place).joined(separator: ", "))], \(referencedPages.count) page refs: \(referencedPages.map(\.place).sorted())",
             category: .retrieval)
 
         let existingIds = Set(chunks.map { $0.chunk.id })
@@ -167,14 +176,15 @@ extension RAGService {
 
         // Search the in-memory chunk pool for referenced sections
         // This is fast — just string matching against already-loaded chunks
-        for section in referencedSections.prefix(3) {
+        for cited in referencedSections.prefix(3) {
+            let section = cited.place
             let sectionLower = section.lowercased()
             let sectionWords = Set(sectionLower.split(separator: " ").map(String.init).filter { $0.count > 3 })
 
             // Find chunks whose content mentions the section name OR whose section header matches
             var matchingChunks: [(chunk: DocumentChunk, score: Float)] = []
 
-            for chunk in allChunks where !existingIds.contains(chunk.id) {
+            for chunk in allChunks where chunk.documentId == cited.documentId && !existingIds.contains(chunk.id) {
                 let contentLower = chunk.content.lowercased()
                 let isSpecificationHeavy = chunk.metadata.documentCategory?.isSpecificationHeavy ?? false
 
@@ -214,9 +224,10 @@ extension RAGService {
 
         // Phase 2: Page-number resolution — fetch chunks from referenced pages
         // This is the most robust approach: "page 9-7" → find chunks with pageNumber matching
-        for pageNum in referencedPages.sorted().prefix(3) {
+        for cited in referencedPages.sorted(by: { $0.place < $1.place }).prefix(3) {
+            let pageNum = cited.place
             let pageChunks = allChunks.filter { chunk in
-                !existingIds.contains(chunk.id) && !additionalChunks.contains(where: { $0.chunk.id == chunk.id })
+                chunk.documentId == cited.documentId && !existingIds.contains(chunk.id) && !additionalChunks.contains(where: { $0.chunk.id == chunk.id })
                     && chunk.metadata.pageNumber == pageNum
             }
 
@@ -1006,6 +1017,8 @@ extension RAGService {
         #endif
 
         let decision = await cloudConsentDecision(for: provider, record: record)
+        // A question stopped while it waited uses no answer to the sheet.
+        try Task.checkCancellation()
 
         switch decision {
         case .allowOnce:
@@ -1047,6 +1060,16 @@ extension RAGService {
             )
             return .deny
         case .notDetermined:
+            // A picture's request and an answer's never settle each other (5.9.1): the later one waits for the person to
+            // answer the sheet already up, then reads the permission again, since Always Allow or Never covers it too.
+            if pendingConsentContinuation != nil, record.isPicture || pendingCloudConsent?.isPicture == true {
+                while pendingConsentContinuation != nil {
+                    guard !Task.isCancelled else { return .deny }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                refreshCloudConsentFromDefaults()
+                return await cloudConsentDecision(for: provider, record: record)
+            }
             if let continuation = pendingConsentContinuation {
                 continuation.resume(returning: .deny)
                 pendingConsentContinuation = nil
@@ -1062,20 +1085,34 @@ extension RAGService {
                     "chunks": "\(record.contextChunkCount)",
                 ]
             )
-            return await withCheckedContinuation { continuation in
-                pendingConsentContinuation = continuation
-                // The chat shows the sheet for its own engine. For an engine an action built for its
-                // question, the app's root view shows it through the relay (5.7). Posted after the
-                // continuation is kept, because the relay can give a request up at once.
-                if asksThroughRelay {
-                    let id = record.id
-                    CloudConsentRelay.shared.post(
-                        record,
-                        resolve: { [weak self] decision in await self?.resolveCloudConsent(decision: decision) },
-                        abandon: { [weak self] in self?.abandonCloudConsentRequest(id) })
+            let id = record.id
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    pendingConsentContinuation = continuation
+                    // The chat shows the sheet for its own engine. For an engine an action built for its
+                    // question, the app's root view shows it through the relay (5.7). Posted after the
+                    // continuation is kept, because the relay can give a request up at once.
+                    if asksThroughRelay {
+                        CloudConsentRelay.shared.post(
+                            record,
+                            resolve: { [weak self] decision in await self?.resolveCloudConsent(decision: decision) },
+                            abandon: { [weak self] in self?.abandonCloudConsentRequest(id) })
+                    }
                 }
+            } onCancel: {
+                Task { @MainActor [weak self] in self?.dropCloudConsentRequest(id) }
             }
         }
+    }
+
+    /// Whether something other than an answer may use Private Cloud Compute, by the same consent an answer needs (5.9.1:
+    /// Illustrate, whose pictures are made there on version 27). A saved choice is applied without a sheet, and otherwise
+    /// the chat's sheet asks. Just Once is for the one thing asked about: a question's isn't read here, and this one's
+    /// isn't kept for the next question.
+    @MainActor
+    func allowsPrivateCloudCompute(for record: CloudTransmissionRecord) async -> Bool {
+        refreshCloudConsentFromDefaults()
+        return await cloudConsentDecision(for: .applePCC, record: record) != .deny
     }
 
     @MainActor
@@ -1135,37 +1172,10 @@ extension RAGService {
         )
     }
 
-    /// Check if PCC is currently suppressed (exposed for Deep Think)
-    @MainActor
-    func isPCCSuppressedForDeepThink() -> Bool {
-        isPCCSuppressed()
-    }
-
     /// Check if there's a transient consent grant for PCC (exposed for Deep Think)
     @MainActor
     func hasTransientPCCGrant() -> Bool {
         transientConsentGrants.contains(.applePCC)
-    }
-
-    @MainActor
-    func isPCCSuppressed(now: Date = Date()) -> Bool {
-        guard let until = pccSuppressedUntil else { return false }
-        if until > now { return true }
-        pccSuppressedUntil = nil
-        return false
-    }
-
-    @MainActor
-    private func suppressPCC(for duration: TimeInterval, reason: String) {
-        let until = Date().addingTimeInterval(duration)
-        if let existing = pccSuppressedUntil, existing > until {
-            return
-        }
-        pccSuppressedUntil = until
-        Log.warning(
-            "[RAG] PCC suppression enabled for \(Int(duration))s (\(reason))",
-            category: .pipeline
-        )
     }
 
     // MARK: - Contextual Retrieval Helper
@@ -1253,7 +1263,7 @@ extension RAGService {
     /// chunk-boundary artefact is shown as-is. Device log 2026-08-03 produced a
     /// bullet reading ", Inspection, and Testing" — a chunk that began partway
     /// through "Maintenance, Inspection, and Testing" — and another beginning
-    /// "d Laparoscopes", a word cut in half.
+    /// "d Handpieces", a word cut in half.
     ///
     /// This trims the visible symptom. It does not fix the chunker, which is
     /// tracked separately; a chunk should not start mid-word in the first place.
@@ -1269,7 +1279,7 @@ extension RAGService {
         guard !text.isEmpty else { return "" }
 
         // A lowercase opening token shorter than three characters is almost
-        // always a severed word ("d Laparoscopes"). Drop it and start at the
+        // always a severed word ("d Handpieces"). Drop it and start at the
         // next token. Longer lowercase openings are kept — plenty of legitimate
         // sentences start mid-clause and are still readable.
         let parts = text.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
@@ -1287,20 +1297,22 @@ extension RAGService {
 
     func clearDeletionTombstones(for ids: [UUID]) {
         guard !ids.isEmpty else { return }
-        let deletedDocsURL = AppSupportPaths.baseDir().appendingPathComponent("deleted_documents.json")
-        let fm = FileManager.default
-        guard fm.fileExists(atPath: deletedDocsURL.path),
-            let data = try? Data(contentsOf: deletedDocsURL),
-            var deletedDocIDs = try? JSONDecoder().decode([String].self, from: data)
-        else { return }
+        Self.clearDeletionTombstones(for: ids, in: AppSupportPaths.baseDir())
+    }
 
+    /// Both records of deletions: a sync pass puts the ids in the second, a Local Only library's, back into the first,
+    /// so a deletion cleared from one alone was applied again (2026-12-24). Static, with the folder, for its test.
+    nonisolated static func clearDeletionTombstones(for ids: [UUID], in folder: URL) {
         let removing = Set(ids.map(\.uuidString))
-        let before = deletedDocIDs.count
-        deletedDocIDs.removeAll { removing.contains($0) }
-        guard deletedDocIDs.count != before else { return }
-
-        if let encoded = try? JSONEncoder().encode(deletedDocIDs) {
-            try? encoded.write(to: deletedDocsURL, options: .atomic)
+        for name in ["deleted_documents.json", WorkspaceSyncService.localDeletionsFileName] {
+            let url = folder.appendingPathComponent(name)
+            guard let data = try? Data(contentsOf: url),
+                var deletedDocIDs = try? JSONDecoder().decode([String].self, from: data)
+            else { continue }
+            let before = deletedDocIDs.count
+            deletedDocIDs.removeAll { removing.contains($0) }
+            guard deletedDocIDs.count != before, let encoded = try? JSONEncoder().encode(deletedDocIDs) else { continue }
+            try? encoded.write(to: url, options: .atomic)
             Log.info(
                 "[RAGService] Cleared \(before - deletedDocIDs.count) deletion tombstone(s) for re-imported document(s)",
                 category: .ingestion
@@ -1330,6 +1342,42 @@ extension RAGService {
                 try? data.write(to: deletedDocsURL, options: .atomic)
             }
         }
+    }
+
+    /// Notes which deleted documents were in a Local Only library, so a sync pass doesn't send those deletions to
+    /// iCloud. Through 5.9 it sent every one, and another device still syncing a library of the same id lost its
+    /// documents (found 2026-12-24).
+    @MainActor
+    func keepDeletionsOnThisDevice(_ docs: [Document]) {
+        let libraries = containerService.containers
+        let url = AppSupportPaths.baseDir().appendingPathComponent(WorkspaceSyncService.localDeletionsFileName)
+        let known = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []
+        let kept = Self.deletionsKeptHere(
+            known: known, deleted: docs,
+            localOnly: Set(libraries.filter { $0.syncMode == .localOnly }.map(\.id)),
+            shared: Set(libraries.filter { $0.syncMode == .iCloudShared }.map(\.id)),
+            firstLibrary: libraries.first?.id)
+        guard Set(kept) != Set(known), let data = try? JSONEncoder().encode(kept) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+
+    /// `known` with the deleted documents of a Local Only library added, and without those of a library in iCloud: such a
+    /// document can be one deleted here before, while its library was Local Only, that iCloud brought back. Left in the
+    /// list, its second deletion never reached iCloud either, and it came back again. A document whose library is in
+    /// neither list changes nothing, since nothing says which kind it was. Static, with the lists, for its test.
+    nonisolated static func deletionsKeptHere(
+        known: [String], deleted: [Document], localOnly: Set<UUID>, shared: Set<UUID>, firstLibrary: UUID?
+    ) -> [String] {
+        var kept = Set(known)
+        for document in deleted {
+            guard let library = document.containerId ?? firstLibrary else { continue }
+            if localOnly.contains(library) {
+                kept.insert(document.id.uuidString)
+            } else if shared.contains(library) {
+                kept.remove(document.id.uuidString)
+            }
+        }
+        return kept.sorted()
     }
 
 }

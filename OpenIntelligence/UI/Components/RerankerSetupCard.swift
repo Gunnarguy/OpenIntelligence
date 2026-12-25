@@ -33,7 +33,7 @@ struct RerankerSetupCard: View {
         // No version number: the card shows after every update, not only the one that brought the model.
         "Search uses a model that picks the best passages from your documents for each answer. "
             + "Your \(DeviceCapabilityService.shared.formFactor.deviceNoun) sets it up once after each update, which "
-            + "takes a minute or two. You can ask now; the answer starts when it's ready."
+            + "takes a minute or two. You can ask now. The answer starts when it's ready."
     }
 
     @ObservedObject private var status = RerankerSetupStatus.shared

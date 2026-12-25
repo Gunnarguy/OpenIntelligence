@@ -162,7 +162,9 @@ extension DatabaseDashboardView {
                     : "\(formatBytes(reclaimable)) of \(formatBytes(deepDiagnostics?.databaseSizeBytes ?? 0)), all libraries.")
             Text(
                 healthy
-                    ? "Nothing here needs running. The buttons below stay available, and each says what it changes."
+                    ? (reclaimIsWorthIt(reclaimable)
+                        ? "Nothing here needs a repair. Reclaiming the unused space is worth doing, below."
+                        : "Nothing here needs running. The buttons below stay available, and each says what it changes.")
                     : "The repair for each problem is marked below."
             )
             .font(.caption)
@@ -308,7 +310,7 @@ extension DatabaseDashboardView {
             Text(
                 settings.showTechnicalDetails
                     ? "Clears each library's FTS5 rows (documents and chunks tables) and writes them again from the passages in its vector store. Every library, whatever the scope above. No re-embedding, no file read. Vector chunks of documents no longer in the catalog are deleted. Time grows with the number of passages."
-                    : "Writes the word index of every library again from the passages already stored. No file is read again and no document is deleted; leftover passages of documents no longer in a library are removed. Time grows with the number of passages."
+                    : "Writes the word index of every library again from the passages already stored. No file is read again and no document is deleted. Leftover passages of documents no longer in a library are removed. Time grows with the number of passages."
             )
             .font(.caption)
             .foregroundStyle(DSColors.secondaryText)
@@ -318,6 +320,12 @@ extension DatabaseDashboardView {
                 recommended: problem != nil,
                 text: problem.map { "Recommended: \($0)" }
                     ?? "Not needed now: the checks found the keyword index complete, so a rebuild has nothing to repair.")
+
+            if ragService.isImportRunning, !isRebuildingIndex {
+                Text("Available when the current import finishes.")
+                    .font(.caption)
+                    .foregroundStyle(DSColors.secondaryText)
+            }
 
             if let result = lastKeywordRebuildResult, !isRebuildingIndex {
                 Label(result, systemImage: "checkmark.circle.fill")
@@ -354,7 +362,7 @@ extension DatabaseDashboardView {
             }
         }
         .controlSize(.small)
-        .disabled(isRebuildingIndex)
+        .disabled(isRebuildingIndex || ragService.isImportRunning)
     }
 
     private func reclaimSpaceCard(reclaimable: Int64) -> some View {
@@ -433,7 +441,7 @@ extension DatabaseDashboardView {
                 )
                 .textFieldStyle(.plain)
                 .onSubmit {
-                    Task { await performSearch() }
+                    Task { await performSearch(searchQuery) }
                 }
 
                 if isSearching {
@@ -443,6 +451,8 @@ extension DatabaseDashboardView {
                     Button {
                         searchQuery = ""
                         searchResults = []
+                        searchedQuery = nil
+                        searchMetrics = nil
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)
@@ -475,7 +485,7 @@ extension DatabaseDashboardView {
                             SearchTip(
                                 syntax: "escapeFTS5Query",
                                 description:
-                                    "Each word is quoted and the words are ANDed; punctuation, stopwords and one-letter words are dropped, so OR, NOT, \"phrase\", word*, NEAR and ^ are not passed to FTS5")
+                                    "Each word is quoted and the words are ANDed. Punctuation, stopwords and one-letter words are dropped, so OR, NOT, \"phrase\", word*, NEAR and ^ aren't passed to FTS5")
                         } else {
                             SearchTip(
                                 syntax: "OR, NOT, \"…\"",
@@ -507,7 +517,7 @@ extension DatabaseDashboardView {
                         Image(systemName: "doc.text.magnifyingglass")
                             .font(.caption2)
                             .foregroundStyle(Color.accentColor)
-                        Text("\(metrics.documentsScanned) scanned")
+                        Text("\(metrics.documentsScanned) in scope")
                             .font(.caption)
                     }
                     HStack(spacing: DSSpacing.xs) {
@@ -525,7 +535,7 @@ extension DatabaseDashboardView {
             // Search results
             if !searchResults.isEmpty {
                 DatabaseCard(icon: "list.bullet", title: "Results") {
-                    Text("\(searchResults.count) matches")
+                    Text(Self.matchCountText(searchResults.count))
                         .font(.caption)
                         .monospacedDigit()
                         .foregroundStyle(DSColors.secondaryText)
@@ -537,8 +547,27 @@ extension DatabaseDashboardView {
                         }
                     }
                 }
+            } else if let searchedQuery, !isSearching, !searchQuery.isEmpty {
+                Text(
+                    scopedContainerId == nil
+                        ? "No matches for \u{201C}\(searchedQuery)\u{201D} in any library."
+                        : "No matches for \u{201C}\(searchedQuery)\u{201D} in \(scopeSubtitle)."
+                )
+                .font(.subheadline)
+                .foregroundStyle(DSColors.secondaryText)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("database.noMatches")
             }
         }
+    }
+
+    /// The most documents one search returns.
+    static let searchResultLimit = 50
+
+    /// The Results card's count: one result is one document, and a full page is only the first of them.
+    static func matchCountText(_ count: Int) -> String {
+        if count >= searchResultLimit { return "First \(searchResultLimit) matches" }
+        return count == 1 ? "1 match" : "\(count) matches"
     }
 
     var emptyDatabaseState: some View {
@@ -576,17 +605,21 @@ extension DatabaseDashboardView {
         isLoading = false
     }
 
-    private func performSearch() async {
-        guard !searchQuery.isEmpty else { return }
+    func performSearch(_ query: String) async {
+        guard !query.isEmpty else { return }
+        searchRun += 1
+        let run = searchRun
+        searchedQuery = query
         isSearching = true
         let service = SQLiteFullTextService.shared
 
         // Use timed search to get performance metrics
         let (results, metrics) = await service.timedSearch(
-            query: searchQuery,
+            query: query,
             containerId: scopedContainerId,
-            limit: 50
+            limit: Self.searchResultLimit
         )
+        guard run == searchRun else { return }
         searchResults = results
         searchMetrics = metrics
         isSearching = false
@@ -628,8 +661,10 @@ extension DatabaseDashboardView {
     }
 
     func updateMaps() {
-        containerNameMap = Dictionary(uniqueKeysWithValues: containerService.containers.map { ($0.id, $0.name) })
-        documentNameMap = Dictionary(uniqueKeysWithValues: ragService.documents.map { ($0.id, $0.filename) })
+        containerNameMap = Dictionary(
+            containerService.containers.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        documentNameMap = Dictionary(
+            ragService.documents.map { ($0.id, $0.filename) }, uniquingKeysWith: { first, _ in first })
     }
 
     // MARK: - Rebuild Log View
@@ -692,6 +727,7 @@ extension DatabaseDashboardView {
         isRebuildingIndex = true
         showRebuildLog = true
         rebuildLogs = []
+        lastKeywordRebuildResult = nil
 
         let service = SQLiteFullTextService.shared
 
@@ -726,7 +762,7 @@ extension DatabaseDashboardView {
 
         // Step 4: Begin the actual rebuild
         addLog("⚡ Rebuilding the keyword index from stored passages...", type: .step)
-        addLog("  Each library's keyword rows are written again from its vector store; no file is read.", type: .info)
+        addLog("  Each library's keyword rows are written again from its vector store. No file is read.", type: .info)
         await Task.yield()
 
         let startTime = CFAbsoluteTimeGetCurrent()
@@ -734,16 +770,18 @@ extension DatabaseDashboardView {
         let elapsed = (CFAbsoluteTimeGetCurrent() - startTime) * 1000
 
         if success {
-            addLog("✅ Canonical rebuild completed successfully", type: .success)
+            addLog("✅ The keyword index was written again", type: .success)
             addLog("  Elapsed: \(String(format: "%.2f", elapsed))ms", type: .info)
         } else {
-            addLog("❌ Canonical rebuild failed", type: .error)
+            addLog("❌ The rebuild failed", type: .error)
         }
         await Task.yield()
 
         // Step 5: Post-rebuild verification
         addLog("🔍 Running post-rebuild integrity check...", type: .step)
         let postIntegrity = await service.runIntegrityCheck()
+        // The Health card reads this list, so without it a repaired index still said a repair was needed (2026-12-24).
+        integrityResults = postIntegrity
         for result in postIntegrity.prefix(3) {
             addLog("  \(result)", type: result.contains("OK") ? .success : .warning)
         }
@@ -765,12 +803,12 @@ extension DatabaseDashboardView {
         // Step 7: Final summary
         addLog("", type: .info)
         if success {
-            addLog("🎉 Database rebuild completed successfully!", type: .success)
+            addLog("🎉 Rebuild finished", type: .success)
             addLog("  Total time: \(String(format: "%.2f", elapsed))ms", type: .info)
             // Its own line on the rebuild's card (2026-11-16); it was written into the Optimize card's result.
             lastKeywordRebuildResult = "Rebuilt in \(String(format: "%.1f", elapsed / 1000)) s"
         } else {
-            addLog("⚠️ Database rebuild encountered issues", type: .error)
+            addLog("⚠️ The rebuild didn't finish", type: .error)
         }
 
         isRebuildingIndex = false

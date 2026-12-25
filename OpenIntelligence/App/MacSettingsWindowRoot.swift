@@ -7,6 +7,7 @@
 //
 
 #if os(macOS)
+    import Combine
     import SwiftUI
 
     /// The person's accent colour, as the main window applies it (`ContentView.appAccentColor`).
@@ -19,9 +20,8 @@
     struct MacSettingsWindowRoot: View {
         private let services = AppServices.shared
         @ObservedObject private var settingsStore = AppServices.shared.settingsStore
-        /// The How This Works page reads the first-run steps; the store reads and writes the same defaults the main
-        /// window's does.
-        @StateObject private var onboardingStore = OnboardingStateStore()
+        /// The How This Works page reads the first-run steps, and replays the introduction in the main window.
+        @ObservedObject private var onboardingStore = AppServices.shared.onboardingStore
 
         var body: some View {
             SettingsView(ragService: services.ragService)
@@ -35,6 +35,11 @@
                 .frame(minWidth: 820, idealWidth: 960, minHeight: 560, idealHeight: 720)
                 .tint(macAccentColor(settingsStore))
                 .macWithoutFocusRings()
+                // Every time it is set, not only when it changes: with the main window closed before the introduction ended
+                // it is still on, and replaying it again did nothing (2026-12-24).
+                .onReceive(onboardingStore.$isChecklistVisible.dropFirst()) { replayed in
+                    if replayed { MacServicesProvider.showWindowIfNoneIsOpen(link: AppLink.url(for: .chat)) }
+                }
         }
     }
 

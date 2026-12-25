@@ -1,6 +1,36 @@
 # What's New
 
-What changed in each version of OpenIntelligence, newest first, through 5.9.  The list the app shows under Version History is [`Docs/USER_CHANGELOG.md`](Docs/USER_CHANGELOG.md).
+What changed in each version of OpenIntelligence, newest first, through 5.9.1.  The list the app shows under Version History is [`Docs/USER_CHANGELOG.md`](Docs/USER_CHANGELOG.md).
+
+## 5.9.1
+5.9.1 is all bug fixes.  In 5.9, Discard and Undo could lose a document and turning on iCloud Sync could remove a library.  Documents comes first, because files added right after you open the app need a step from you.
+
+### Documents
+
+- **Files added right after you open the app no longer get passages cut in two.**  In 5.9 the app measured them before the search model had finished loading.  The text is all there, but those files stay that way until you delete the document and add its file again.  Rebuild doesn't fix them, because it uses the passages already stored.
+- **A file added just as another import ends no longer stays at "Queued".**
+- **Discard only takes out files that are still waiting.**  It could delete a finished document with the same contents, or the documents a paused rebuild hadn't reached yet.
+- **Undo brings a document back with its file.**  If you'd deleted it during a library rebuild and closed the import panel first, only the entry in the list came back.
+- **Files come in closer to how they're printed.**  A PDF page turned sideways is read whole, PowerPoint slides come in the order you see them, a Word table with merged cells keeps its columns, and "1½" is no longer stored as "11/2".  Documents you already imported keep the old reading until you delete them and add the files again.
+
+### Answers
+
+- **A range is given whole.**  Where the document says "30-35 psi", Deep Think or Maximum could answer "35 psi".
+- **Answers in Chinese, Japanese, Korean and Russian keep all their sentences.**  Different sentences looked the same to the step that removes repeats, and all but one were dropped.
+- **The end of an answer isn't cut off.**  One that ended without a period could lose its last list items, table row or paragraph.
+- **Signs show as written.**  "5~10 mg" showed as "510 mg" and "2*3*4" as "234".
+
+### Chat
+
+- **A message like "#1 question" no longer freezes the app.**  The message was saved, so the app froze again each time you opened it.
+- **One window no longer ends another window's answer.**  With two windows open on a Mac or an iPad, Stop, New Chat, Clear Chat or Go Deeper in one ended the Deep Think or Maximum answer the other was writing.
+- **A long conversation keeps all its messages.**  Only the newest 200 were saved.
+
+### iCloud Sync
+
+- **Turning on iCloud Sync no longer removes a library or its documents.**  If another device had deleted the library from iCloud, turning on sync for the Local Only copy on this one deleted that too.  It now stays as Local Only, and the app tells you why.
+- **Deleting a document in a Local Only library deletes it on this device only.**
+- **A conversation you continue on two devices keeps the messages from both.**
 
 ## 5.9
 5.9 is about getting the same right answer from the same documents.  An answer about one document no longer picks up an earlier answer about another, a number counts only when the document says what it is, and importing a file twice gives the same summary.
@@ -88,7 +118,7 @@ In 5.8 a new search model and a new reranker find the right passage more often i
 - **A Deep Think answer you leave is asked again.**  If iOS closes the app while a Deep Think answer waits for you, the next time you open the app the question is asked again on its own.  An answer kept on your device also waits for you instead of calling the model in the background, where iOS slows it down.
 - **Deep Think's panel shows what ran.**  It counts this answer's model calls, not the last one's, marks a skipped step instead of ticking it, and leaves out timings that were never measured.
 - **The model is rebuilt only when a setting it uses changes.**  Saving a setting again with the value it already had no longer starts the model over.
-- **One cleaner card while an answer runs.**  An answer kept on your device shows a single card on the Lock Screen and in the Dynamic Island, with its step and its progress.  It says Paused when it's waiting for you.  Cancelling it there only pauses the answer, which goes on when you open the app.  (Corrected December 24, 2026: this said the card has a small Stop.  The card iOS shows doesn't have it.  The app's own card, which shows when iOS isn't running the answer in the background, does.)
+- **One cleaner card while an answer runs.**  An answer kept on your device shows a single card on the Lock Screen and in the Dynamic Island, with its step and its progress.  It says Paused when it's waiting for you.  Canceling it there only pauses the answer, because Apple gives apps no way to tell your cancel from the system's, and the answer goes on when you open the app.  (Corrected December 24, 2026: this said the card has a small Stop.  The card iOS shows doesn't have it.  The app's own card, which shows when iOS isn't running the answer in the background, does.)
 - **No more crash on coming back to the app.**  Picking the suggested questions for a large library could freeze the app long enough for iOS to close it.  That work now runs in the background.
 - **A long answer pauses when you leave and finishes when you come back.**  iOS limits how much an app in the background can use Apple's on-device model, so a Deep Think answer used to stall there and then be thrown away.  Now it pauses at the step it reached and picks up from there when you open the app.  If iOS closes the app while it waits, a Deep Think question is asked again the next time you open the app, but a Maximum answer is lost and you ask again.  The Deep Think icon at the top of the screen goes away as soon as an answer stops.
 - **A smaller Silicon HUD on iPhone.**  The hardware overlay at the top of the screen is three lines instead of six on iPhone: the chip and free memory, then each part of the chip with its live reading.  iPad keeps the full one.  (Corrected December 24, 2026: this said the Mac keeps it too, but the HUD isn't drawn on a Mac.)

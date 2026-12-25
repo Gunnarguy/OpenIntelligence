@@ -181,7 +181,7 @@ struct RetrievalPatternsView: View {
     }
 
     private var documentLookup: [UUID: String] {
-        Dictionary(uniqueKeysWithValues: activeDocuments.map { ($0.id, $0.filename) })
+        Dictionary(activeDocuments.map { ($0.id, $0.filename) }, uniquingKeysWith: { first, _ in first })
     }
 
     var body: some View {

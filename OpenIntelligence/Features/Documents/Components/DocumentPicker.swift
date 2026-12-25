@@ -19,15 +19,100 @@ nonisolated enum ImportedFileStaging {
     /// downloaded while it is copied, which on the main actor freezes the app for as long as that
     /// takes; the Mac's Services menu and "Open in" use this.
     @concurrent static func copyIntoWorkspaceOffMainActor(_ urls: [URL]) async -> [URL] {
+        copyIntoWorkspace(urls).files
+    }
+
+    /// The same, with what couldn't be copied.
+    @concurrent static func stageOffMainActor(_ urls: [URL]) async -> Staged {
         copyIntoWorkspace(urls)
+    }
+
+    /// `copyIntoWorkspaceExpandingFolders`, off the main actor for the same reason: a folder can hold hundreds of
+    /// files, some of them still in iCloud. Through 5.9 a drop and the Mac's open panel copied on the main actor.
+    @concurrent static func stageExpandingFoldersOffMainActor(
+        _ urls: [URL], limit: Int = 500, via: String = "panel"
+    ) async -> Staged {
+        copyIntoWorkspaceExpandingFolders(urls, limit: limit, via: via)
+    }
+
+    /// What a copy into the workspace brought in, and what it left out. Through 5.9 a file that couldn't be copied, and
+    /// a folder's files past the limit, were only logged, so they were missing with no word said (2026-12-24).
+    nonisolated struct Staged: Sendable {
+        var files: [URL] = []
+        /// One line for each file that couldn't be brought in: its name and the reason.
+        var failures: [String] = []
+        /// The folders held more files the app imports than the limit let in.
+        var folderHadMore = false
+
+        /// What to tell the person, one paragraph each; empty when everything came in. `folderLimit` is the limit the
+        /// folders were read with: the room left on the plan, or 500.
+        func shortfall(folderLimit: Int) -> [String] {
+            var lines: [String] = []
+            if !failures.isEmpty {
+                var shown = failures.prefix(3).joined(separator: "\n")
+                if failures.count > 3 { shown += "\nAnd \(failures.count - 3) more." }
+                lines.append(shown)
+            }
+            if folderHadMore {
+                if folderLimit >= 500 {
+                    lines.append("At most 500 files come from folders at a time. The others weren't added.")
+                } else {
+                    let room = "\(folderLimit) more document\(folderLimit == 1 ? "" : "s")"
+                    lines.append("Your plan has room for \(room). The folder's other files weren't added.")
+                }
+            }
+            if lines.isEmpty, files.isEmpty {
+                lines.append("OpenIntelligence found no files there that it can import.")
+            }
+            return lines
+        }
     }
 
     /// The local cache's `OpenedFiles` folder, where a file "Open in" handed over waits while the person
     /// looks at it (`OpenedFilesSheet`, 5.7). iCloud sync never sweeps it. `ImportedDocuments`, where
     /// `copyIntoWorkspace` puts files, is swept of files no document uses once they are 15 minutes old
-    /// (`WorkspaceSyncService`), so a file looked at for longer could be gone when Add was tapped.
+    /// (`WorkspaceSyncService`), so a file looked at for longer could be gone when Add was tapped. What an app closed
+    /// meanwhile left here stays, since it can be the only copy on the device, as with a file sent by AirDrop, and is
+    /// shown again at the next launch (`leftFromAnEarlierRun`).
     static func viewingFolder() -> URL {
         AppSupportPaths.localCacheDir().appendingPathComponent("OpenedFiles", isDirectory: true)
+    }
+
+    /// Starts the name of each folder this run of the app makes there, so that what an earlier one left is known.
+    private static let thisRun = UUID().uuidString + "_"
+
+    /// Whether a viewing copy was made before the app was last opened.
+    static func isFromAnEarlierRun(_ file: URL) -> Bool {
+        !file.deletingLastPathComponent().lastPathComponent.hasPrefix(thisRun)
+    }
+
+    /// Whether a file opened in this run is still being copied, shown, or waiting to be queued. What an earlier run left
+    /// is offered after it, so that the two aren't answered as one.
+    @concurrent static func holdsFilesOfThisRun(in folder: URL = viewingFolder()) async -> Bool {
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).contains { $0.hasPrefix(thisRun) }
+    }
+
+    /// A viewing copy's name until it is whole. A copy the app's end cut short keeps it, so half a file is never offered.
+    static let unfinishedCopyName = ".unfinished-copy"
+
+    /// The files opened in an earlier run and neither added nor refused before the app closed, the oldest first.
+    /// Through 5.9 they stayed in the app's storage with nothing listing them (2026-12-24). A copy that run didn't finish
+    /// is removed: the file it was made from is still where the system put it.
+    @concurrent static func leftFromAnEarlierRun(in folder: URL = viewingFolder()) async -> [URL] {
+        let manager = FileManager.default
+        let holders = (try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.creationDateKey])) ?? []
+        let dated: [(folder: URL, made: Date)] = holders.map { holder in
+            (holder, (try? holder.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast)
+        }
+        var files: [URL] = []
+        for holder in dated.sorted(by: { $0.made < $1.made }) where !holder.folder.lastPathComponent.hasPrefix(thisRun) {
+            let held = (try? manager.contentsOfDirectory(
+                at: holder.folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+            let unfinished = holder.folder.appendingPathComponent(unfinishedCopyName)
+            if held.isEmpty, manager.fileExists(atPath: unfinished.path) { try? manager.removeItem(at: holder.folder) }
+            files += held
+        }
+        return files
     }
 
     /// Copies files into the viewing folder, each in a folder of its own so it keeps its name. Off the
@@ -37,15 +122,18 @@ nonisolated enum ImportedFileStaging {
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            let holder = viewingFolder().appendingPathComponent(UUID().uuidString, isDirectory: true)
+            let holder = viewingFolder().appendingPathComponent(thisRun + UUID().uuidString, isDirectory: true)
             let name = url.lastPathComponent.replacingOccurrences(of: "/", with: "-")
             let destination = holder.appendingPathComponent(name.isEmpty ? "Document" : name)
             do {
                 try FileManager.default.createDirectory(at: holder, withIntermediateDirectories: true)
-                try FileManager.default.copyItem(at: url, to: destination)
+                let unfinished = holder.appendingPathComponent(unfinishedCopyName)
+                try FileManager.default.copyItem(at: url, to: unfinished)
+                try FileManager.default.moveItem(at: unfinished, to: destination)
                 copied.append(destination)
             } catch {
                 Log.error("❌ Error copying opened file \(url.lastPathComponent): \(error)", category: .ingestion)
+                try? FileManager.default.removeItem(at: holder)
             }
         }
         return copied
@@ -64,14 +152,48 @@ nonisolated enum ImportedFileStaging {
         }
     }
 
-    /// The file types the app imports: the Mac's open panel takes these, the iOS picker's list is
-    /// kept in step with them, and a folder's files are picked by them (5.7).
+    /// Copies viewed files into the workspace, as `stageOffMainActor`, and remembers which viewing copy each came from.
+    /// The viewing copies stay until their own files are queued (`viewingCopies(behind:)`): one can be the only copy on
+    /// the device, and the app can close, the review can be cancelled or the plan can fill up before then.
+    @MainActor static func stageOpened(_ copies: [URL]) async -> Staged {
+        var staged = Staged()
+        for copy in copies {
+            let one = await stageOffMainActor([copy])
+            staged.files += one.files
+            staged.failures += one.failures
+            if let file = one.files.first, let number = fileNumber(of: file) { viewed[file] = (copy, number) }
+        }
+        return staged
+    }
+
+    /// The viewing copies these workspace files were made from, each given once. Asked as the files are queued.
+    @MainActor static func viewingCopies(behind files: [URL]) -> [URL] {
+        files.compactMap { file in
+            // A cancelled import's name can be given to another file, so the name alone doesn't say which copy is behind it.
+            guard let known = viewed.removeValue(forKey: file), known.number == fileNumber(of: file) else { return nil }
+            return known.copy
+        }
+    }
+
+    /// Each workspace file made from a viewing copy, with the number its disk gave it.
+    @MainActor private static var viewed: [URL: (copy: URL, number: Int)] = [:]
+
+    private static func fileNumber(of file: URL) -> Int? {
+        (try? FileManager.default.attributesOfItem(atPath: file.path))?[.systemFileNumber] as? Int
+    }
+
+    /// The file types the app imports: the iOS picker and the Mac's open panel take these, and a
+    /// folder's files are picked by them (5.7).
+    ///
+    /// Audio and video are the kinds the transcriber takes (`SpeechAnalyzerService.supportedExtensions`), one by one.
+    /// Through 5.9 the general `.audio` and `.movie` were here, so FLAC, AVI and others could be chosen and then
+    /// always failed to import (2026-12-24).
     static let importableTypes: [UTType] = {
         var types: [UTType] = [
             .pdf, .plainText, .text, .rtf, .commaSeparatedText,
             .image, .sourceCode, .json, .html,
-            .audio, .mp3, .wav,
-            .movie, .mpeg4Movie, .quickTimeMovie,
+            .mp3, .wav,
+            .mpeg4Movie, .quickTimeMovie,
         ]
         let byExtension = [
             "md", "markdown",
@@ -80,7 +202,7 @@ nonisolated enum ImportedFileStaging {
             "xml", "yaml", "yml", "css", "scss", "sass", "sql", "sh", "zsh",
             "swift", "py", "js", "ts",
             "jsonl", "ndjson",
-            "m4a", "aiff", "caf",
+            "m4a", "aac", "aiff", "caf",
         ]
         types.append(contentsOf: byExtension.compactMap { UTType(filenameExtension: $0) })
         return types
@@ -91,42 +213,53 @@ nonisolated enum ImportedFileStaging {
     /// refused and the Mac's open panel couldn't choose one. Hidden files and packages are skipped,
     /// and at most `limit` files come from folders, so a large folder dropped by mistake doesn't
     /// queue thousands of files.
-    static func copyIntoWorkspaceExpandingFolders(_ urls: [URL], limit: Int = 500, via: String = "panel") -> [URL] {
+    static func copyIntoWorkspaceExpandingFolders(_ urls: [URL], limit: Int = 500, via: String = "panel") -> Staged {
         var files: [URL] = []
         var folders: [URL] = []
+        var packages: [URL] = []
         for url in urls where url.isFileURL {
             let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
-            if values?.isDirectory == true {
-                if values?.isPackage != true { folders.append(url) }
-            } else {
+            if values?.isDirectory != true {
                 files.append(url)
+            } else if values?.isPackage == true {
+                packages.append(url)
+            } else {
+                folders.append(url)
             }
         }
-        var copied = copyIntoWorkspace(files)
+        var staged = copyIntoWorkspace(files)
+        staged.failures += packages.map {
+            "\($0.lastPathComponent): This kind of file can't be imported. Export it as a PDF and add that instead."
+        }
         var taken = 0
         var nested = 0
-        for folder in folders where taken < limit {
+        for folder in folders where !staged.folderHadMore {
             let scoped = folder.startAccessingSecurityScopedResource()
-            let inside = importableFiles(in: folder, limit: limit - taken)
+            // One past the limit, to know whether anything is left out.
+            let found = importableFiles(in: folder, limit: limit - taken + 1)
+            let inside = Array(found.prefix(limit - taken))
+            staged.folderHadMore = found.count > inside.count
             taken += inside.count
             if VerificationJournal.isEnabled {
                 let top = folder.standardizedFileURL.path
                 nested += inside.filter { $0.deletingLastPathComponent().standardizedFileURL.path != top }.count
             }
-            copied += copyIntoWorkspace(inside)
+            let copied = copyIntoWorkspace(inside)
+            staged.files += copied.files
+            staged.failures += copied.failures
             if scoped { folder.stopAccessingSecurityScopedResource() }
         }
         // What a drop or the open panel brought in (5.8 journal): counts only.
         VerificationJournal.record(
             "import.drop",
             ["via": via, "files": "\(files.count)", "folders": "\(folders.count)", "fromFolders": "\(taken)",
-                "nested": "\(nested)", "staged": "\(copied.count)"])
-        if !folders.isEmpty, taken >= limit {
+                "nested": "\(nested)", "staged": "\(staged.files.count)"])
+        if staged.folderHadMore {
             Log.warning(
-                "[Import] Folders held at least \(limit) importable files; the first \(limit) were taken",
+                "[Import] Folders held more than \(limit) importable files; \(limit) were taken",
                 category: .ingestion)
         }
-        return copied
+        return staged
     }
 
     /// The files under `folder`, through its subfolders, whose type the app imports, in name order,
@@ -150,16 +283,32 @@ nonisolated enum ImportedFileStaging {
         return found.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
     }
 
-    /// Returns the workspace URLs of everything that copied successfully.
+    /// Dates copies 30 days ahead while they wait for the import review or for the rest of a slow copy. iCloud sync moves
+    /// files no document or queued import names once they are 15 minutes old, so an import confirmed after that failed
+    /// (2026-12-24). A review can stay open for days on a Mac. `release` dates them now again, as they are queued.
+    static func hold(_ files: [URL], now: Date = Date()) {
+        for file in files {
+            try? FileManager.default.setAttributes(
+                [.modificationDate: now.addingTimeInterval(30 * 86_400)], ofItemAtPath: file.path)
+        }
+    }
+
+    static func release(_ files: [URL], now: Date = Date()) {
+        for file in files {
+            try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: file.path)
+        }
+    }
+
+    /// Returns the workspace URLs of everything that copied successfully, and a line for each file that didn't.
     ///
     /// A failure is logged per file and skipped rather than aborting the batch,
     /// because dropping nine readable files because the tenth was unreadable is
     /// the worse outcome.
-    static func copyIntoWorkspace(_ urls: [URL]) -> [URL] {
-        guard !urls.isEmpty else { return [] }
+    static func copyIntoWorkspace(_ urls: [URL]) -> Staged {
+        guard !urls.isEmpty else { return Staged() }
 
         let fileManager = FileManager.default
-        var copiedURLs: [URL] = []
+        var staged = Staged()
 
         for url in urls {
             // Finder drops and open-panel selections both hand back the original
@@ -176,86 +325,31 @@ nonisolated enum ImportedFileStaging {
                 try fileManager.copyItem(at: url, to: destinationURL)
                 // Refresh the modification date so the workspace sync sweep does
                 // not treat a just-imported file as stale.
-                try? fileManager.setAttributes(
-                    [.modificationDate: Date()],
-                    ofItemAtPath: destinationURL.path
-                )
-                copiedURLs.append(destinationURL)
+                hold([destinationURL])
+                staged.files.append(destinationURL)
                 Log.debug("✓ Queued: \(url.lastPathComponent)", category: .ingestion)
             } catch {
                 Log.error(
                     "❌ Error copying document \(url.lastPathComponent): \(error)",
                     category: .ingestion
                 )
+                staged.failures.append("\(url.lastPathComponent): \(error.localizedDescription)")
             }
         }
 
-        return copiedURLs
+        return staged
     }
 }
 
 
 #if canImport(UIKit)
 struct DocumentPicker: UIViewControllerRepresentable {
-    let onDocumentsPicked: ([URL]) -> Void
+    let onDocumentsPicked: (ImportedFileStaging.Staged) -> Void
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         VerificationJournal.record("picker.shown")
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [
-            // Documents
-            .pdf,
-            .plainText,
-            .text,
-            UTType(filenameExtension: "md") ?? .plainText,
-            UTType(filenameExtension: "markdown") ?? .plainText,
-            .rtf,
-            // Office & Productivity
-            UTType(filenameExtension: "doc") ?? .data,
-            UTType(filenameExtension: "docx") ?? .data,
-            UTType(filenameExtension: "xls") ?? .data,
-            UTType(filenameExtension: "xlsx") ?? .data,
-            UTType(filenameExtension: "ppt") ?? .data,
-            UTType(filenameExtension: "pptx") ?? .data,
-            UTType(filenameExtension: "pages") ?? .data,
-            UTType(filenameExtension: "numbers") ?? .data,
-            UTType(filenameExtension: "key") ?? .data,
-            .commaSeparatedText,
-            // Images and scans
-            .image,
-            // Structured and web text
-            UTType(filenameExtension: "xml") ?? .text,
-            UTType(filenameExtension: "yaml") ?? .text,
-            UTType(filenameExtension: "yml") ?? .text,
-            UTType(filenameExtension: "css") ?? .sourceCode,
-            UTType(filenameExtension: "scss") ?? .sourceCode,
-            UTType(filenameExtension: "sass") ?? .sourceCode,
-            UTType(filenameExtension: "sql") ?? .sourceCode,
-            UTType(filenameExtension: "sh") ?? .sourceCode,
-            UTType(filenameExtension: "zsh") ?? .sourceCode,
-            // Code
-            .sourceCode,
-            UTType(filenameExtension: "swift") ?? .sourceCode,
-            UTType(filenameExtension: "py") ?? .sourceCode,
-            UTType(filenameExtension: "js") ?? .sourceCode,
-            UTType(filenameExtension: "ts") ?? .sourceCode,
-            UTType(filenameExtension: "json") ?? .json,
-            // JSON Lines has no system type, so it is selectable only when named by extension.
-            UTType(filenameExtension: "jsonl") ?? .json,
-            UTType(filenameExtension: "ndjson") ?? .json,
-            UTType(filenameExtension: "html") ?? .html,
-            .json,
-            // Audio (for transcription)
-            .audio,
-            .mp3,
-            UTType(filenameExtension: "m4a") ?? .audio,
-            .wav,
-            UTType(filenameExtension: "aiff") ?? .audio,
-            UTType(filenameExtension: "caf") ?? .audio,
-            // Video (for transcription)
-            .movie,
-            .mpeg4Movie,
-            .quickTimeMovie,
-        ], asCopy: true)
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: ImportedFileStaging.importableTypes, asCopy: true)
         picker.delegate = context.coordinator
         picker.allowsMultipleSelection = true  // Enable multiple file selection
         return picker
@@ -278,10 +372,8 @@ struct DocumentPicker: UIViewControllerRepresentable {
             // Process ALL selected files
             Log.debug("📚 Processing \(urls.count) selected file(s)...", category: .ingestion)
 
-            let copiedURLs = ImportedFileStaging.copyIntoWorkspace(urls)
-            if !copiedURLs.isEmpty {
-                parent.onDocumentsPicked(copiedURLs)
-            }
+            guard !urls.isEmpty else { return }
+            parent.onDocumentsPicked(ImportedFileStaging.copyIntoWorkspace(urls))
         }
 
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {}
@@ -311,13 +403,12 @@ import AppKit
 enum MacDocumentImportPanel {
     /// Presents the open panel and hands back copies inside the workspace.
     ///
-    /// `completion` receives an empty array when the user cancels, so callers
-    /// can treat cancellation and "nothing usable was selected" identically.
+    /// `completion` receives nil when the user cancels.
     /// `folderFileLimit` caps the files a chosen folder brings in (5.7).
     static func present(
         contentTypes: [UTType] = acceptedContentTypes,
         folderFileLimit: Int = 500,
-        completion: @escaping ([URL]) -> Void
+        completion: @escaping @MainActor (ImportedFileStaging.Staged?) -> Void
     ) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
@@ -330,14 +421,18 @@ enum MacDocumentImportPanel {
 
         let handle: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, !panel.urls.isEmpty else {
-                completion([])
+                completion(nil)
                 return
             }
+            let chosen = panel.urls
             Log.debug(
-                "📚 Processing \(panel.urls.count) selected file(s)...",
+                "📚 Processing \(chosen.count) selected file(s)...",
                 category: .ingestion
             )
-            completion(ImportedFileStaging.copyIntoWorkspaceExpandingFolders(panel.urls, limit: folderFileLimit))
+            Task { @MainActor in
+                completion(
+                    await ImportedFileStaging.stageExpandingFoldersOffMainActor(chosen, limit: folderFileLimit))
+            }
         }
 
         // Attaching to the key window makes this a document-modal sheet, which
@@ -355,7 +450,7 @@ enum MacDocumentImportPanel {
         }
     }
 
-    /// Kept in sync with the iOS picker's accepted types (`ImportedFileStaging.importableTypes`).
+    /// The iOS picker's too.
     static let acceptedContentTypes: [UTType] = ImportedFileStaging.importableTypes
 }
 
@@ -364,7 +459,7 @@ enum MacDocumentImportPanel {
 /// directly rather than presenting this inside a sheet, because hosting an open
 /// panel in a SwiftUI sheet stacks two windows for a single action.
 struct DocumentPicker: View {
-    let onDocumentsPicked: ([URL]) -> Void
+    let onDocumentsPicked: (ImportedFileStaging.Staged) -> Void
 
     @Environment(\.dismiss) private var dismiss
 
@@ -389,9 +484,9 @@ struct DocumentPicker: View {
     }
 
     private func present() {
-        MacDocumentImportPanel.present { urls in
-            if !urls.isEmpty {
-                onDocumentsPicked(urls)
+        MacDocumentImportPanel.present { staged in
+            if let staged {
+                onDocumentsPicked(staged)
             }
             dismiss()
         }
@@ -401,7 +496,7 @@ struct DocumentPicker: View {
 
 #if !canImport(UIKit) && !canImport(AppKit)
 struct DocumentPicker: View {
-    let onDocumentsPicked: ([URL]) -> Void
+    let onDocumentsPicked: (ImportedFileStaging.Staged) -> Void
     var body: some View {
         VStack(spacing: DSSpacing.sm) {
             Image(systemName: "doc.badge.gearshape")

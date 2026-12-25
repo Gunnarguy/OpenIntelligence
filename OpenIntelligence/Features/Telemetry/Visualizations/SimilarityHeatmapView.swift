@@ -187,7 +187,7 @@ struct SimilarityHeatmapView: View {
         }
 
         let docNames = await MainActor.run {
-            Dictionary(uniqueKeysWithValues: ragService.documents.map { ($0.id, $0.filename) })
+            Dictionary(ragService.documents.map { ($0.id, $0.filename) }, uniquingKeysWith: { first, _ in first })
         }
         let seed = VisualizationChunkSampler.seed(for: containerService.activeContainerId) ^ refreshNonce
         let sample = VisualizationChunkSampler.sampleChunks(

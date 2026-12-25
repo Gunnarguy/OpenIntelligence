@@ -12,7 +12,7 @@ struct TermsOfServiceView: View {
                         .font(.largeTitle.weight(.bold))
                         .padding(.bottom, DSSpacing.sm)
 
-                    Text("Last updated: February 28, 2026")
+                    Text("Last updated: December 24, 2026")
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
@@ -24,13 +24,13 @@ By accessing or using OpenIntelligence ("the App"), you agree to be bound by the
 """)
 
                         section(title: "2. Service Description", content: """
-OpenIntelligence provides privacy-first document retrieval and AI-powered question answering. The App processes your documents locally whenever possible, with any Apple-managed platform processing or other provider processing controlled by platform availability, user settings, and provider authorization where applicable.
+OpenIntelligence searches your documents and answers questions about them using AI. The App reads and searches your documents on your device whenever possible. Answers are written on your device, or on Apple Private Cloud Compute where it's available and you allow it.
 """)
 
                         section(title: "3. Subscriptions & Billing", content: """
     • **Free Tier**: 5 documents, 1 library, \(QuotaPolicy.freeEvidenceThreadLimit) conversations in each library, Standard and Deep Think access, Maximum mode limited to \(QuotaPolicy.freeMaximumModeDailyLimit) uses per day
-    • **Pro**: Monthly or annual subscription — up to 1,000 documents, 10 libraries, \(QuotaPolicy.proEvidenceThreadLimit) conversations in each library, watched folders, unlimited Maximum mode
-    • **Lifetime**: One-time purchase — unlimited documents, 20 libraries, unlimited conversations in each library, watched folders, unlimited Maximum mode
+    • **Pro**: Monthly or annual subscription with up to 1,000 documents, 10 libraries, \(QuotaPolicy.proEvidenceThreadLimit) conversations in each library, watched folders, unlimited Maximum mode
+    • **Lifetime**: One-time purchase with unlimited documents, 20 libraries, unlimited conversations in each library, watched folders, unlimited Maximum mode
     • **Grandfathered Paid Access**: Prior paid purchases, including legacy document packs, may be treated as Lifetime access in-app
     • **Legacy Document Packs**: Document packs are no longer sold in-app
 
@@ -38,9 +38,10 @@ OpenIntelligence provides privacy-first document retrieval and AI-powered questi
     """)
 
                         section(title: "4. Privacy & Data Processing", content: """
-• Documents are processed on-device by default
-• Cloud processing requires explicit consent for each provider
-• We do not sell or share your personal data with third parties
+• Documents are processed on your device by default
+• Answers, and the steps behind them, use Apple Private Cloud Compute only if you allow it
+• Libraries set to iCloud Sync are copied to your iCloud
+• The developer does not sell or share your personal data with third parties
 • See Privacy Policy for detailed data handling practices
 • You retain all rights to your uploaded documents
 """)
@@ -59,19 +60,19 @@ You agree not to:
 """)
 
                         section(title: "7. Intellectual Property", content: """
-OpenIntelligence and its content are owned by the developer. You retain ownership of your uploaded documents. By using the App, you grant us a limited license to process your documents solely to provide the service.
+OpenIntelligence and its content are owned by the developer. You retain ownership of your uploaded documents. By using the App, you grant the developer a limited license to process your documents solely to provide the service.
 """)
 
                         section(title: "8. Disclaimer of Warranties", content: """
-THE APP IS PROVIDED "AS IS" WITHOUT WARRANTIES OF ANY KIND. We do not guarantee that the App will be error-free, secure, or always available. AI-generated responses may contain inaccuracies.
+THE APP IS PROVIDED "AS IS" WITHOUT WARRANTIES OF ANY KIND. The developer does not guarantee that the App will be error-free, secure, or always available. AI-generated responses may contain inaccuracies.
 """)
 
                         section(title: "9. Limitation of Liability", content: """
-To the maximum extent permitted by law, we shall not be liable for any indirect, incidental, special, or consequential damages arising from your use of the App.
+To the maximum extent permitted by law, the developer shall not be liable for any indirect, incidental, special, or consequential damages arising from your use of the App.
 """)
 
                         section(title: "10. Changes to Terms", content: """
-We reserve the right to modify these Terms at any time. Continued use after changes constitutes acceptance. Major changes will be announced within the App.
+The developer reserves the right to modify these Terms at any time. Continued use after changes constitutes acceptance. Major changes will be announced within the App.
 """)
 
                         section(title: "11. Governing Law", content: """
@@ -79,7 +80,7 @@ These Terms are governed by the laws of the United States. Disputes shall be res
 """)
 
                         section(title: "12. Contact", content: """
-For questions about these Terms, please contact us:
+For questions about these Terms, contact the developer:
 • Email: Gunnarguy@me.com
 • Website: https://gunndamental.com/openintelligence/
 """)

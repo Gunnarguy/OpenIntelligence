@@ -426,9 +426,10 @@ class HybridSearchService {
         let decayCeiling = 0.50  // hit rate at which boost reaches zero
         let totalChunks = Double(results.count)
         var discriminativeKeywords: [(keyword: String, scaleFactor: Double)] = []
+        let comparable = Self.comparableText(for: queryKeywords)
 
         for keyword in queryKeywords {
-            let hitCount = results.filter { $0.chunk.content.lowercased().contains(keyword) }.count
+            let hitCount = results.filter { comparable($0.chunk.content).contains(keyword) }.count
             let hitRate = Double(hitCount) / totalChunks
             let scaleFactor = max(0.0, 1.0 - (hitRate / decayCeiling))
             if scaleFactor > 0.0 {
@@ -447,7 +448,7 @@ class HybridSearchService {
         var boostedCount = 0
 
         for result in results {
-            let contentLower = result.chunk.content.lowercased()
+            let contentLower = comparable(result.chunk.content)
             var weightedMatchScore = 0.0
 
             for (keyword, scaleFactor) in discriminativeKeywords {
@@ -699,13 +700,20 @@ class HybridSearchService {
             "work", "come", "thing", "about", "much", "many", "way", "long"
         ]
 
-        let tokens = tokenize(query)
+        let tokens = tokenize(KeywordText.plainDigits(query))
         var seen = Set<String>()
         let important = tokens.filter { token in
-            token.count >= 3 && !stopwords.contains(token) && seen.insert(token).inserted
+            KeywordText.isLongEnough(token) && !stopwords.contains(token) && seen.insert(token).inserted
         }
 
         return important
+    }
+
+    /// How a passage is read when a question's words are looked for in it: in lowercase, and with small digits as plain
+    /// ones where a word can have them, so CO2 is found in "CO₂" (5.9.1).
+    private static func comparableText(for words: some Sequence<String>) -> (String) -> String {
+        let readsSmallDigits = words.contains(where: KeywordText.canHaveSmallDigits)
+        return { readsSmallDigits ? KeywordText.plainDigits($0.lowercased()) : $0.lowercased() }
     }
 
     /// Determines whether lexical recall should run and how many candidates to fetch.
@@ -745,10 +753,11 @@ class HybridSearchService {
         cachedChunks: [DocumentChunk]? = nil,
         isOverviewQuery: Bool = false
     ) async throws -> [RetrievedChunk] {
-        let queryTerms = tokenize(query).filter { $0.count > 2 }
+        let queryLower = KeywordText.plainDigits(query.lowercased())
+        let queryTerms = tokenize(queryLower).filter(KeywordText.isLongEnough)
         guard !queryTerms.isEmpty, maxCandidates > 0 else { return [] }
 
-        let queryLower = query.lowercased()
+        let comparable = Self.comparableText(for: queryTerms)
         let digitTerms = queryLower.split(whereSeparator: { !$0.isNumber }).map(String.init)
         let requiresDigits = !digitTerms.isEmpty
         let queryNorm = computeNorm(embedding)
@@ -770,7 +779,7 @@ class HybridSearchService {
         for chunk in allChunks {
             if matched.count >= maxCandidates { break }
 
-            let contentLower = chunk.content.lowercased()
+            let contentLower = comparable(chunk.content)
             if requiresDigits {
                 let hasDigitMatch = digitTerms.contains(where: { contentLower.contains($0) })
                 if !hasDigitMatch { continue }
@@ -960,7 +969,10 @@ class HybridSearchService {
             }
         }
 
-        let terms = Set((tokenize(query) + tokenize(boostQuery)).filter { $0.count > 2 })
+        let terms = Set(
+            (tokenize(KeywordText.plainDigits(query)) + tokenize(KeywordText.plainDigits(boostQuery)))
+                .filter(KeywordText.isLongEnough))
+        let comparable = Self.comparableText(for: terms)
         var comparedByVector = 0
         var scored: [RetrievedChunk] = []
         scored.reserveCapacity(candidates.count)
@@ -975,7 +987,7 @@ class HybridSearchService {
             }
             var keyword: Float = 0
             if !terms.isEmpty {
-                let content = chunk.content.lowercased()
+                let content = comparable(chunk.content)
                 keyword = Float(terms.reduce(0) { $0 + (content.contains($1) ? 1 : 0) }) / Float(terms.count)
             }
             scored.append(

@@ -165,7 +165,7 @@ enum LibraryIconSuggestionService {
                 return ["graduationcap.fill", "book.fill", "text.book.closed.fill", "pencil.and.ruler.fill",
                         "backpack.fill", "studentdesk", "person.crop.rectangle.stack.fill"]
             case .science:
-                return ["atom", "testtube.2", "flask.fill", "microscope", "function", "waveform",
+                return ["atom", "testtube.2", "flask.fill", "cross.vial", "function", "waveform",
                         "chart.xyaxis.line", "brain.head.profile"]
             case .cooking:
                 return ["frying.pan.fill", "fork.knife", "flame.fill", "birthday.cake.fill",
@@ -193,13 +193,13 @@ enum LibraryIconSuggestionService {
                         "chart.line.uptrend.xyaxis", "doc.richtext.fill", "calendar"]
             case .engineering:
                 return ["gearshape.2.fill", "ruler.fill", "wrench.adjustable.fill", "hammer.fill",
-                        "screwdriver.fill", "level.fill", "measuring.tape"]
+                        "screwdriver.fill", "level.fill"]
             case .aviation:
                 return ["airplane", "airplane.circle.fill", "airplane.departure", "paperplane.fill",
                         "cloud.fill", "location.north.fill", "gauge.with.needle.fill"]
             case .maritime:
-                return ["ferry.fill", "sailboat.fill", "water.waves", "anchor.circle.fill",
-                        "scope", "compass.drawing", "wave.3.right"]
+                return ["ferry.fill", "sailboat.fill", "water.waves", "scope", "compass.drawing",
+                        "wave.3.right"]
             case .military:
                 return ["shield.fill", "target", "flag.fill", "star.circle.fill", "medal.fill",
                         "person.badge.shield.checkmark.fill", "map.fill"]
@@ -260,8 +260,11 @@ enum LibraryIconSuggestionService {
         documentNames: [String],
         sampleContent: String? = nil
     ) -> ContentDomain {
-        // Combine all text for analysis
-        let combinedText = (documentNames.joined(separator: " ") + " " + (sampleContent ?? "")).lowercased()
+        // Combine all text for analysis, as whole words. Searching inside words, a "Report" held a "port" and a
+        // "Certificate" a "cat", so either was offered the wrong subject's icons (2026-12-24).
+        let foundWords = words(in: documentNames.joined(separator: " ") + " " + (sampleContent ?? ""))
+        let wordSet = Set(foundWords)
+        let combinedText = " " + foundWords.joined(separator: " ") + " "
 
         // Score each domain by keyword matches
         var domainScores: [(domain: ContentDomain, score: Int)] = []
@@ -269,7 +272,11 @@ enum LibraryIconSuggestionService {
         for domain in ContentDomain.allCases where domain != .general {
             var score = 0
             for keyword in domain.keywords {
-                if combinedText.contains(keyword.lowercased()) {
+                let isFound =
+                    keyword.allSatisfy(\.isLetter)
+                    ? forms(of: keyword).contains(where: wordSet.contains)
+                    : forms(of: words(in: keyword).joined(separator: " ")).contains { combinedText.contains(" \($0) ") }
+                if isFound {
                     // Weight longer keywords higher (more specific)
                     score += keyword.count > 6 ? 3 : (keyword.count > 4 ? 2 : 1)
                 }
@@ -282,6 +289,31 @@ enum LibraryIconSuggestionService {
         // Return highest scoring domain, or general if no matches
         domainScores.sort { $0.score > $1.score }
         return domainScores.first?.domain ?? .general
+    }
+
+    /// The words of a text in lower case, split at anything that isn't a letter and inside a name such as "TaxReturn".
+    private static func words(in text: String) -> [String] {
+        var words: [String] = []
+        var word = ""
+        var followsLowercase = false
+        for character in text {
+            if !word.isEmpty, !character.isLetter || (character.isUppercase && followsLowercase) {
+                words.append(word)
+                word = ""
+            }
+            if character.isLetter { word += character.lowercased() }
+            followsLowercase = character.isLowercase
+        }
+        if !word.isEmpty { words.append(word) }
+        return words
+    }
+
+    /// A keyword and its plurals. "es" only where a plural takes it: on every keyword it made other words, such as
+    /// "cares" from "car" (2026-12-24).
+    private static func forms(of keyword: String) -> [String] {
+        let takesES = ["s", "x", "z", "ch", "sh"].contains { keyword.hasSuffix($0) }
+        return [keyword, keyword + (takesES ? "es" : "s")]
+            + (keyword.hasSuffix("y") ? [String(keyword.dropLast()) + "ies"] : [])
     }
 
     /// Get all available icons for a detected domain (for picker pre-selection)

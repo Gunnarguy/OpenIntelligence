@@ -77,6 +77,7 @@ extension DocumentProcessor {
     /// second pass to verify, a third for the log's maximum), in one stretch on the main actor.
     /// The loop lets the main actor go every `tokenizerCallsBetweenYields` chunks.
     func enforceTokenLimitOnChunks(_ chunks: [ProcessedChunk]) async -> [ProcessedChunk] {
+        await waitForTokenizer()
         var validatedChunks: [ProcessedChunk] = []
         validatedChunks.reserveCapacity(chunks.count)
         var splitCount = 0
@@ -576,6 +577,27 @@ extension DocumentProcessor {
         return fullText
     }
 
+    /// Whether reading a PDF gave no text and nothing else that can be stored.
+    static func hasNothingToRead(text: String, elements: [StructuredElementWrapper]) -> Bool {
+        elements.isEmpty
+            && text.replacingOccurrences(of: pageBreakSentinel, with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Whether a listed document had words before its rebuild. A PDF that nothing could be read in was listed with none,
+    /// and one empty passage. A rebuild says so (`processDocument(replacesReadableText:)`), and reading nothing then fails.
+    static func hadReadableText(_ listed: Document?) -> Bool {
+        guard let listed else { return false }
+        return (listed.processingMetadata?.totalWords ?? 0) > 0 || listed.totalChunks > 1
+    }
+
+    /// A page's size as it is shown. `bounds(for:)` is in the page's own space, before its /Rotate, so a page turned by
+    /// 90 or 270 degrees was drawn on a canvas of the wrong shape and lost about half of itself (2026-12-24).
+    nonisolated static func displaySize(of page: PDFPage, box: PDFDisplayBox) -> CGSize {
+        let size = page.bounds(for: box).size
+        return page.rotation % 180 == 0 ? size : CGSize(width: size.height, height: size.width)
+    }
+
     /// Render a PDF page as a high-resolution image for OCR processing
     /// Uses 5x scale (360 DPI) for maximum Vision OCR accuracy
     /// Higher DPI captures fine text, small labels, and low-quality scans better
@@ -583,25 +605,21 @@ extension DocumentProcessor {
     /// GPU-accelerated when DeviceCapabilityService.useGPUForPDFRendering is enabled
     ///
     /// ROTATION HANDLING: PDF pages can have /Rotate flags (90°, 180°, 270°).
-    /// We use .cropBox which returns dimensions in the page's display orientation,
-    /// and PDFPage.draw() automatically applies the rotation transform.
+    /// PDFPage.draw() applies the rotation, and the canvas takes the page's size as it is shown (`displaySize`).
     func renderPDFPageAsImage(page: PDFPage, scale: CGFloat = 5.0) -> CIImage? {
-        // Use .cropBox instead of .mediaBox — cropBox respects the page's /Rotate flag
-        // and returns dimensions in the correct display orientation.
-        // For a portrait page rotated 90° to landscape, cropBox gives landscape dimensions.
-        let pageBounds = page.bounds(for: .cropBox)
+        let pageSize = Self.displaySize(of: page, box: .cropBox)
 
         // Scale up for maximum OCR accuracy - Vision needs high DPI images
         // PDF pages are typically 72 DPI, so 5x = 360 DPI (maximum quality for text recognition)
         // This captures fine print, subscripts, small labels that 216 DPI misses
         let scaledSize = CGSize(
-            width: pageBounds.size.width * scale,
-            height: pageBounds.size.height * scale
+            width: pageSize.width * scale,
+            height: pageSize.height * scale
         )
 
         let pageRotation = page.rotation
         if pageRotation != 0 {
-            Log.info("[DocumentProcessor] PDF page has rotation=\(pageRotation)° — using cropBox for correct orientation", category: .ingestion)
+            Log.info("[DocumentProcessor] PDF page has rotation=\(pageRotation)°, drawn as it is shown", category: .ingestion)
         }
 
         // Per-page render timing. This measurement was missing when a 210-page PDF took five
@@ -644,10 +662,10 @@ extension DocumentProcessor {
             ctx.scaleBy(x: scale, y: scale)
 
             // Flip Y-axis: UIKit has origin at top-left, PDF at bottom-left
-            ctx.translateBy(x: 0, y: pageBounds.size.height)
+            ctx.translateBy(x: 0, y: pageSize.height)
             ctx.scaleBy(x: 1.0, y: -1.0)
 
-            // PDFPage.draw(with:to:) handles /Rotate internally when using .cropBox
+            // PDFPage.draw(with:to:) handles /Rotate internally
             page.draw(with: .cropBox, to: ctx)
 
             ctx.restoreGState()
@@ -708,7 +726,7 @@ extension DocumentProcessor {
 
         bitmapContext.saveGState()
         bitmapContext.scaleBy(x: scale, y: scale)
-        // PDFPage.draw(with:to:) handles /Rotate internally when using .cropBox
+        // PDFPage.draw(with:to:) handles /Rotate internally
         page.draw(with: .cropBox, to: bitmapContext)
         bitmapContext.restoreGState()
 

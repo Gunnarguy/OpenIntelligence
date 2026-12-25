@@ -68,11 +68,13 @@ enum EvidenceScoringPolicyService {
     ]
 
     nonisolated private static let stateIndicatorTerms = [
-        "light", "lights", "indicator", "indicators", "led", "status", "signal"
+        "light", "lights", "headlight", "taillight", "backlight", "flashlight", "spotlight", "indicator", "indicators",
+        "led", "status", "signal"
     ]
 
     nonisolated private static let stateTerms = [
-        "solid", "flashing", "flash", "blink", "blinking", "steady", "pulsing", "rapid", "slow"
+        "solid", "flashing", "flash", "flashed", "blink", "blinking", "blinked", "steady", "pulsing", "rapid", "rapidly",
+        "slow", "slowly"
     ]
 
     nonisolated private static let stateColors = [
@@ -83,10 +85,18 @@ enum EvidenceScoringPolicyService {
         forceExtractiveAttempt ? 0.90 : 0.82
     }
 
+    /// Whether the text holds one of the words, whole or in the plural. As parts of words, "led" matched "cancelled"
+    /// and "light" matched "flight", so ordinary questions were searched as questions about a light (found 2026-12-24).
+    nonisolated static func containsWord(_ words: [String], in text: String) -> Bool {
+        words.contains { word in
+            text.range(of: #"\b\#(word)(?:e?s)?\b"#, options: [.regularExpression, .caseInsensitive]) != nil
+        }
+    }
+
     nonisolated static func isStateLookupQuery(_ query: String) -> Bool {
         let lower = query.lowercased()
-        let hasIndicatorTerm = stateIndicatorTerms.contains { lower.contains($0) }
-        let hasStateTerm = stateTerms.contains { lower.contains($0) }
+        let hasIndicatorTerm = containsWord(stateIndicatorTerms, in: lower)
+        let hasStateTerm = containsWord(stateTerms, in: lower)
         let hasColor = stateColors.contains { color in
             lower.range(of: #"\b\#(color)\b"#, options: .regularExpression) != nil
         }

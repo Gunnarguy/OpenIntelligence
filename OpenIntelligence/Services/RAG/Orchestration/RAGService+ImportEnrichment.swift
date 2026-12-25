@@ -28,6 +28,10 @@ extension RAGService {
     /// content tags and the suggested questions. None of it is needed to search or answer from the
     /// document. Through 5.6 the overview and the tags ran before the save, so iOS ending a background
     /// import during them stopped it before its document was recorded.
+    /// - Parameter hasOverview: whether the document's overview is stored already, from a run the app's end cut short.
+    ///   Another one would be a second passage saying the same (2026-12-24).
+    /// - Returns: false when leaving the app interrupted it. The document is on the waiting list then.
+    @discardableResult
     func enrichImportedDocument(
         _ document: Document,
         chunks documentChunks: [DocumentChunk],
@@ -36,9 +40,15 @@ extension RAGService {
         db: VectorDatabase,
         context: IngestionContext,
         trackingId: UUID?,
-        containerId activeContainerId: UUID
-    ) async {
+        containerId activeContainerId: UUID,
+        hasOverview: Bool = false
+    ) async -> Bool {
         let filename = document.filename
+        // iOS refuses the model to an app that isn't in front, and what stands in for its overview is the document's
+        // first words. Through 5.9 leaving the app during it left the document with those for good (2026-12-24).
+        _ = Self.backgroundVisitCounting
+        let visits = Self.backgroundVisits
+        func wasInterrupted() -> Bool { Self.appIsInBackground || Self.backgroundVisits != visits }
         let chunkTexts = documentChunks.map(\.content)
 
         // Step 4.5: Generate document summary (RAPTOR-lite)
@@ -60,13 +70,15 @@ extension RAGService {
             await MainActor.run { self.settingsStore?.enableDocumentSummaries ?? true }
             && context != .onboarding
 
-        if summariesEnabled {
+        if hasOverview {
+            Log.debug("[RAGService] '\(filename)' has its overview already", category: .ingestion)
+        } else if summariesEnabled {
             await MainActor.run {
                 updateIngestionItem(
                     id: trackingId,
                     filename: filename,
                     stage: .storing,
-                    detail: "Optimizing overview...",
+                    detail: "Writing the overview...",
                     progress: 0.98
                 )
             }
@@ -79,6 +91,11 @@ extension RAGService {
                     embeddingService: containerEmbeddingService,
                     embeddingTranslationTarget: translationTargetLanguage(for: container)
                 )
+
+                if wasInterrupted() {
+                    Self.deferEnrichment(of: document.id, in: activeContainerId)
+                    return false
+                }
 
                 // The overview takes up to 12 s to write, and the document can be deleted meanwhile
                 // (`enrichmentTargetState`, 5.7).
@@ -137,7 +154,7 @@ extension RAGService {
         }
 
 
-        // Step 5: Generate content tags using Apple's content tagging model (iOS 26+)
+        // Step 5: Generate content tags using Apple's on-device model (iOS 26+)
         await MainActor.run {
             updateIngestionItem(
                 id: trackingId,
@@ -176,6 +193,10 @@ extension RAGService {
                     }
                 } catch {
                     Log.warning("[RAGService] Content tagging failed for \(filename): \(error)", category: .llm)
+                    if wasInterrupted() {
+                        Self.deferEnrichment(of: document.id, in: activeContainerId)
+                        return false
+                    }
                 }
             }
         }
@@ -216,16 +237,21 @@ extension RAGService {
             Log.info(
                 "[RAGService] No suggested questions for '\(filename)': the document was deleted after its import",
                 category: .ingestion)
-            return
+            return true
         }
-        await SuggestedQuestionsService.shared.generateQuestionsForIngestedDocument(
-            document,
-            chunks: documentChunks,
-            in: activeContainerId
-        )
+        // A file 5.9 read in pieces has its questions already, and so has one whose run the app's end cut short.
+        let questions = await SuggestedQuestionsService.shared.loadQuestionBank(for: activeContainerId)
+        if !questions.contains(where: { $0.relevantDocumentIds?.contains(document.id) == true }) {
+            await SuggestedQuestionsService.shared.generateQuestionsForIngestedDocument(
+                document,
+                chunks: documentChunks,
+                in: activeContainerId
+            )
+        }
         if await enrichmentTargetState(document.id) == .removalStarted {
             await SuggestedQuestionsService.shared.removeQuestions(for: document.id, in: activeContainerId)
         }
+        return true
     }
 
     /// Where a document stands for the model work that follows its import (5.7), which takes seconds per step:
@@ -240,12 +266,7 @@ extension RAGService {
     enum EnrichmentTargetState: Equatable { case listed, unlisted, removalStarted }
 
     private func enrichmentTargetState(_ id: UUID) async -> EnrichmentTargetState {
-        let url = AppSupportPaths.baseDir().appendingPathComponent("deleted_documents.json")
-        if let data = try? Data(contentsOf: url), let ids = try? JSONDecoder().decode([String].self, from: data),
-            ids.contains(id.uuidString)
-        {
-            return .removalStarted
-        }
+        if Self.isRecordedAsDeleted(id) { return .removalStarted }
         let listed = await MainActor.run { self.documents.contains { $0.id == id } || self.isRemovalPending(id) }
         return listed ? .listed : .unlisted
     }
@@ -299,62 +320,277 @@ extension RAGService {
         #endif
     }
 
+    /// How often the app has gone to the background, so model work can tell that it was interrupted after it is back.
+    @MainActor private static var backgroundVisits = 0
+    @MainActor private static let backgroundVisitCounting: Void = {
+        #if canImport(UIKit)
+            _ = NotificationCenter.default.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+            ) { _ in
+                MainActor.assumeIsolated { RAGService.backgroundVisits += 1 }
+            }
+        #endif
+    }()
+
+    /// Whether Apple's model is still downloading, so the work that needs it waits instead of being done without it.
+    /// Never when Apple Intelligence is off or the device can't run it: that work would wait for good. Never in the
+    /// Simulator, whose tests wait for the list to empty.
+    @MainActor static var appleModelIsOnItsWay: Bool {
+        #if canImport(FoundationModels) && !targetEnvironment(simulator)
+            if #available(iOS 26.0, *), case .unavailable(.modelNotReady) = SystemLanguageModel.default.availability {
+                return true
+            }
+        #endif
+        return false
+    }
+
+    /// How many waiting documents a run may do before it holds off: none on a hot device, three in Low Power Mode or
+    /// when the system asks apps for less, nil for no limit. A large import leaves hundreds, up to 40 s of model work
+    /// each, and through 5.9 nothing on the way looked (2026-12-24).
+    nonisolated static func waitingWorkAllowed(
+        thermalState: ProcessInfo.ThermalState, lowPowerMode: Bool, systemAsksForLess: Bool
+    ) -> Int? {
+        if thermalState == .serious || thermalState == .critical { return 0 }
+        return lowPowerMode || systemAsksForLess ? 3 : nil
+    }
+
+    nonisolated private static var waitingWorkAllowedNow: Int? {
+        waitingWorkAllowed(
+            thermalState: ProcessInfo.processInfo.thermalState,
+            lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
+            systemAsksForLess: SystemResourceAdvice.prefersReducedUsage)
+    }
+
+    @MainActor private static var waitingWorkResumes: Task<Void, Never>?
+
+    /// Goes on with the waiting work once nothing holds it off any more, or once Apple's model has downloaded. The app
+    /// coming to the front and an import's end start it too.
+    @MainActor
+    private func resumeWaitingWorkWhenAllowed() {
+        guard Self.waitingWorkResumes == nil else { return }
+        Self.waitingWorkResumes = Task { @MainActor [weak self] in
+            if Self.appleModelIsOnItsWay {
+                while Self.appleModelIsOnItsWay { try? await Task.sleep(for: .seconds(60)) }
+            } else {
+                while Self.waitingWorkAllowedNow != nil { try? await Task.sleep(for: .seconds(60)) }
+            }
+            Self.waitingWorkResumes = nil
+            // A Shortcut's engine can be gone by now; the app's goes on with it then.
+            (self ?? Self.activePresentedInstance)?.runDeferredEnrichmentsIfNeeded()
+        }
+    }
+
     /// Documents whose overview, tags and suggested questions wait for the app to be in front (5.7),
-    /// each as "<library id> <document id>".
+    /// each as "<library id> <document id>", with "pieces" after them for a file read in pieces (5.9.1).
     nonisolated static let deferredEnrichmentKey = "deferredDocumentEnrichment"
 
-    nonisolated static func deferredEnrichments(defaults: UserDefaults = .standard) -> [(document: UUID, library: UUID)] {
+    nonisolated static func deferredEnrichments(
+        defaults: UserDefaults = .standard
+    ) -> [(document: UUID, library: UUID, readInPieces: Bool)] {
         (defaults.stringArray(forKey: deferredEnrichmentKey) ?? []).compactMap { entry in
             let parts = entry.split(separator: " ")
-            guard parts.count == 2, let library = UUID(uuidString: String(parts[0])),
+            guard (2...3).contains(parts.count), let library = UUID(uuidString: String(parts[0])),
                 let document = UUID(uuidString: String(parts[1]))
             else { return nil }
-            return (document, library)
+            return (document, library, parts.count == 3)
         }
     }
 
+    /// - Parameter readInPieces: the file was too large to read at once, and so are its passages: the work reads a
+    ///   sample of them, and learns the word lists a file read whole teaches as it is stored.
     nonisolated static func deferEnrichment(
-        of document: UUID, in library: UUID, defaults: UserDefaults = .standard
+        of document: UUID, in library: UUID, readInPieces: Bool = false, defaults: UserDefaults = .standard
     ) {
         let entry = "\(library.uuidString) \(document.uuidString)"
+        let marked = readInPieces ? entry + " pieces" : entry
         var entries = defaults.stringArray(forKey: deferredEnrichmentKey) ?? []
-        guard !entries.contains(entry) else { return }
-        entries.append(entry)
-        defaults.set(entries, forKey: deferredEnrichmentKey)
-    }
-
-    nonisolated static func finishDeferredEnrichment(of document: UUID, defaults: UserDefaults = .standard) {
-        let entries = (defaults.stringArray(forKey: deferredEnrichmentKey) ?? []).filter {
-            !$0.hasSuffix(document.uuidString)
+        if let waiting = entries.firstIndex(where: { $0.hasPrefix(entry) }) {
+            // Work that was interrupted waits again as what it was.
+            guard readInPieces, entries[waiting] != marked else { return }
+            entries[waiting] = marked
+        } else {
+            entries.append(marked)
         }
         defaults.set(entries, forKey: deferredEnrichmentKey)
     }
+
+    /// Takes a document whose work is done off the waiting list.
+    nonisolated static func finishDeferredEnrichment(of document: UUID, defaults: UserDefaults = .standard) {
+        if deferredEnrichments(defaults: defaults).contains(where: { $0.document == document && $0.readInPieces }) {
+            let done = defaults.stringArray(forKey: enrichedFromSampleKey) ?? []
+            if !done.contains(document.uuidString) {
+                defaults.set(done + [document.uuidString], forKey: enrichedFromSampleKey)
+            }
+        }
+        dropDeferredEnrichment(of: document, defaults: defaults)
+    }
+
+    /// Takes a document off the waiting list with nothing done for it, so one that comes back is listed again.
+    nonisolated static func dropDeferredEnrichment(of document: UUID, defaults: UserDefaults = .standard) {
+        let entries = (defaults.stringArray(forKey: deferredEnrichmentKey) ?? []).filter {
+            !$0.contains(document.uuidString)
+        }
+        defaults.set(entries, forKey: deferredEnrichmentKey)
+    }
+
+    /// Documents read in pieces whose waiting work is done on this device.
+    nonisolated static let enrichedFromSampleKey = "documentsEnrichedFromSample"
+
+    /// Puts files read in pieces that never got an overview or tags on the waiting list. Through 5.9 none did, and
+    /// importing one again gave it none either. They are the documents with no processing details: only a file read
+    /// whole has those.
+    @MainActor
+    func deferEnrichmentMissedByFilesReadInPieces(defaults: UserDefaults = .standard) {
+        let done = Set(defaults.stringArray(forKey: Self.enrichedFromSampleKey) ?? [])
+        forgetDeletedDocuments(amongDone: done, defaults: defaults)
+        for document in documents
+        where document.processingMetadata == nil && document.contentTags == nil && document.totalChunks > 0
+            && !done.contains(document.id.uuidString)
+        {
+            // One whose record isn't saved yet waits for that (`finishImports`).
+            guard let library = document.containerId, containerService.containers.contains(where: { $0.id == library }),
+                !Self.documentsNotRecorded.contains(document.id), !isAppGuide(document)
+            else { continue }
+            Self.deferEnrichment(of: document.id, in: library, readInPieces: true, defaults: defaults)
+        }
+    }
+
+    /// Takes deleted documents off the list of those done. Only one recorded as deleted: another that isn't listed now
+    /// can come back, as from another device.
+    @MainActor
+    private func forgetDeletedDocuments(amongDone done: Set<String>, defaults: UserDefaults) {
+        let unlisted = done.subtracting(documents.map(\.id.uuidString))
+        let deleted = unlisted.filter { entry in
+            guard let id = UUID(uuidString: entry) else { return true }
+            return !isRemovalPending(id) && Self.isRecordedAsDeleted(id)
+        }
+        guard !deleted.isEmpty else { return }
+        let kept = (defaults.stringArray(forKey: Self.enrichedFromSampleKey) ?? []).filter { !deleted.contains($0) }
+        defaults.set(kept, forKey: Self.enrichedFromSampleKey)
+    }
+
+    /// The most passages of a file read in pieces that its overview, tags, questions and word lists are made from. The
+    /// overview reads 5,500 characters and the questions 12 passages, so more would only teach more words.
+    nonisolated static let enrichmentSampleLimit = 400
+
+    /// Which of `count` passages that sample is: spread evenly, the first and the last among them, since an overview is
+    /// written from a document's opening, its end and the fullest passages between.
+    nonisolated static func enrichmentSampleIndices(count: Int, limit: Int) -> [Int] {
+        guard count > limit, limit > 1 else { return Array(0..<max(0, count)) }
+        return evenSampleIndices(count: count - 1, limit: limit - 1) + [count - 1]
+    }
+
+    /// A document's own passages in order, `limit` of them at most, and whether its overview is stored. The sample is
+    /// picked from the store's records, which hold no text, so only the passages in it are read.
+    static func passagesToEnrich(
+        of document: UUID, in store: VectorDatabase, limit: Int = .max
+    ) async throws -> (passages: [DocumentChunk], hasOverview: Bool) {
+        let records = try await store.passageRecords()
+        let (picked, hasOverview) = await pickPassages(of: document, from: records, limit: limit)
+        return (try await store.chunks(withIDs: picked), hasOverview)
+    }
+
+    /// On the concurrent pool: a library can hold 189,000 records, and the main actor draws the screen.
+    @concurrent
+    nonisolated private static func pickPassages(
+        of document: UUID, from library: [PassageRecord], limit: Int
+    ) async -> (ids: [UUID], hasOverview: Bool) {
+        let records = library.filter { $0.documentId == document }
+        let own = records.filter { !$0.abstractionLevel.isSummary }.sorted { $0.chunkIndex < $1.chunkIndex }
+        let picked = enrichmentSampleIndices(count: own.count, limit: limit).map { own[$0].id }
+        return (picked, own.count < records.count)
+    }
+
+    /// Teaches the library's vocabulary and the names list the words of a file read in pieces, from its sample.
+    @MainActor
+    private func learnWords(of document: Document, in library: UUID, from passages: [DocumentChunk]) async {
+        // Deleted while its overview was written.
+        guard documents.contains(where: { $0.id == document.id }) || isRemovalPending(document.id) else { return }
+        let vocabulary = ContainerVocabularyService.shared
+        func listed() -> Set<UUID> { Set(documentsForContainer(library).map(\.id)) }
+        // From nothing: after a run the app's end cut short, every word would count twice.
+        await vocabulary.forget(document.id, containerId: library, listed: listed().union([document.id]))
+        for passage in passages {
+            await vocabulary.learnFromChunk(passage.content, documentId: document.id, containerId: library)
+        }
+        await vocabulary.documentIngested(document.id, containerId: library, listed: listed().union([document.id]))
+        if Self.isRecordedAsDeleted(document.id) {
+            await vocabulary.forget(document.id, containerId: library, listed: listed().subtracting([document.id]))
+        }
+        await keepNames(in: passages.map(\.content).joined(separator: " "), of: document.id)
+    }
+
+    /// Whether the saved list, or a save still to come, names a document this engine doesn't list: another engine in the
+    /// app imported it. A Shortcut has one of its own until the app's window opens, and its run dropped what the app
+    /// imported meanwhile as deleted, so those documents never got an overview or tags (found 2026-12-24).
+    @MainActor
+    func isListedByAnotherEngine(_ document: UUID) -> Bool {
+        if Self.documentsNotRecorded.contains(document) { return true }
+        guard FileManager.default.fileExists(atPath: documentsStorageURL.path) else { return false }
+        // A list that can't be read now may name it.
+        guard let saved = try? Data(contentsOf: documentsStorageURL) else { return true }
+        return saved.range(of: Data(document.uuidString.utf8)) != nil
+    }
+
+    /// Whether a rebuild has a document in hand. It writes the same files as this work, and an import that ends beside it
+    /// clears `isProcessing`. The rebuild's end starts the waiting work.
+    @MainActor
+    private var rebuildIsInHand: Bool { ingestionItems.contains { Self.rebuildsInHand[$0.id] != nil } }
 
     /// Runs the model work background imports left for later, one document at a time, while the app
     /// is in front and no import is running (5.7). Called when the app comes to the front and when the
     /// import queue empties. A document deleted in the meantime is dropped from the list.
     @MainActor
     func runDeferredEnrichmentsIfNeeded() {
-        guard !deferredEnrichmentIsRunning, !isProcessing, !Self.appIsInBackground else { return }
-        let pending = Self.deferredEnrichments()
-        guard !pending.isEmpty else { return }
+        guard !deferredEnrichmentIsRunning, !isProcessing, !rebuildIsInHand, !Self.appIsInBackground,
+            // Until the documents are read none is listed, and every one waiting would be dropped as deleted.
+            hasLoadedDocumentsFromDisk
+        else { return }
+        deferEnrichmentMissedByFilesReadInPieces()
+        guard !Self.deferredEnrichments().isEmpty else { return }
+        guard !Self.appleModelIsOnItsWay else {
+            resumeWaitingWorkWhenAllowed()
+            return
+        }
         deferredEnrichmentIsRunning = true
         Task { @MainActor in
             defer {
                 deferredEnrichmentIsRunning = false
                 if !isProcessing { processingStatus = "" }
+                // The app's own engine could not start its run while this one held the flag. Not while this one imports:
+                // both would write the library's files, and the import's end comes back here.
+                if !isProcessing, let presented = Self.activePresentedInstance, presented !== self {
+                    presented.runDeferredEnrichmentsIfNeeded()
+                }
             }
-            for item in pending {
-                guard !Self.appIsInBackground, !isProcessing else { return }
+            // The list is read again each time: a file imported meanwhile is on it.
+            var tried: Set<UUID> = []
+            // Of those, the ones the model worked on. A phone in Low Power Mode does only so many.
+            var workedOn = 0
+            while let item = Self.deferredEnrichments().first(where: { !tried.contains($0.document) }) {
+                guard !Self.appIsInBackground, !isProcessing, !rebuildIsInHand else { return }
+                if let allowed = Self.waitingWorkAllowedNow, workedOn >= allowed {
+                    resumeWaitingWorkWhenAllowed()
+                    return
+                }
+                tried.insert(item.document)
                 guard let document = documents.first(where: { $0.id == item.document }) else {
-                    Self.finishDeferredEnrichment(of: item.document)
+                    // In its undo seconds it is not deleted yet.
+                    if isRemovalPending(item.document) || isListedByAnotherEngine(item.document) { continue }
+                    Self.dropDeferredEnrichment(of: item.document)
                     continue
                 }
                 let container = containerService.containers.first { $0.id == item.library }
                 guard let db = try? await dbForContainer(item.library),
-                    let stored = try? await db.chunks(forDocument: document.id), !stored.isEmpty
+                    let (chunks, hasOverview) = try? await Self.passagesToEnrich(
+                        of: document.id, in: db, limit: item.readInPieces ? Self.enrichmentSampleLimit : .max)
                 else { continue }
-                let chunks = stored.sorted { $0.metadata.chunkIndex < $1.metadata.chunkIndex }
+                guard Self.anyHasWords(chunks) else {
+                    // A scan 5.9 stored as blank passages. An overview of it would be made from little but the file's
+                    // name, and an answer could cite it. Passages that aren't here yet are waited for.
+                    if !chunks.isEmpty || document.totalChunks == 0 { Self.finishDeferredEnrichment(of: document.id) }
+                    continue
+                }
                 let service = EmbeddingService.forProvider(
                     id: container?.embeddingProviderId ?? "coreml_sentence_embedding",
                     targetDimension: container?.embeddingDim ?? 384,
@@ -362,12 +598,19 @@ extension RAGService {
                 Log.info(
                     "[RAGService] Adding the overview, tags and suggested questions that waited for '\(document.filename)'",
                     category: .ingestion)
+                workedOn += 1
                 let enrichmentStarted = Date()
                 VerificationJournal.record(
                     "import.deferredEnrichment", .started, ["document": VerificationJournal.anon(document.id)])
-                await enrichImportedDocument(
+                let finished = await enrichImportedDocument(
                     document, chunks: chunks, container: container, embeddingService: service, db: db,
-                    context: .userInitiated, trackingId: nil, containerId: item.library)
+                    context: .userInitiated, trackingId: nil, containerId: item.library,
+                    hasOverview: hasOverview)
+                guard finished else {
+                    tried.remove(item.document)
+                    continue
+                }
+                if item.readInPieces { await learnWords(of: document, in: item.library, from: chunks) }
                 Self.finishDeferredEnrichment(of: document.id)
                 VerificationJournal.record(
                     "import.deferredEnrichment", .ok, durationMs: Date().timeIntervalSince(enrichmentStarted) * 1000,

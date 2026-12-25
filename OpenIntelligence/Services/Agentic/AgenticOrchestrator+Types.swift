@@ -162,11 +162,8 @@ struct AgenticResult: Sendable {
     /// The run ended on a refusal it wrote itself (5.8): the not-found exit when the passages do not match the
     /// question. The answer is marked as a refusal (`RAGService.markingUngatedRefusal`) and never goes back into a prompt.
     var refused: Bool = false
-
-    /// Compressed summary of the reasoning chain (for UI display)
-    var reasoningSummary: String {
-        steps.map { "• \($0.type.rawValue): \($0.output.prefix(100))..." }.joined(separator: "\n")
-    }
+    /// No search found a passage (5.9.1), so the answer is Standard's refusal for that and no check runs on it.
+    var foundNothing: Bool = false
 }
 
 
@@ -174,20 +171,11 @@ struct AgenticResult: Sendable {
 
 enum AgenticError: LocalizedError {
     case serviceUnavailable
-    case maxStepsExceeded
-    case tokenLimitReached
-    case planningFailed
 
     var errorDescription: String? {
         switch self {
         case .serviceUnavailable:
             return "RAG service unavailable"
-        case .maxStepsExceeded:
-            return "Maximum reasoning steps exceeded"
-        case .tokenLimitReached:
-            return "Token limit reached across sessions"
-        case .planningFailed:
-            return "Failed to decompose query into sub-questions"
         }
     }
 }
@@ -233,14 +221,6 @@ struct ReasoningChainConfig: Sendable {
         sessionCount: 50,  // 50 × 4096 = 200K+ effective tokens
         maxContextPerSession: 3500,
         maxInsightLength: 3000  // Preserve maximum detail between sessions
-    )
-
-    /// Per-cluster config for multi-chain Maximum mode
-    /// Each cluster gets its own chain with focused context
-    nonisolated static let clusterChain = ReasoningChainConfig(
-        sessionCount: 8,  // 8 sessions per cluster
-        maxContextPerSession: 3200,
-        maxInsightLength: 2000
     )
 }
 

@@ -43,6 +43,13 @@ struct WatchedFolderSection: View {
                         Text(checked, style: .relative)
                     }
                 }
+                if !hasAccess {
+                    // The service checks no folder below Pro, and until 2026-12-24 nothing said so.
+                    Text("Watching is paused. It's part of Pro and Lifetime. What was imported stays in this library.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("See Plans", action: showPlans)
+                }
                 if let note = folder.note {
                     Text(note)
                         .font(.caption)
@@ -74,7 +81,7 @@ struct WatchedFolderSection: View {
             // `WatchedFolderService.macCheckInterval` (300 s), iPhone and iPad on opening the app, and `settle` never
             // removes a document because its file left the folder.
             Text(
-                "Pick a folder in Files, iCloud Drive included, and this library keeps up with it. Every file in it the app can read, subfolders too, is imported, and files you add later import by themselves. Change a file and the library swaps in the new version, so an older answer may not open the old one. Deleting a file from the folder leaves it in this library, and the app never changes or moves your files. A Mac checks every 5 minutes while the app is open; iPhone and iPad check each time you open the app, or when you tap Check Now. Pro and Lifetime."
+                "Pick a folder in Files, iCloud Drive included, and this library keeps up with it. Every file in it the app can read, subfolders too, is imported, and files you add later import by themselves. Change a file and the library swaps in the new version, so an older answer may not open the old one. Deleting a file from the folder leaves it in this library, and the app never changes or moves your files. A Mac checks every 5 minutes while the app is open, and iPhone and iPad check each time you open the app, or when you tap Check Now. Pro and Lifetime."
             )
         }
         .fileImporter(isPresented: $isChoosing, allowedContentTypes: [.folder]) { result in

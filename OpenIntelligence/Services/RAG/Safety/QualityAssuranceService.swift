@@ -256,8 +256,8 @@ actor QualityAssuranceService {
         ),
         QATestCase(
             id: "supported_file_formats",
-            query: "How many file formats does OpenIntelligence support?",
-            expectedAnswer: "50+ file formats across five categories",
+            query: "What kinds of files does OpenIntelligence read?",
+            expectedAnswer: "Documents, code, audio, video and images",
             expectedDocumentIds: ["openintelligenceproductguide"],
             answerType: .factoid,
             difficulty: .easy
@@ -265,7 +265,7 @@ actor QualityAssuranceService {
         QATestCase(
             id: "product_differentiation",
             query: "What four things make OpenIntelligence different from other AI tools?",
-            expectedAnswer: "Grounded retrieval, visible evidence, intelligent routing, and Apple-native AI",
+            expectedAnswer: "It answers from your library, shows the evidence, runs on your device, and uses Apple's frameworks",
             expectedDocumentIds: ["openintelligenceproductguide"],
             answerType: .list,
             difficulty: .easy

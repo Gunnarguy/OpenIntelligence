@@ -9,11 +9,14 @@
 //  (0x8BADF00D, scene-update watchdog, 10 s), stopped inside `coordinatedMergeData` from
 //  `WorkspaceSyncService+LibrarySync.swift:263`.
 //
-//  The test holds `containers.json` with another coordinator for 1.5 s, as iCloud does, runs a pass from the main
-//  actor and counts how often the main actor got to run meanwhile.
+//  The test holds `containers.json` with another coordinator, as iCloud does, runs a pass from the main actor, and lets
+//  the file go once the main actor has run five times meanwhile. A pass that holds the main thread never lets it, and the
+//  file is let go after 20 s instead. Until 2026-12-24 the hold was a fixed 1.5 s and the runs were counted, which a busy
+//  Mac failed with the pass where it belongs.
 //
 
 import XCTest
+import os
 
 @testable import OpenIntelligence
 
@@ -44,27 +47,26 @@ final class SyncPassOffMainThreadTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let service = WorkspaceSyncService(defaults: defaults)
 
-        // Another writer holds the file for 1.5 s.
+        // Another writer holds the file until the main actor has run five times, or for 20 s.
         let acquired = DispatchSemaphore(value: 0)
+        let ranFiveTimes = DispatchSemaphore(value: 0)
+        let letGo = OSAllocatedUnfairLock<(byTheMainActor: Bool, at: Date)?>(initialState: nil)
         Thread.detachNewThread {
             var error: NSError?
             NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: held, options: [], error: &error) { _ in
                 acquired.signal()
-                Thread.sleep(forTimeInterval: 1.5)
+                let inTime = ranFiveTimes.wait(timeout: .now() + 20) == .success
+                letGo.withLock { $0 = (inTime, Date()) }
             }
         }
         acquired.wait()
 
-        var ticks = 0
         let ticker = Task { @MainActor in
-            while !Task.isCancelled {
-                ticks += 1
-                try? await Task.sleep(for: .milliseconds(50))
-            }
+            for _ in 0..<5 { try? await Task.sleep(for: .milliseconds(50)) }
+            ranFiveTimes.signal()
         }
 
         let empty = WorkspaceInventory(containers: [], documents: [])
-        let started = Date()
         try await service.synchronizeConfiguredLibraries(
             localRoot: localRoot,
             sharedRoot: sharedRoot,
@@ -72,12 +74,11 @@ final class SyncPassOffMainThreadTests: XCTestCase {
             sharedInventory: empty,
             strategy: .mergeLibraries
         )
-        let waited = Date().timeIntervalSince(started)
+        let finished = Date()
         ticker.cancel()
 
-        XCTAssertGreaterThan(
-            waited, 1.0, "The pass should have waited for the held file; the test proves nothing otherwise.")
-        // Free, the Simulator gave 10 ticks in 1.36 s (its 50 ms sleeps run long); blocked, it gave 1 in 2.16 s.
-        XCTAssertGreaterThan(ticks, 4, "The main actor ran \(ticks) times while the pass waited \(waited) s.")
+        let release = try XCTUnwrap(letGo.withLock { $0 }, "The pass didn't wait for the held file; the test proves nothing.")
+        XCTAssertGreaterThanOrEqual(finished, release.at)
+        XCTAssertTrue(release.byTheMainActor, "The main actor did not run five times in the 20 s the pass waited.")
     }
 }

@@ -25,10 +25,10 @@ extension ContainerSettingsSheet {
             Toggle(isOn: $autoAdaptDimension) {
                 VStack(alignment: .leading, spacing: DSSpacing.xxs) {
                     Text("Auto Intelligence")
-                    // Corrected 2026-11-18: the pre-scan (`RAGService+Import.swift`, `prescanChunkingPlan`) picks the
-                    // strategy, the size and the overlap, and 260 is the highest target, not the longest chunk: the
-                    // chunker cuts at `safeMaxSize` (`SemanticChunker+Chunking.swift:412`).
-                    Text("Picks a splitting style, chunk size and overlap from the start of each file you add. Chunks aim for at most \(SemanticChunker.ChunkingConfig.maxTargetSize) words and are never longer than \(SemanticChunker.ChunkingConfig.safeMaxSize).")
+                    // Corrected 2026-12-24: the pre-scan (`prescanChunkingPlan`) picks the style, which sets the smallest
+                    // chunk and the topic splitting. Every size and overlap it plans is over the limits import cuts to,
+                    // so neither ever varied by file. A table is kept whole a little past `safeMaxSize`.
+                    Text("Picks a splitting style from the start of each file you add. Chunks aim for at most \(SemanticChunker.ChunkingConfig.maxTargetSize) words, repeat up to \(SemanticChunker.ChunkingConfig.maxOverlap), and, tables aside, are never longer than \(SemanticChunker.ChunkingConfig.safeMaxSize).")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -36,7 +36,8 @@ extension ContainerSettingsSheet {
 
             if autoAdaptDimension {
                 if let lastSelfTuneSummary {
-                    Label("Last tuned: \(lastSelfTuneSummary)", systemImage: "checkmark.circle.fill")
+                    // Saving a change here stamps this too, so it isn't always the app's own tuning.
+                    Label("Settings last changed: \(lastSelfTuneSummary)", systemImage: "checkmark.circle.fill")
                         .font(.caption)
                         .foregroundStyle(.green)
                 } else {
@@ -61,10 +62,10 @@ extension ContainerSettingsSheet {
                 SettingHelpCallout(
                     icon: "wand.and.stars",
                     title: "Auto-tuning active",
-                    description: "Auto Intelligence picks the splitting style, size and overlap. Chunks aim for at most \(SemanticChunker.ChunkingConfig.maxTargetSize) words and are never longer than \(SemanticChunker.ChunkingConfig.safeMaxSize). Turn it off to set the values yourself.",
+                    description: "Auto Intelligence picks the splitting style. Turn it off to pick the style, size and overlap yourself.",
                     bullets: activeIntelligenceReport?.chunking.rationales ?? [
                         "Current: \(chunkingStrategy.capitalized) strategy",
-                        "Window: \(targetWordWindow) words, Overlap: \(overlapWords) words",
+                        "Window: up to \(SemanticChunker.ChunkingConfig.maxTargetSize) words, Overlap: up to \(SemanticChunker.ChunkingConfig.maxOverlap) words",
                     ],
                     accent: .accentColor
                 )
@@ -72,30 +73,22 @@ extension ContainerSettingsSheet {
                 // Silicon-Native optimization info
                 siliconNativeChunkingInfo
             } else if !autoAdaptDimension {
-                // Says plainly that this section is optional and that the default is already
-                // per-file-type, because the failure mode here is a user changing it, getting
-                // worse retrieval, and concluding the app is bad.
+                // Says plainly that this section is optional, because the failure mode here is a user
+                // changing it, getting worse retrieval, and concluding the app is bad.
                 //
-                // The claim is checkable: `ChunkingConfig.recommended(for:)` switches on
-                // `DocumentType` and returns `.code` (180 words, 35 overlap, topic detection off,
-                // because source files have no prose transitions) for source files,
-                // `.technicalReference` (240/45) for PDFs, scans and CSV, `.narrative` for Office
-                // files and transcripts, and the balanced default for markdown and plain text.
-                // `DocumentProcessor` uses `chunkOverride?.targetWordWindow ?? baseConfig.targetSize`,
-                // so setting a value here replaces that per-type choice with one fixed number for
-                // every file type in this library. That is the actual cost, and it is what this
-                // copy describes. `ChunkingLimitsTests.testPerFileTypeDefaultsRemainDistinct`
-                // fails if those presets ever collapse into one, which would make this untrue.
+                // Corrected 2026-12-24: it said that left alone the app uses smaller chunks for code. Auto Intelligence's
+                // plan replaces the per-type presets of `ChunkingConfig.recommended(for:)`, and every plan ends at
+                // `maxTargetSize`, so what it picks per file is the style. A style set here is used for every file.
                 VStack(alignment: .leading, spacing: DSSpacing.xs) {
                     HStack(spacing: DSSpacing.xs) {
                         Image(systemName: "wrench.and.screwdriver")
                             .font(.caption)
-                        Text("ADVANCED. YOU DO NOT NEED TO CHANGE THIS")
+                        Text("Advanced. You don't need to change this")
                             .font(.caption.weight(.semibold))
                     }
                     .foregroundStyle(.orange)
 
-                    Text("Left alone, the app already picks a chunk size from the kind of file you imported: smaller for code, larger for reports and transcripts, and it skips prose based splitting on source files entirely. Setting a value here replaces that with one size for every file type in this library, which usually makes results worse rather than better. Changing it offers to re-chunk and re-index every document in the library.")
+                    Text("Auto Intelligence picks a splitting style from the text of each file you add. What you set here is used for every file in this library instead, which usually makes results worse rather than better. Changing it offers to re-chunk and re-index every document in the library.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -152,7 +145,7 @@ extension ContainerSettingsSheet {
                     // Corrected 2026-11-18: the target stops at `maxTargetSize` (260), and the chunker cuts every chunk
                     // at `safeMaxSize` (310) words (`SemanticChunker+Chunking.swift:412`), which with the ~30-word
                     // prefix is what the embedding model can take. The old line called 260 the model's limit.
-                    Text("Smaller = more precise matches, larger = more context per chunk. The target goes up to \(SemanticChunker.ChunkingConfig.maxTargetSize) words, and no chunk is longer than \(SemanticChunker.ChunkingConfig.safeMaxSize), which leaves room for the short label the embedding model reads with each one.")
+                    Text("Smaller = more precise matches, larger = more context per chunk. The target goes up to \(SemanticChunker.ChunkingConfig.maxTargetSize) words, and, tables aside, no chunk is longer than \(SemanticChunker.ChunkingConfig.safeMaxSize), which leaves room for the short label the embedding model reads with each one.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -211,7 +204,7 @@ extension ContainerSettingsSheet {
         case "densePrecision":
             return "A smaller minimum chunk, with topic splitting on and structure kept, for code, formulas or dense technical content. The sliders below set its size and overlap."
         case "elastic":
-            return "A larger minimum chunk, split at paragraph and section boundaries using Apple's sentence detection plus a fixed list of ten English transition phrases. It does not compare meaning between sentences, so the boundaries it finds are structural rather than semantic, and the phrase list is English only. The sliders below set its size and overlap."
+            return "A larger minimum chunk, split at paragraph and section boundaries using Apple's sentence detection plus a fixed list of ten English transition phrases. It doesn't compare meaning between sentences, so the boundaries it finds are structural rather than semantic, and the phrase list is English only. The sliders below set its size and overlap."
         default:
             return "The minimum chunk and splitting rules picked for each file's type. The sliders below set its size and overlap, up to \(SemanticChunker.ChunkingConfig.maxTargetSize) and \(SemanticChunker.ChunkingConfig.maxOverlap) words."
         }

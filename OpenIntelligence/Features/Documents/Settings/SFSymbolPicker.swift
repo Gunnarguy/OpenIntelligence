@@ -12,6 +12,8 @@ struct SFSymbolPicker: View {
     @Environment(\.dismiss) private var dismiss
     @State private var searchText = ""
     @State private var selectedCategory: SymbolCategory = .all
+    /// The icon when the picker opened, put back by Cancel: a tap on a symbol changes the library's at once.
+    @State private var symbolAtOpen: String?
 
     /// Optional suggested icons based on library content (shown at top when provided)
     var suggestedIcons: [String] = []
@@ -73,7 +75,7 @@ struct SFSymbolPicker: View {
                     "chart.bar", "chart.bar.fill", "chart.pie", "chart.pie.fill",
                     "chart.line.uptrend.xyaxis", "function", "sum", "percent",
                     "x.squareroot", "number", "number.circle", "number.circle.fill",
-                    "testtube.2", "flask", "flask.fill", "microscope",
+                    "testtube.2", "flask", "flask.fill", "cross.vial",
                 ]
             case .tech:
                 return [
@@ -256,9 +258,13 @@ struct SFSymbolPicker: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
+                        if let symbolAtOpen { selectedSymbol = symbolAtOpen }
                         dismiss()
                     }
                 }
+            }
+            .onAppear {
+                if symbolAtOpen == nil { symbolAtOpen = selectedSymbol }
             }
         }
         .macSheetFrame(width: 520, height: 640)
@@ -288,6 +294,7 @@ struct SFSymbolPicker: View {
             .clipShape(Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selectedCategory == category ? [.isSelected] : [])
     }
 
     @ViewBuilder
@@ -310,6 +317,7 @@ struct SFSymbolPicker: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selectedSymbol == symbol ? [.isSelected] : [])
     }
 
     @ViewBuilder
@@ -346,6 +354,7 @@ struct SFSymbolPicker: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selectedSymbol == symbol ? [.isSelected] : [])
     }
 }
 

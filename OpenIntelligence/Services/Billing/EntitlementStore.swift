@@ -309,10 +309,18 @@ final class EntitlementStore: ObservableObject {
     }
 
     private func persistState() {
+        let couldSync = Self.currentEffectiveTier(defaults: defaults).isAtLeast(.pro)
         defaults.set(activeTier.rawValue, forKey: Keys.tier)
         defaults.set(addOnPacks, forKey: Keys.addOns)
         defaults.set(legacyProtectionState.rawValue, forKey: Keys.legacyProtection)
         persistDocumentPacks()
+        // Libraries that stopped syncing when the plan ended sync again now, and not at the next launch
+        // (`WorkspaceSyncService.resumePausedLibraries`, 5.9.1).
+        if !couldSync, defaults === UserDefaults.standard,
+            Self.currentEffectiveTier(defaults: defaults).isAtLeast(.pro)
+        {
+            NotificationCenter.default.post(name: .localWorkspaceDidChange, object: nil)
+        }
     }
 
     /// Drops expired ledger entries and persists when mutations occur.

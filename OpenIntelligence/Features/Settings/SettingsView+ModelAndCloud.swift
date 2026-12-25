@@ -198,7 +198,7 @@ extension SettingsView {
         // Corrected 2026-10-15: "after you approve each request" is untrue of Allow without asking, and on iOS and
         // macOS 26 the reason it's off is the system, not the build.
         let caption = supported
-            ? "Apple's servers, for the writing step only, with your permission"
+            ? "Apple's servers, for writing answers, with your permission"
             : DeviceCapabilities.pccRoutingCompiledIn
                 ? "Needs iOS or macOS 27. Every answer is written on this device."
                 : "Not in this build. Every answer is written on this device."
@@ -229,7 +229,8 @@ extension SettingsView {
                 wordings: PCCSettings.allCases.map(Self.permissionWording) + [unsupported],
                 current: supported ? Self.permissionWording(settings.pccSetting) : unsupported,
                 color: supported ? Self.permissionColor(settings.pccSetting) : .secondary)
-            Text("OpenIntelligence does not operate its own servers. Nothing is sent anywhere else. Reading, indexing and searching your documents all happen here regardless of this setting; only the final answer can ever leave.")
+            // Through 5.9 this said only the final answer can leave (2026-12-24); the privacy policy lists what goes.
+            Text("OpenIntelligence doesn't operate its own servers. Reading, indexing and searching your documents all happen here, whatever this is set to. An answer written on Private Cloud Compute takes your question, your recent conversation and the passages it needs with it. With PCC chosen above, Deep Think's and Maximum's working steps can go there too.")
                 .scaledFont(size: SettingsStatusPanel.minimumTextSize)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -311,7 +312,9 @@ extension SettingsView {
     /// quota was a list under the menu that read "Status belowLimit".
     private var modelPrivacyPanel: some View {
         let device = pccCapability?.onDeviceContextSize ?? 0
-        let onDevice = device > 0 ? device : FoundationModelTokenBudget.contextSize(isAppleFMOnDevice: true)
+        // Asked first: with no model on the device the reading is still 4,096, the figure Apple documents (2026-12-24).
+        let onDevice = !deviceCapabilities.supportsFoundationModels
+            ? 0 : device > 0 ? device : FoundationModelTokenBudget.contextSize(isAppleFMOnDevice: true)
         let reported = pccCapability?.pccContextSize ?? 0
         let cloud = reported > 0 ? reported : FoundationModelTokenBudget.contextSize(isAppleFMOnDevice: false)
         let cloudOn = deviceCapabilities.supportsPrivateCloudCompute
@@ -388,8 +391,8 @@ extension SettingsView {
         return SettingsStatusPanel(
             symbol: "books.vertical",
             title: own.count == 1 ? "1 library" : "\(own.count) libraries",
-            badge: synced > 0 ? "Syncing" : "Local only",
-            badgeColor: synced > 0 ? .green : Color.secondary,
+            badge: sharedWorkspaceModeLabel,
+            badgeColor: sharedWorkspaceModeColor,
             blocks: [
                 .init(
                     symbol: "internaldrive", name: "On this device", color: .blue, figure: "\(local)",
@@ -436,6 +439,18 @@ extension SettingsView {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
+            let paused = workspaceSyncService.pausedLibraries(in: containerService.containers)
+            if !hasICloudSyncAccess, !paused.isEmpty {
+                Text(WorkspaceSyncService.pausedMessage(paused.map(\.name)))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if hasICloudSyncAccess, !hasConfiguredICloudLibraries, !workspaceSyncService.librariesFoundInICloud.isEmpty {
+                foundInICloudPanel(workspaceSyncService.librariesFoundInICloud)
+            }
+
             if let compatibilityMessage = workspaceSyncService.syncCompatibilityMessage,
                hasConfiguredICloudLibraries {
                 Text(compatibilityMessage)
@@ -454,7 +469,7 @@ extension SettingsView {
                         Text("Review iCloud library changes")
                         .font(.subheadline.weight(.semibold))
 
-                        Text("Only libraries marked iCloud Sync are involved here. This device currently has \(bootstrapConflict.localLibraryCount) libraries marked iCloud Sync / \(bootstrapConflict.localDocumentCount) documents, and iCloud already has \(bootstrapConflict.sharedLibraryCount) shared librar\(bootstrapConflict.sharedLibraryCount == 1 ? "y" : "ies") / \(bootstrapConflict.sharedDocumentCount) documents.")
+                        Text("Only libraries marked iCloud Sync are involved here. This device has \(bootstrapConflict.localLibraryCount) libraries marked iCloud Sync, with \(bootstrapConflict.localDocumentCount) documents, and iCloud has \(bootstrapConflict.sharedLibraryCount) shared librar\(bootstrapConflict.sharedLibraryCount == 1 ? "y" : "ies"), with \(bootstrapConflict.sharedDocumentCount) documents.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
@@ -524,7 +539,7 @@ extension SettingsView {
                         }
                     }
 
-                    Text("Share Device Libraries to iCloud publishes the libraries listed as only on this device. Add iCloud Libraries Here pulls in the libraries listed as only in iCloud, while any unmatched iCloud-marked libraries on this device are kept as Local Only so they are not deleted.")
+                    Text("Share Device Libraries to iCloud copies the libraries listed as only on this device to iCloud. Add iCloud Libraries Here brings in the ones listed as only in iCloud, and sets any iCloud Sync library that's only on this device to Local Only, so it isn't deleted.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -620,6 +635,52 @@ extension SettingsView {
         .clipShape(RoundedRectangle(cornerRadius: DSCorners.card, style: .continuous))
     }
 
+    /// The libraries iCloud has that this device doesn't, while nothing here syncs (5.9.1).
+    private func foundInICloudPanel(_ found: [ICloudLibrary]) -> some View {
+        let room = entitlementStore.libraryLimit - containerService.countedLibraryCount
+        return VStack(alignment: .leading, spacing: DSSpacing.sm) {
+            Text(WorkspaceSyncService.foundTitle(found.count))
+                .font(.subheadline.weight(.semibold))
+            Text(WorkspaceSyncService.foundMessage(found.map(\.name), room: room))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if room > 0 {
+                Button {
+                    addLibrariesFromICloud()
+                } label: {
+                    Text("Add")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isRefreshingSharedWorkspace)
+            }
+        }
+        .padding(DSSpacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.accentColor.opacity(0.06))
+        .clipShape(RoundedRectangle(cornerRadius: DSCorners.card, style: .continuous))
+    }
+
+    private func addLibrariesFromICloud() {
+        guard !isRefreshingSharedWorkspace else { return }
+        guard !ragService.importHoldsBackReload else {
+            sharedWorkspaceRefreshMessage = "Finish the current import before adding libraries from iCloud."
+            return
+        }
+        isRefreshingSharedWorkspace = true
+        sharedWorkspaceRefreshMessage = nil
+        Task { @MainActor in
+            defer { isRefreshingSharedWorkspace = false }
+            _ = await workspaceSyncService.connectExistingICloudLibraries()
+            containerService.reloadFromDisk()
+            ragService.reloadWorkspaceData()
+            sharedWorkspaceRefreshMessage = workspaceSyncService.isUsingSharedWorkspace
+                ? "Libraries from iCloud were added here, and they stay in sync."
+                : workspaceSyncService.lastErrorMessage ?? workspaceSyncService.statusMessage
+        }
+    }
+
     private var syncActivitySummary: String? {
         if let lastSuccessfulSyncAt = workspaceSyncService.lastSuccessfulSyncAt {
             let relativeDescription = Self.sharedWorkspaceRelativeFormatter.localizedString(
@@ -688,7 +749,7 @@ extension SettingsView {
 
     private var sharedWorkspaceSummary: String {
         if !hasICloudSyncAccess {
-            return "iCloud library sync is available on Pro and Lifetime. Local Only keeps each library device-specific."
+            return "iCloud Sync is part of Pro and Lifetime. A library set to Local Only stays on this device."
         }
 
         if hasConfiguredICloudLibraries {
@@ -715,6 +776,7 @@ extension SettingsView {
         Task { @MainActor in
             defer { isRefreshingSharedWorkspace = false }
 
+            let offered = Set(workspaceSyncService.pendingBootstrapConflict?.localOnlyLibraryIDs ?? [])
             _ = await workspaceSyncService.resolvePendingBootstrap(using: choice)
 
             guard workspaceSyncService.isUsingSharedWorkspace else {
@@ -724,62 +786,17 @@ extension SettingsView {
 
             containerService.reloadFromDisk()
             ragService.reloadWorkspaceData()
-            sharedWorkspaceRefreshMessage = choice == .mergeLibraries
-                ? "This device's iCloud-marked libraries were shared to iCloud, and iCloud libraries were pulled in here."
-                : "Libraries already in iCloud were added here. Any unmatched iCloud-marked libraries on this device were kept as Local Only."
-        }
-    }
-
-    @ViewBuilder
-    private func routingFactorPill(icon: String, label: String) -> some View {
-        HStack(spacing: DSSpacing.xs) {
-            Image(systemName: icon)
-                .font(.caption2)
-            Text(label)
-                .font(.caption2)
-        }
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, DSSpacing.sm)
-        .padding(.vertical, DSSpacing.xs)
-        .background(Color.secondary.opacity(0.1))
-        .clipShape(Capsule())
-    }
-
-    @ViewBuilder
-    private func pccBenefitRow(icon: String, text: String, color: Color) -> some View {
-        HStack(spacing: DSSpacing.xs) {
-            Image(systemName: icon)
-                .font(.caption)
-                .foregroundStyle(color)
-                .frame(width: 16)
-            Text(text)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    @ViewBuilder
-    private func processingModeCompare(icon: String, title: String, pros: String, cons: String, isActive: Bool) -> some View {
-        VStack(alignment: .leading, spacing: DSSpacing.xs) {
-            HStack(spacing: DSSpacing.xs) {
-                Image(systemName: icon)
-                    .font(.caption)
-                Text(title)
-                    .font(.caption.weight(.medium))
+            // A library another device deleted from iCloud stays Local Only, so it was not shared (2026-12-24).
+            let notShared = containerService.containers.filter {
+                offered.contains($0.id) && $0.syncMode != .iCloudShared
             }
-            .foregroundStyle(isActive ? Color.accentColor : .secondary)
-
-            Text(pros)
-                .font(.caption2)
-                .foregroundStyle(DSColors.readable(.green))
-            Text(cons)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+            if choice == .mergeLibraries, let kept = WorkspaceSyncService.keptLocalMessage(notShared.map(\.name)) {
+                sharedWorkspaceRefreshMessage = kept
+                return
+            }
+            sharedWorkspaceRefreshMessage = choice == .mergeLibraries
+                ? "This device's iCloud Sync libraries were shared to iCloud, and iCloud's libraries were added here."
+                : "Libraries already in iCloud were added here. Any iCloud Sync library that's only on this device was set to Local Only."
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(DSSpacing.sm)
-        .background(isActive ? Color.accentColor.opacity(0.08) : Color.clear)
-        .clipShape(RoundedRectangle(cornerRadius: DSCorners.chip, style: .continuous))
     }
-
 }

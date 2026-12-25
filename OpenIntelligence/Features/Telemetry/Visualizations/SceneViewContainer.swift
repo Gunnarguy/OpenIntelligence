@@ -305,17 +305,29 @@ struct SceneBuildKey: Equatable {
         self.annotationCount = annotationCount
         self.options = String(describing: options)
     }
+
+    /// Whether only the drawing changed since `other` (a size, a colour, the names, the turning), not the points or a
+    /// reload.
+    func drawsSameMap(as other: SceneBuildKey) -> Bool {
+        reloadToken == other.reloadToken && pointCount == other.pointCount && pointChecksum == other.pointChecksum
+    }
 }
 
 extension SceneViewContainer {
-    /// Puts the scene on `view` when what it shows has changed since `built` (`SceneBuildKey`). A new scene starts
-    /// from its own camera, as through 5.6, which is what the explorer's Reset relies on.
+    /// Puts the scene on `view` when what it shows has changed since `built` (`SceneBuildKey`). A new map starts from
+    /// its own camera, as through 5.6, which is what the explorer's Reset relies on. The same map drawn another way
+    /// keeps the angle it was turned to: through 5.9 every change of a control put it back (2026-12-24).
     func installScene(in view: SCNView, built: inout SceneBuildKey?) {
         let key = SceneBuildKey(
             reloadToken: reloadToken, points: points, colorCount: colors.count, annotationCount: annotations.count,
             options: options)
         guard key != built else { return }
-        view.scene = buildScene(points: points, colors: colors, options: options, annotations: annotations)
+        var angle: SceneViewAngle?
+        if let shown = built, key.drawsSameMap(as: shown) {
+            angle = SceneViewAngle(of: view.scene, pointOfView: view.pointOfView)
+        }
+        view.scene = buildScene(
+            points: points, colors: colors, options: options, annotations: annotations, view: angle)
         built = key
     }
 }

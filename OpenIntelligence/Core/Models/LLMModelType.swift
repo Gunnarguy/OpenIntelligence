@@ -218,7 +218,7 @@ extension LLMModelType {
                 // Apple's name for the model this device runs, read from the device (2026-11-17). It was
                 // "AFM 3 Ecosystem", a name Apple doesn't use.
                 nickname: FoundationModelTokenBudget.reportedOnDeviceModelName ?? "Apple Foundation Models",
-                tagline: "Evidence-first routing between Apple's on-device model and Private Cloud Compute.",
+                tagline: "Apple's on-device model, and Private Cloud Compute with your permission.",
                 chips: [
                     .init(icon: "cpu", label: "On-Device", detail: "Apple Intelligence", tone: .accent),
                     .init(icon: "cloud.fill", label: "PCC", detail: "Private Cloud", tone: .info),
@@ -236,8 +236,8 @@ extension LLMModelType {
         case .onDeviceAnalysis:
             return ModelCapabilityCardInfo(
                 emoji: "📑",
-                nickname: "Citation Scout",
-                tagline: "Deterministic, extractive answers pulled straight from retrieved chunks.",
+                nickname: "Quotes only",
+                tagline: "Answers with sentences copied from the retrieved chunks. No model writes them.",
                 chips: [
                     .init(icon: "doc.text", label: "Extractive", detail: "No generation", tone: .accent),
                     .init(icon: "bolt", label: "Instant", detail: "Sub-200 ms", tone: .success),

@@ -15,6 +15,7 @@ import Translation
 
 #if os(iOS)
     import PDFKit
+    import UIKit
     import VisionKit
 #endif
 
@@ -28,7 +29,7 @@ extension ChatScreen {
 
         // If no attachments, just send the message directly
         guard !urls.isEmpty else {
-            sendMessage(query)
+            sendFromComposer(query)
             return
         }
 
@@ -52,16 +53,56 @@ extension ChatScreen {
             duration: 3.0
         )
 
+        // The library the files go to is the one the question is about. Files added while the guide library is open go
+        // to the person's own, which `enqueueDocuments` opens.
+        let libraries = ragService.containerService
+        let library = libraries.libraryForOwnFiles(requested: libraries.activeContainerId) ?? libraries.activeContainerId
+        let typed = query == ChatComposerV2.attachmentsOnlyQuestion ? nil : query
+
+        // An import whose question was given up, because another library was opened, has nothing left to send.
+        attachmentImportTask?.cancel()
+        // The import goes on when Stop ends the wait for it, so its copies go when it ends, not when the wait does.
+        let (results, importEnded) = AsyncStream<IngestionBatchResult>.makeStream()
         Task {
             let result = await ragService.ingestDocuments(urls)
-            let successCount = result.successCount
-            _ = result.failureCount
+            if result.successCount == urls.count {
+                ChatAttachmentFiles.remove(urls)
+            } else {
+                let documents = ragService.documents.map(\.fileURL)
+                Task.detached(priority: .utility) { ChatAttachmentFiles.removeCopies(urls, heldBy: documents) }
+            }
+            importEnded.yield(result)
+            importEnded.finish()
+        }
+        attachmentImportTask = Task {
+            var ended: IngestionBatchResult?
+            for await each in results { ended = each }
+            // Nothing when Stop ended the wait.
+            let result = ended
 
             // Refresh counts
             await recalcActiveCounts()
 
             // Step 2: Now send the query (documents are indexed!)
             await MainActor.run {
+                // Stopped, or the person went to another library or asked something else meanwhile. The question goes
+                // back to the text field; through 5.9 it was sent anyway, and ended the answer being written.
+                guard let result, !Task.isCancelled, currentQuerySessionId == nil, libraries.activeContainerId == library
+                else {
+                    if let typed { composerDraft = ComposerDraft(text: typed) }
+                    pushToast("Question not sent", icon: "stop.circle", tint: .orange)
+                    // Another library was opened while Chat was off screen, so nothing else ended this wait: the text
+                    // field kept its Stop button and took no question (2026-12-24).
+                    if !Task.isCancelled, currentQuerySessionId == nil {
+                        attachmentImportTask = nil
+                        isProcessing = false
+                        stage = .idle
+                    }
+                    return
+                }
+                attachmentImportTask = nil
+                let successCount = result.successCount
+
                 if successCount > 0 {
                     // Show success before sending query
                     toastManager.show(
@@ -79,23 +120,52 @@ extension ChatScreen {
                     isProcessing = false
 
                     // Now send the actual query against the newly indexed content
-                    sendMessage(query)
+                    sendFromComposer(query)
                 } else {
-                    // All attachments failed - still send query but warn user
+                    // All attachments failed - still send a typed query but warn user, with the import's own reason
+                    // (a full plan, an unreadable file) when it gave one.
                     isProcessing = false
+                    let reason = ragService.ingestionItems.last {
+                        result.completedIds.contains($0.id) && $0.stage == .failed
+                    }?.errorMessage
                     toastManager.show(
                         ToastItem(
-                            title: "Failed to process attachments",
+                            title: reason ?? "Failed to process attachments",
                             icon: "xmark.circle.fill",
                             tint: .red
                         ),
-                        duration: 3.0
+                        duration: reason == nil ? 3.0 : 4.0
                     )
 
-                    // Still send the query (might work with existing docs)
-                    sendMessage(query)
+                    // Still send what the person typed (might work with existing docs). The question written for them
+                    // is about the files, and there are none.
+                    if let typed { sendFromComposer(typed) } else { stage = .idle }
                 }
             }
+        }
+    }
+
+    /// Once a launch, when the documents have been read: removes the copies of attached files that a document has held
+    /// since an earlier launch. They stayed until another file was attached and sent (2026-12-24).
+    func removeLeftoverAttachmentCopies(of documents: [Document]) {
+        // A benchmark's documents and queue are not the person's, and this folder is.
+        guard !Self.sweptAttachmentCopies, ragService.hasLoadedDocumentsFromDisk, !documents.isEmpty,
+            !OpenIntelligenceRuntimePaths.areOverridesPinned
+        else { return }
+        Self.sweptAttachmentCopies = true
+        let held = documents.map(\.fileURL)
+        let queued = Set(ragService.ingestionItems.map { $0.url.standardizedFileURL.path })
+        let launch = VerificationJournal.launchedAt
+        Task.detached(priority: .utility) {
+            let queue = AppSupportPaths.ingestionQueueURL()
+            var saved: Set<String> = []
+            if FileManager.default.fileExists(atPath: queue.path) {
+                // A queue that can't be read may name any of them.
+                guard let data = try? Data(contentsOf: queue), let paths = ChatAttachmentFiles.paths(inSavedQueue: data)
+                else { return }
+                saved = paths
+            }
+            ChatAttachmentFiles.removeCopies(of: held, except: queued.union(saved), addedBefore: launch)
         }
     }
 
@@ -182,14 +252,50 @@ extension ChatScreen {
         }
     }
 
-    func sendMessage(_ text: String) {
+    /// Sends what the person typed. The field empties as it sends, so a question the free plan's Maximum limit refuses
+    /// is put back in it; through 5.9 its words were gone.
+    func sendFromComposer(_ text: String) {
+        if !sendMessage(text) { composerDraft = ComposerDraft(text: text) }
+    }
+
+    /// The Deep Think or Maximum answer being written, and the window it was asked in. The engine, which every window
+    /// shares, runs one of these at a time: a second one, asked in another window, ended the first. That window said
+    /// only "Generation canceled." (2026-12-24).
+    struct LongAnswer {
+        let window: UUID
+        let session: UUID
+        /// Stop, a new chat and a change of library cancel it.
+        let task: Task<Void, Never>
+        /// Nobody can finish the answer of a window that was closed since.
+        let windowIsOpen: @MainActor () -> Bool
+
+        func isBeingWritten(outside other: UUID) -> Bool { window != other && !task.isCancelled && windowIsOpen() }
+    }
+
+    static var longAnswer: LongAnswer?
+
+    /// Asks later, from another window, whether this one is still open.
+    var isThisWindowOpen: @MainActor () -> Bool {
+        #if os(macOS)
+            return { [weak window = macShellCommands] in window?.isOpen ?? false }
+        #else
+            // A closed window's scene leaves this list, and the window that asks is in it.
+            return { UIApplication.shared.connectedScenes.filter { $0.session.role == .windowApplication }.count > 1 }
+        #endif
+    }
+
+    /// - Returns: false when nothing was sent, because the free plan's Maximum runs for today are used, and its dialog is
+    ///   up, or because another window's long answer would end (`LongAnswer`). The caller then puts back whatever it took
+    ///   out of the conversation or the text field for this question.
+    @discardableResult
+    func sendMessage(_ text: String) -> Bool {
         // The composer takes a question while the previous answer is only being checked. That
         // answer is finished first, so it keeps its sources and lands above the new question;
         // cancelling it, which is what this path used to do mid-answer, would discard both.
         if isCheckingFinishedAnswer, let finishing = currentQueryTask {
             // One question waits at a time. A second send used to queue a second question, which
             // then cancelled the first on arrival, and the first never got an answer.
-            guard questionAfterCheck == nil else { return }
+            guard questionAfterCheck == nil else { return true }
             questionAfterCheck = text
             ragService.finishAnswerNow()
             pushToast("Sends once this answer is saved", icon: "arrow.up.circle.fill", tint: DSColors.accent)
@@ -198,32 +304,26 @@ extension ChatScreen {
                 // Cleared by a new chat, a cleared chat or a library switch, which end the wait.
                 guard let waiting = questionAfterCheck else { return }
                 questionAfterCheck = nil
-                sendMessageNow(waiting)
+                if !sendMessageNow(waiting) { composerDraft = ComposerDraft(text: waiting) }
             }
-            return
+            return true
         }
-        sendMessageNow(text)
+        return sendMessageNow(text)
     }
 
-    private func sendMessageNow(_ text: String) {
+    private func sendMessageNow(_ text: String) -> Bool {
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return }
+        guard !query.isEmpty else { return true }
 
-        // A Maximum run is spent here, before anything else happens, because this is the
-        // one place every Maximum answer passes through. `consumeMaximumModeUseIfNeeded`
-        // existed since May 2026 with no caller, so the "3 left today" label never moved
-        // and the paywall's headline promise gated nothing. Paid tiers return unlimited.
-        if effectiveQualityMode.canonical == .maximum {
-            switch entitlementStore.consumeMaximumModeUseIfNeeded() {
-            case .allowedUnlimited, .allowedMetered:
-                break
-            case .blocked(_, let dailyLimit, _):
-                maximumModeLimitDialogMessage =
-                    "Free users get \(dailyLimit) Maximum runs per day. Switch to Standard or Deep Think, or upgrade for unlimited Maximum mode."
-                showMaximumModeLimitDialog = true
-                return
-            }
+        let isLongAnswer = effectiveQualityMode.canonical != .standard
+        if isLongAnswer, Self.longAnswer?.isBeingWritten(outside: windowId) == true {
+            // A question that waited for its attached files left the stage at its first step.
+            if !isProcessing { stage = .idle }
+            pushToast("Finish this answer first", icon: "hourglass", tint: .orange)
+            return false
         }
+
+        guard canAskInSelectedMode() else { return false }
 
         // Haptic feedback for sending a message
         DSHaptics.messageSent()
@@ -264,10 +364,13 @@ extension ChatScreen {
             messageContainerOverride ?? ragService.containerService.activeContainerId
         userMessage.containerId = usedContainerId
         messages.append(userMessage)
+        let questionId = userMessage.id
+        // Before the save, which hands the question to the other windows showing this conversation.
+        questionsBeingAnswered.begin(questionId, in: windowId)
         persistChatHistory(for: usedContainerId)
         // Kept on this device until the answer is saved, so a lost answer can be asked again (5.8).
         PendingAnswerStore.record(
-            messageId: userMessage.id, question: query, mode: effectiveQualityMode, containerId: usedContainerId)
+            messageId: questionId, question: query, mode: effectiveQualityMode, containerId: usedContainerId)
         // Which library is asked in, and when, for Siri's suggestions (5.7): the one the question
         // goes to, which a one-question override can make other than the open one.
         SiriDonations.libraryUsed(ragService.containerService.containers.first { $0.id == usedContainerId })
@@ -334,6 +437,9 @@ extension ChatScreen {
             // Guarantee cleanup even on cancellation or error
             defer {
                 Task { @MainActor in
+                    // However it ended: Stop and a library change have already cleared the session's id.
+                    self.questionsBeingAnswered.end(questionId)
+                    if Self.longAnswer?.session == querySessionId { Self.longAnswer = nil }
                     guard self.currentQuerySessionId == querySessionId else { return }
                     self.currentQuerySessionId = nil
                     self.currentQueryTask = nil
@@ -443,7 +549,13 @@ extension ChatScreen {
                             // 2026-11-19). It stayed in its checking state, which draws the whole answer as markdown,
                             // and parsed it again on every word: on the owner's iPhone 90 s of main-thread regex work
                             // and a scene-update watchdog kill (0x8BADF00D, 14:59:13).
-                            if self.isStreamFinished, !event.text.isEmpty { self.isStreamFinished = false }
+                            // The new words replace the cut-off ones: added after them, the bubble showed both and
+                            // `keepAnswer` kept both (2026-12-24).
+                            if self.isStreamFinished, !event.text.isEmpty {
+                                self.isStreamFinished = false
+                                self.streamingBuffer.removeAll(keepingCapacity: true)
+                                self.streamingText = ""
+                            }
                             self.continuedQueryCoordinator.markFirstToken()
                             self.enqueueStreamingText(event.text)
                         }
@@ -535,6 +647,8 @@ extension ChatScreen {
                     // flushStreamingBufferToVisibleText already handled cleanup when isFinal arrived
                     // No need to reset again here - would race with final flush
                     self.appendAndPersistMessage(assistant, for: capturedUsedContainerId)
+                    self.countMaximumRun(response.metadata)
+                    PendingAnswerStore.clear(question: questionId)
                     TourContext.answers += 1
                     // The tour's "Not in your documents" card shows while the newest answer found nothing to stand on
                     // and can be asked again in Deep Think (the card's button), as it is placed (`MessageBubbleV2`).
@@ -673,7 +787,8 @@ extension ChatScreen {
                         return
                     }
 
-                    let friendlyMessage = userFacingErrorMessage(error)
+                    let friendlyMessage = userFacingErrorMessage(
+                        error, reasoning: self.effectiveQualityMode.canonical != .standard)
                     self.toastManager.clearAll()
                     if !self.isAppeared {
                         ChatAnswerNotice.shared.answerFinishedOffScreen()
@@ -715,6 +830,7 @@ extension ChatScreen {
                         errorMsg.containerId = capturedUsedContainerId
                         self.appendAndPersistMessage(errorMsg, for: capturedUsedContainerId)
                     }
+                    PendingAnswerStore.clear(question: questionId)
 
                     self.stage = .idle
                     self.resetStreamingState()
@@ -722,11 +838,42 @@ extension ChatScreen {
                 }
             }
         }
+        if isLongAnswer, let currentQueryTask {
+            Self.longAnswer = LongAnswer(
+                window: windowId, session: querySessionId, task: currentQueryTask, windowIsOpen: isThisWindowOpen)
+        }
+        return true
     }
 
     func sendSuggestedPrompt(_ prompt: String) {
         DSHaptics.selection()
         sendMessage(prompt)
+    }
+
+    /// Whether the plan allows a question in the selected mode, asked before a send and before Go Deeper. It's false only
+    /// in Maximum with the free plan's runs for today used, and the dialog with the other modes and the plans is then up.
+    ///
+    /// The run itself is counted once its answer is back (`countMaximumRun`). Through 5.9 it was counted here, so a run
+    /// that failed or was stopped cost one of the three, and Go Deeper with Maximum selected cost none.
+    func canAskInSelectedMode() -> Bool {
+        guard effectiveQualityMode.canonical == .maximum else { return true }
+        // Midnight, or a shortcut that asked in Maximum, may have changed what's left since it was last read.
+        entitlementStore.refreshTransientState()
+        guard !entitlementStore.canUseMaximumModeNow else { return true }
+        maximumModeLimitDialogMessage =
+            "Free users get \(QuotaPolicy.freeMaximumModeDailyLimit) Maximum runs per day. Switch to Standard or Deep Think, or upgrade for unlimited Maximum mode."
+        showMaximumModeLimitDialog = true
+        return false
+    }
+
+    /// Counts a Maximum answer that has come back against the free plan's runs for today. Paid plans have no count.
+    func countMaximumRun(_ answer: ResponseMetadata) {
+        Self.countMaximumRun(answer, in: entitlementStore)
+    }
+
+    static func countMaximumRun(_ answer: ResponseMetadata, in entitlementStore: EntitlementStore) {
+        guard QuotaPolicy.countsAsMaximumRun(answer) else { return }
+        _ = entitlementStore.consumeMaximumModeUseIfNeeded()
     }
 
     func presentMaximumModePaywall() {

@@ -20,7 +20,7 @@ final class RedeemCodeOutcomeTests: XCTestCase {
         XCTAssertNil(RedeemCodeOutcome.cancelled.message)
         XCTAssertEqual(
             RedeemCodeOutcome.failed("That code has expired.").message,
-            "The code was not redeemed. That code has expired.")
+            "The code wasn't redeemed. That code has expired.")
     }
 
     func testEntitlementsAreReadAgainOnlyAfterARedemptionAppleHandedBack() {

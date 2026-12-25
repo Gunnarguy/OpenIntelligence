@@ -40,7 +40,7 @@ struct EmbeddingInfoSheet: View {
     private var embeddingMethodDescription: String {
         switch settings.defaultEmbeddingProvider {
         case "coreml_sentence_embedding":
-            return "IBM granite-embedding-small-english-r2 via Core ML. 384D vectors from its CLS token, normalised. Core ML picks the Neural Engine, GPU or CPU on each device."
+            return "IBM granite-embedding-small-english-r2 via Core ML. 384D vectors from its CLS token, normalized. Core ML picks the Neural Engine, GPU or CPU on each device."
         case "coreai_sentence_embedding":
             return "Core AI copy of all-MiniLM-L6-v2, retired in 5.8; libraries built with it are rebuilt with Granite on Core ML."
         case "nl_contextual_embedding":
@@ -48,9 +48,9 @@ struct EmbeddingInfoSheet: View {
         case "nl_embedding":
             return "NLEmbedding word vectors (512D) averaged per chunk. Fast but loses word order and context nuance."
         case "apple_fm_embed":
-            return "Apple Foundation Model embeddings (1024D) for state-of-the-art semantic understanding via Private Cloud Compute."
+            return "The app has no embeddings from Apple's Foundation Models. It uses Granite (384D) on this device."
         default:
-            return "IBM granite-embedding-small-english-r2 via Core ML. 384D vectors from its CLS token, normalised. Core ML picks the Neural Engine, GPU or CPU on each device."
+            return "IBM granite-embedding-small-english-r2 via Core ML. 384D vectors from its CLS token, normalized. Core ML picks the Neural Engine, GPU or CPU on each device."
         }
     }
 
@@ -62,7 +62,7 @@ struct EmbeddingInfoSheet: View {
                         HStack(spacing: DSSpacing.sm) {
                             Image(systemName: "brain.head.profile")
                                 .foregroundStyle(DSColors.accent)
-                            Text("Think of them as GPS pins for sentences—chunks that mean the same thing land near each other even if they use different words.")
+                            Text("Each chunk becomes a list of numbers. Chunks about the same thing get similar numbers, even when they use different words.")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -82,17 +82,17 @@ struct EmbeddingInfoSheet: View {
                         HStack(spacing: DSSpacing.sm) {
                             Image(systemName: "chart.xyaxis.line")
                                 .foregroundStyle(.green)
-                            Text("PCA, t-SNE, and UMAP flatten the embedding fingerprint into a 3D view so you can literally see topic islands and overlaps.")
+                            Text("PCA, t-SNE and UMAP reduce those numbers to a point in 3D, so similar chunks sit close together.")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
                     }
 
-                    VisualizationInfoSection(title: "Future: Embedding Atlas") {
+                    VisualizationInfoSection(title: "The Atlas") {
                         HStack(spacing: DSSpacing.sm) {
                             Image(systemName: "sparkles")
                                 .foregroundStyle(.orange)
-                            Text("Apple's Embedding Atlas will add pinch-to-explore controls and shareable scenes.")
+                            Text("The Atlas opens this map full screen, where you can turn it. The scene also zooms with a pinch, and the chart doesn't.")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }

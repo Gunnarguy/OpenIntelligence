@@ -69,13 +69,14 @@ extension ChatScreen {
 
             ChatComposerV2(
                 isProcessing: isProcessing,
-                onSend: sendMessage,
+                onSend: sendFromComposer,
                 onStop: stopGeneration,
                 onAttach: nil,
                 onSendWithAttachments: sendMessageWithAttachments,
                 onVisionCapture: visionCaptureAction,
                 isCheckingAnswer: isCheckingFinishedAnswer && questionAfterCheck == nil,
-                draft: composerDraft
+                draft: composerDraft,
+                onProblem: { pushToast($0, icon: "exclamationmark.triangle", tint: .orange) }
             )
         }
     }
@@ -128,7 +129,7 @@ extension ChatScreen {
                 qualityMode: effectiveQualityMode,
                 generationStart: generationStart,
                 onRegenerate: { message in regenerateResponse(for: message) },
-                onGoDeeper: { goDeeper() },
+                onGoDeeper: { message in goDeeper(from: message) },
                 onThumbsUp: {
                     #if canImport(FoundationModels)
                         if #available(iOS 26.0, *) {
@@ -149,10 +150,10 @@ extension ChatScreen {
                     showFeedbackEmailPrompt = true
                 },
                 onTranslate: { text in
-                    translationText = text
-                    showTranslation = true
+                    answerToTranslate = AnswerToTranslate(text: text)
                 },
                 onIllustrate: ImagePlaygroundService.shared.isAvailable ? { text in illustrate(text) } : nil,
+                onMessageChanged: { persistChatHistory(for: ragService.containerService.activeContainerId) },
                 // Supplied here because this is where RAGService actually lives: it arrives through
                 // this screen's init as an @ObservedObject, never through the environment. Reaching
                 // for it with @EnvironmentObject inside the bubble crashed the app on 2026-08-19.
@@ -170,7 +171,7 @@ extension ChatScreen {
                     ForEach(followUpSuggestions) { suggestion in
                         Button {
                             DSHaptics.selection()
-                            followUpSuggestions = []
+                            // Sending takes the suggestions away. When nothing could be sent, they stay to be tapped.
                             sendMessage(suggestion.text)
                         } label: {
                             HStack(spacing: DSSpacing.xxs) {
@@ -204,7 +205,8 @@ extension ChatScreen {
     /// showed the question and nothing under it, with no way to get the answer but typing it again.
     private var unansweredQuestion: ChatMessage? {
         guard !isProcessing, !isCheckingFinishedAnswer, questionAfterCheck == nil,
-            let last = messages.last, last.role == .user
+            let last = messages.last, last.role == .user,
+            !questionsBeingAnswered.isAnswered(last.id, outside: windowId)
         else { return nil }
         return last
     }
@@ -218,8 +220,9 @@ extension ChatScreen {
                 Spacer(minLength: 0)
                 Button {
                     DSHaptics.selection()
+                    let conversation = messages
                     messages.removeAll { $0.id == question.id }
-                    sendMessage(question.content)
+                    if !sendMessage(question.content) { messages = conversation }
                 } label: {
                     HStack(spacing: DSSpacing.xxs) {
                         Image(systemName: "arrow.clockwise")

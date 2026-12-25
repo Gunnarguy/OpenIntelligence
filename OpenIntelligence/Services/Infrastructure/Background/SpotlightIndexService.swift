@@ -9,6 +9,7 @@
 import AppIntents
 @preconcurrency import CoreSpotlight
 import Foundation
+import SQLite3
 import UniformTypeIdentifiers
 
 // MARK: - Spotlight Index Service
@@ -65,27 +66,25 @@ final class SpotlightIndexService {
         }
     }
 
+    /// Once, for someone whose switch is off: through 5.9, turning it off on a Mac with only the Settings window open
+    /// removed nothing, and nothing removed the entries later (2026-12-24).
+    func removeEntriesLeftBehindOnce(defaults: UserDefaults = .standard) {
+        guard Self.shouldRemoveEntriesLeftBehind(in: defaults) else { return }
+        defaults.set(true, forKey: Self.leftBehindKey)
+        indexingSwitched(on: false)
+    }
+
+    nonisolated static let leftBehindKey = "spotlightEntriesLeftBehindRemoved"
+
+    nonisolated static func shouldRemoveEntriesLeftBehind(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: "enableSpotlightIndexing") as? Bool == false && !defaults.bool(forKey: leftBehindKey)
+    }
+
     // MARK: - Container Indexing
 
     /// Index a container (library) for Spotlight search
     func indexContainer(_ container: KnowledgeContainer) {
-        let attributeSet = CSSearchableItemAttributeSet(contentType: .folder)
-        attributeSet.title = container.name
-        attributeSet.contentDescription = container.description ?? "Knowledge library with \(container.totalDocuments) documents"
-        attributeSet.keywords = ["library", "knowledge base", "documents", container.name.lowercased()]
-        attributeSet.thumbnailData = nil // Could generate from container icon
-        attributeSet.containerTitle = "OpenIntelligence"
-        attributeSet.containerDisplayName = "Libraries"
-
-        let item = CSSearchableItem(
-            uniqueIdentifier: "container-\(container.id.uuidString)",
-            domainIdentifier: domainIdentifier,
-            attributeSet: attributeSet
-        )
-        // Containers don't expire
-        item.expirationDate = .distantFuture
-        // The library's app item, so Siri can use the result and its Open action opens it (5.7).
-        item.associateAppEntity(OILibraryEntityQuery.entity(for: container))
+        let item = Self.libraryItem(container, domain: domainIdentifier)
 
         HardwareTelemetryState.shared.pulse(.dataDecoding, intensity: 0.5, duration: 0.2)
         searchableIndex.indexSearchableItems([item]) { error in
@@ -122,19 +121,15 @@ final class SpotlightIndexService {
         pageCount: Int? = nil,
         chunkCount: Int? = nil,
         fileSize: Int64? = nil,
-        keywords: [String]? = nil,
-        contentType: UTType = .plainText
+        keywords: [String]? = nil
     ) {
-        let attributeSet = CSSearchableItemAttributeSet(contentType: contentType)
-        attributeSet.title = filename
+        let item = Self.documentItem(
+            OIDocumentEntity(
+                id: id, filename: filename, totalChunks: chunkCount ?? 0, pageCount: pageCount,
+                libraryName: containerName),
+            domain: "\(domainIdentifier).\(containerId.uuidString)")
+        let attributeSet = item.attributeSet
         attributeSet.contentDescription = String(textPreview.prefix(500))
-        attributeSet.containerTitle = containerName
-        attributeSet.containerDisplayName = "OpenIntelligence"
-
-        // Rich metadata
-        if let pageCount = pageCount {
-            attributeSet.pageCount = pageCount as NSNumber
-        }
         if let chunkCount = chunkCount {
             attributeSet.keywords = (keywords ?? []) + ["chunks: \(chunkCount)"]
         } else {
@@ -144,22 +139,6 @@ final class SpotlightIndexService {
         // Document-specific attributes
         attributeSet.metadataModificationDate = Date()
         attributeSet.addedDate = Date()
-        attributeSet.kind = "Ingested Document"
-
-        let item = CSSearchableItem(
-            uniqueIdentifier: "document-\(id.uuidString)",
-            domainIdentifier: "\(domainIdentifier).\(containerId.uuidString)",
-            attributeSet: attributeSet
-        )
-        // Through 5.6 a document's entry expired after 30 days and nothing indexed it again, so a
-        // document imported a month ago could not be found from Spotlight. It stays until the
-        // document is deleted (5.7), and it is the document's app item, whose Open action opens
-        // the document's page.
-        item.expirationDate = .distantFuture
-        item.associateAppEntity(
-            OIDocumentEntity(
-                id: id, filename: filename, totalChunks: chunkCount ?? 0, pageCount: pageCount,
-                libraryName: containerName))
 
         searchableIndex.indexSearchableItems([item]) { error in
             if let error = error {
@@ -214,7 +193,7 @@ final class SpotlightIndexService {
     // MARK: - Batch Operations
 
     /// Indexes every library and document again from the records the app keeps on disk, so it
-    /// needs no screen and no engine: the background re-index task, the first launch of 5.7, and
+    /// needs no screen and no engine: the background re-index task and
     /// Spotlight itself on iOS and macOS 27 when it finds a problem with the app's index
     /// (`IndexedEntityQuery`).
     ///
@@ -237,39 +216,74 @@ final class SpotlightIndexService {
         await indexFromStoredRecords(documentIds: documentIds, libraryIds: libraryIds, asUpdate: asUpdate)
     }
 
-    private func indexFromStoredRecords(documentIds: Set<UUID>?, libraryIds: Set<UUID>?, asUpdate: Bool) async {
+    /// How many documents were written; nil when it stopped before the last entry.
+    @discardableResult
+    private func indexFromStoredRecords(
+        documentIds: Set<UUID>?, libraryIds: Set<UUID>?, asUpdate: Bool
+    ) async -> Int? {
         let entries = Self.itemsFromStoredRecords(
             domain: domainIdentifier, documentIds: documentIds, libraryIds: libraryIds)
         if !asUpdate {
             for (item, document) in entries where document != nil {
-                guard let document, document.totalChunks <= Self.largestDocumentForAPreview else { continue }
-                if let preview = await Self.textPreview(of: document.id) {
-                    item.attributeSet.contentDescription = preview
-                }
+                guard let document else { continue }
+                let preview =
+                    document.totalChunks <= Self.largestDocumentForAPreview
+                    ? await Self.textPreview(of: document.id) : await Self.beginningOfText(of: document.id)
+                if let preview { item.attributeSet.contentDescription = preview }
             }
         }
         let items = entries.map { $0.item }
         items.forEach { $0.isUpdate = asUpdate }
         for batch in stride(from: 0, to: items.count, by: 200) {
             // Turned off while this ran: the switch's own removal covers what was written.
-            guard Self.isEnabled else { return }
+            guard Self.isEnabled else { return nil }
             let slice = Array(items[batch..<min(batch + 200, items.count)])
             do {
                 try await searchableIndex.indexSearchableItems(slice)
             } catch {
                 Log.error("[Spotlight] Re-index failed: \(error.localizedDescription)", category: .initialization)
-                return
+                return nil
             }
         }
         Log.info(
             "[Spotlight] \(asUpdate ? "Refreshed" : "Re-indexed") \(items.count) entries from stored records",
             category: .initialization)
+        return entries.filter { $0.document != nil }.count
     }
 
     /// A text preview reads the document's whole text from the full-text store and keeps 500
-    /// characters, so a document of more passages than this gets none (about two million
-    /// characters at the importer's passage sizes) [inferred from the chunk sizes, not measured].
+    /// characters, so a document of more passages than this (about two million characters at the
+    /// importer's passage sizes) [inferred from the chunk sizes, not measured] has only its
+    /// beginning read (`beginningOfText`). Through 5.9 it had no preview after a re-index.
     static let largestDocumentForAPreview = 2_000
+
+    /// A long document's first 500 characters, without reading the rest: SQLite hands over a part of a stored text
+    /// (`sqlite3_blob_read`, sqlite3.h). 16 KB hold 500 characters in any script. On a connection of its own, as in
+    /// `SQLiteFullTextService.readContentDirectly`, so a question doesn't wait for it. Nil when the text isn't in the
+    /// table that is looked up by document, which some documents from early versions aren't.
+    @concurrent nonisolated static func beginningOfText(of documentId: UUID) async -> String? {
+        var database: OpaquePointer?
+        defer { sqlite3_close(database) }
+        guard
+            sqlite3_open_v2(SQLiteFullTextService.directDatabaseURL.path, &database, SQLITE_OPEN_READONLY, nil) == SQLITE_OK
+        else { return nil }
+
+        var lookup: OpaquePointer?
+        defer { sqlite3_finalize(lookup) }
+        let sql = "SELECT rowid FROM document_content WHERE document_id = ?"
+        guard sqlite3_prepare_v2(database, sql, -1, &lookup, nil) == SQLITE_OK else { return nil }
+        sqlite3_bind_text(lookup, 1, documentId.uuidString, -1, SQLITE_TRANSIENT)
+        guard sqlite3_step(lookup) == SQLITE_ROW else { return nil }
+        let row = sqlite3_column_int64(lookup, 0)
+
+        var text: OpaquePointer?
+        defer { sqlite3_blob_close(text) }
+        guard sqlite3_blob_open(database, "main", "document_content", "content", row, 0, &text) == SQLITE_OK
+        else { return nil }
+        var bytes = [UInt8](repeating: 0, count: min(Int(sqlite3_blob_bytes(text)), 16_384))
+        guard !bytes.isEmpty, sqlite3_blob_read(text, &bytes, Int32(bytes.count), 0) == SQLITE_OK else { return nil }
+        return previewText(fromStored: String(String(decoding: bytes, as: UTF8.self).prefix(500)))
+    }
 
     /// A document's first 500 characters, as its import listed them. None when the full-text
     /// store has no text for it.
@@ -287,15 +301,29 @@ final class SpotlightIndexService {
         return text.isEmpty ? nil : text
     }
 
-    /// Once, on the first launch of 5.7: entries made by 5.6 expire 30 days after they were made.
-    /// Each library and document entry is written again whole, so it lasts and carries its app
-    /// item. An update would keep the entry's attributes, and Apple's documentation does not say
-    /// that it moves the expiry, so it is not used here.
-    func refreshEntriesMadeBefore57() async {
-        let key = "spotlightEntriesRefreshedFor57"
-        guard !UserDefaults.standard.bool(forKey: key) else { return }
-        await reindexFromStoredRecords(asUpdate: false)
-        UserDefaults.standard.set(true, forKey: key)
+    /// Once, on the first launch of 5.9.1: the document and library entries 5.7 to 5.9 made carry an app item, which can
+    /// take the tap (`documentItem`, `libraryItem`), and those 5.6 made expire after 30 days. Each one is written again
+    /// whole: "index insertions are treated as a full delete of any existing item, followed by an insert"
+    /// (CSSearchableItem.h, read 2026-12-24), and an update would keep what the entry has. Tried again at the next
+    /// launch when it didn't finish; 5.7's own rewrite counted as done either way.
+    ///
+    /// The pages the app gave Spotlight as activities go too: "Viewing Lease.pdf" carried the document as its app item and
+    /// is no longer offered (`annotateActiveDocument`). A chat or a library is offered again when it is next opened.
+    func rewriteEntriesOnce(defaults: UserDefaults = .standard) async {
+        guard Self.shouldRewriteEntries(in: defaults) else { return }
+        guard let written = await indexFromStoredRecords(documentIds: nil, libraryIds: nil, asUpdate: false)
+        else { return }
+        // Documents are listed and none was read: the records couldn't be read this time.
+        if written == 0, let known = knownDocuments ?? Self.readKnownDocuments(), !known.isEmpty { return }
+        await NSUserActivity.deleteAllSavedUserActivities()
+        defaults.set(true, forKey: Self.rewrittenKey)
+    }
+
+    nonisolated static let rewrittenKey = "spotlightEntriesRewrittenFor591"
+
+    /// Not with the switch off: nothing is listed then, and turning it on writes every entry new.
+    nonisolated static func shouldRewriteEntries(in defaults: UserDefaults) -> Bool {
+        defaults.object(forKey: "enableSpotlightIndexing") as? Bool != false && !defaults.bool(forKey: rewrittenKey)
     }
 
     /// One entry per library and per document, each document's with its record. The records are
@@ -307,18 +335,7 @@ final class SpotlightIndexService {
         let containers = OILibraryEntityQuery.loadContainers()
         var items: [(item: CSSearchableItem, document: OIDocumentEntity?)] = []
         for container in containers where libraryIds?.contains(container.id) ?? (documentIds == nil) {
-            let attributes = CSSearchableItemAttributeSet(contentType: .folder)
-            attributes.title = container.name
-            attributes.contentDescription = container.description
-                ?? "Knowledge library with \(container.totalDocuments) documents"
-            attributes.containerTitle = "OpenIntelligence"
-            attributes.containerDisplayName = "Libraries"
-            let item = CSSearchableItem(
-                uniqueIdentifier: "container-\(container.id.uuidString)", domainIdentifier: domain,
-                attributeSet: attributes)
-            item.expirationDate = .distantFuture
-            item.associateAppEntity(OILibraryEntityQuery.entity(for: container))
-            items.append((item, nil))
+            items.append((libraryItem(container, domain: domain), nil))
         }
         guard libraryIds == nil || documentIds != nil else { return items }
         let defaultLibrary = containers.first?.id
@@ -332,10 +349,36 @@ final class SpotlightIndexService {
         return items
     }
 
-    /// A document's entry, carrying the document as its app item so Siri and Apple Intelligence can
-    /// use it. A tap on it in the Simulator ran an App Shortcut that takes a document (Ask About a
-    /// Document) instead of `OpenDocumentIntent` [measured 2026-10-20]; dropping the app item would
-    /// hand the tap to the app by identifier, but loses that link, so it is the owner's call.
+    /// A library's entry, which never expires.
+    ///
+    /// It doesn't carry the library as its app item (5.9.1), for the reason a document's doesn't (`documentItem`): "Ask a
+    /// Library" takes a library the way "Ask About a Document" takes a document [inferred: a tap on a library's entry
+    /// wasn't tried]. `item.associateAppEntity(OILibraryEntityQuery.entity(for: container))` here and another rewrite
+    /// would bring it back.
+    static func libraryItem(_ container: KnowledgeContainer, domain: String) -> CSSearchableItem {
+        let attributes = CSSearchableItemAttributeSet(contentType: .folder)
+        attributes.title = container.name
+        attributes.contentDescription = container.description
+            ?? "Knowledge library with \(container.totalDocuments) documents"
+        attributes.keywords = ["library", "knowledge base", "documents", container.name.lowercased()]
+        attributes.containerTitle = "OpenIntelligence"
+        attributes.containerDisplayName = "Libraries"
+        let item = CSSearchableItem(
+            uniqueIdentifier: "container-\(container.id.uuidString)", domainIdentifier: domain,
+            attributeSet: attributes)
+        item.expirationDate = .distantFuture
+        return item
+    }
+
+    /// A document's entry. Through 5.6 it expired after 30 days and nothing indexed it again; it stays until the
+    /// document is deleted (5.7).
+    ///
+    /// It doesn't carry the document as its app item (5.9.1). With one, a tap in the Simulator asked for a question or
+    /// did nothing to be seen, and never opened the document, while a passage, which carries none, opened it [measured
+    /// 2026-10-20]. The owner saw a tap on his iPhone start something in the background (5.9, 2026-12-24). Without an app
+    /// item the system hands the app this identifier (CSSearchableItem.h), as it does for a passage. Siri and Apple
+    /// Intelligence can no longer take the entry as the app's document; `item.associateAppEntity(document)` here and
+    /// another rewrite (`rewriteEntriesOnce`) would bring that back, and the wrong tap with it.
     nonisolated static func documentItem(_ document: OIDocumentEntity, domain: String) -> CSSearchableItem {
         let attributes = CSSearchableItemAttributeSet(contentType: .plainText)
         attributes.title = document.filename
@@ -350,7 +393,6 @@ final class SpotlightIndexService {
             uniqueIdentifier: "document-\(document.id.uuidString)", domainIdentifier: domain,
             attributeSet: attributes)
         item.expirationDate = .distantFuture
-        item.associateAppEntity(document)
         return item
     }
 
@@ -543,27 +585,13 @@ final class SpotlightIndexService {
             }
         }
     }
-
-    // MARK: - Search Continuation
-
-    /// Handle a Spotlight search continuation — user tapped a result in Spotlight
-    /// Returns the container ID and document ID to navigate to
-    static func parseSpotlightIdentifier(_ identifier: String) -> (type: String, id: UUID)? {
-        let parts = identifier.split(separator: "-", maxSplits: 1)
-        guard parts.count == 2,
-              let uuid = UUID(uuidString: String(parts[1]))
-        else { return nil }
-
-        return (type: String(parts[0]), id: uuid)
-    }
 }
 
 // MARK: - Documents and libraries as Spotlight's app items (5.7)
 
-/// Documents and libraries are app items in Spotlight: their entries carry the item
-/// (`associateAppEntity`), so Siri and Apple Intelligence can use a result and its Open action
-/// opens it. These conformances live here, beside the index, because the engine package leaves
-/// this folder out.
+/// Both kinds of entry carried their app item from 5.7 to 5.9 (`associateAppEntity`), and carry none since 5.9.1
+/// (`documentItem`, `libraryItem`). The conformances stay: Spotlight asks for its entries again through them
+/// (`IndexedEntityQuery`). They live here, beside the index, because the engine package leaves this folder out.
 extension OIDocumentEntity: IndexedEntity {
     var attributeSet: CSSearchableItemAttributeSet {
         let attributes = defaultAttributeSet

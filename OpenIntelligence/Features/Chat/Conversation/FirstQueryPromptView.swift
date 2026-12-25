@@ -48,7 +48,7 @@ struct FirstQueryPromptView: View {
 
         guard !prompts.isEmpty else {
             return
-                "No grounded suggestions are ready yet. Ask about a specific warning, requirement, step, setting, or value in this library."
+                "No suggestions are ready yet. Ask about a specific warning, requirement, step, setting, or value in this library."
         }
 
         if writtenForSamples {
@@ -61,7 +61,7 @@ struct FirstQueryPromptView: View {
 
         if libraryDocumentCount > sourceDocumentCount && sourceDocumentCount > 0 {
             return
-                "This batch is pulled from \(sourceDocumentCount) of \(libraryDocumentCount) docs in this library. Refresh for a different slice."
+                "These come from \(sourceDocumentCount) of \(libraryDocumentCount) documents in this library. Refresh for others."
         }
 
         return "Suggestions are generated from specific passages in this library."

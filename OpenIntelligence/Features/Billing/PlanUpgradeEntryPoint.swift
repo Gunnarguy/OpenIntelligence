@@ -4,13 +4,11 @@ import Foundation
 enum PlanUpgradeEntryPoint: String, CaseIterable {
     case documents
     case documentLimit
-    case sampleImport
     case libraryCreation
     case iCloudSync
     case watchedFolder
     case quotaBanner
     case settings
-    case localModelGated // Free users attempting GGUF/Core ML
     case maximumModeLimit
     case launchSale // the in-app sale banner, shown only while LaunchSale has a real offer
     case momentOfValue // once, after the review prompt, on a verified answer
@@ -20,23 +18,19 @@ enum PlanUpgradeEntryPoint: String, CaseIterable {
     var headline: String {
         switch self {
         case .documents:
-            return "Unlock more knowledge capacity"
+            return "More documents and libraries"
         case .documentLimit:
-            return "You've reached the current document limit"
-        case .sampleImport:
-            return "Need room for the curated sample workspace?"
+            return "You've reached your plan's document limit"
         case .libraryCreation:
-            return "Create more libraries to segment your knowledge"
+            return "You've reached your plan's library limit"
         case .iCloudSync:
-            return "Unlock iCloud library sync"
+            return "iCloud Sync is part of Pro and Lifetime"
         case .watchedFolder:
             return "Keep a library up with a folder"
         case .quotaBanner:
-            return "Plan ahead before you hit the limit"
+            return "Your plan has a document limit"
         case .settings:
             return "Manage your workspace plan"
-        case .localModelGated:
-            return "Unlock fully private, on-device inference"
         case .maximumModeLimit:
             return "Maximum mode is capped on Free"
         case .launchSale:
@@ -44,7 +38,7 @@ enum PlanUpgradeEntryPoint: String, CaseIterable {
         case .momentOfValue:
             return "That answer came from your files"
         case .onboarding:
-            return "Start free. Upgrade when your library outgrows it."
+            return "You're on the free plan"
         }
     }
 
@@ -52,31 +46,27 @@ enum PlanUpgradeEntryPoint: String, CaseIterable {
     var subheadline: String {
         switch self {
         case .documents:
-            return "Upgrade to keep importing PDFs, research decks, and transcripts."
+            return "Pro and Lifetime raise the number of documents and libraries you can keep."
         case .documentLimit:
-            return "Remove a document or unlock Pro to keep growing your workspace."
-        case .sampleImport:
-            return "Pro unlocks enough space for the curated onboarding corpus."
+            return "Remove a document to add another, or choose a plan that holds more."
         case .libraryCreation:
-            return "Pro workspaces support multiple topic-specific libraries."
+            return "Pro has \(QuotaPolicy.proLibraryLimit) libraries and Lifetime has \(QuotaPolicy.lifetimeLibraryLimit), so each subject can have its own."
         case .iCloudSync:
-            return "iCloud library sync is available on Pro and Lifetime so full-fidelity multi-device libraries stay on paid workspaces."
+            return "iCloud Sync keeps a library the same on your devices, through your own iCloud. Libraries are Local Only unless you change them."
         case .watchedFolder:
             return "New files in a folder you choose import by themselves. Watched folders are part of Pro and Lifetime."
         case .quotaBanner:
-            return "Avoid interruptions by upgrading before the limit hits 100%."
+            return "At the limit, new documents don't import until you remove one or choose a plan that holds more."
         case .settings:
-            return "Review tiers, add-ons, and billing controls in one place."
-        case .localModelGated:
-            return "GGUF and Core ML models require Lifetime or Pro for unlimited private inference. Your data never leaves your device."
+            return "Your plan, what you've used of it, and the other plans."
         case .maximumModeLimit:
-            return "Upgrade for unlimited Maximum mode, or switch to Standard or Deep Think anytime."
+            return "Free has \(QuotaPolicy.freeMaximumModeDailyLimit) Maximum runs a day. Pro and Lifetime have no daily cap, and Standard and Deep Think have none on any plan."
         case .launchSale:
-            return "One payment, no renewal, no daily cap on Maximum mode, unlimited documents. The discount is real and it ends on the date shown."
+            return "One payment, no renewal, no daily cap on Maximum mode, unlimited documents. The sale ends on the date shown."
         case .momentOfValue:
-            return "Every plan runs the same model. Pro and Lifetime lift the daily cap on Maximum mode and raise the document and library limits. You will not be asked again."
+            return "Every plan runs the same model. Pro and Lifetime lift the daily cap on Maximum mode and raise the document and library limits. You won't be asked again."
         case .onboarding:
-            return "Free is 5 documents, one library and three Maximum runs a day, on the same model as every paid plan. This screen shows once; the Plan & Usage row in Settings has it whenever you want it."
+            return "Free is 5 documents, one library and three Maximum runs a day, on the same model as every paid plan. This screen shows once. Plan & Usage in Settings has it any time."
         }
     }
 

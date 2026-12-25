@@ -17,6 +17,7 @@
 //
 
 import Foundation
+import NaturalLanguage
 
 #if canImport(FoundationModels)
     import FoundationModels
@@ -176,9 +177,9 @@ nonisolated enum ConversationContextRules {
         let lower = text.lowercased()
         let words = lower.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "'" }).map(String.init)
         guard !words.isEmpty else { return false }
-        if words.count <= 3 { return true }
+        if isTooShortToStandAlone(lower, spacedWords: words.count) { return true }
         let leads = ["and ", "also ", "but ", "so ", "then ", "what about", "how about", "what else", "anything else"]
-        if leads.contains(where: lower.hasPrefix) { return true }
+        if leads.contains(where: lower.hasPrefix) || opensAsFollowUpInAnotherLanguage(lower) { return true }
         let references = [
             "you said", "you mention", "you mentioned", "you just", "mentioned earlier", "said earlier",
             "mentioned before",
@@ -202,6 +203,64 @@ nonisolated enum ConversationContextRules {
             if names { return false }
         }
         return false
+    }
+
+    /// How a follow-up opens in other languages: "and", "but", "what about", and in Japanese, Chinese and Korean "it",
+    /// "this", "that", "he", "she". Read only when Apple's recogniser names the language, since "E", "MA" and "Y" open
+    /// English questions too.
+    private static let otherLanguagesLeads: [NLLanguage: [String]] = [
+        .german: ["und ", "aber ", "was ist mit ", "wie sieht es mit "],
+        .french: ["et ", "mais ", "alors ", "qu'en est-il "],
+        .spanish: ["y ", "pero ", "entonces ", "qué tal "],
+        .italian: ["e ", "ma ", "allora "],
+        .portuguese: ["e ", "mas ", "então "],
+        .russian: ["а ", "и ", "но "],
+        .japanese: ["それ", "その", "これ", "この", "あれ", "あの", "では", "じゃあ", "でも", "また", "他に", "ほかに", "彼"],
+        .simplifiedChinese: ["那", "它", "他", "她", "这", "还有", "另外"],
+        .traditionalChinese: ["那", "它", "他", "她", "這", "還有", "另外"],
+        .korean: ["그리고 ", "그럼 ", "그러면 ", "그것", "이것"],
+    ]
+
+    /// Whether a question that is not in English opens as a follow-up (2026-12-24: only English ones were read).
+    private static func opensAsFollowUpInAnotherLanguage(_ lowered: String) -> Bool {
+        guard let language = NLLanguageRecognizer.dominantLanguage(for: lowered),
+            let leads = otherLanguagesLeads[language]
+        else { return false }
+        let opening = lowered.drop { !$0.isLetter && !$0.isNumber }.replacingOccurrences(of: "\u{2019}", with: "'")
+        return leads.contains(where: opening.hasPrefix)
+    }
+
+    /// Whether a question is too short to be read alone: three words or fewer. The scripts written without spaces are
+    /// counted by Apple's tokenizer, since a whole question was one word there and always pointed back, and get five:
+    /// they leave "it" out, so "什么时候能拿回来" ("When can I get it back?") is five words that name nothing (2026-12-24).
+    private static func isTooShortToStandAlone(_ lowered: String, spacedWords: Int) -> Bool {
+        guard spacedWords <= 3 else { return false }
+        let isUnspaced = lowered.unicodeScalars.contains {
+            switch $0.value {
+            case 0x0E00...0x0EFF, 0x1000...0x109F, 0x1780...0x17FF, 0x3040...0x30FF, 0x3400...0x4DBF, 0x4E00...0x9FFF:
+                return true
+            default: return false
+            }
+        }
+        guard isUnspaced else { return true }
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.string = lowered
+        let words = tokenizer.tokens(for: lowered.startIndex..<lowered.endIndex).map { lowered[$0] }
+        guard words.count > 3 else { return true }
+        // Japanese particles and verb endings are words to the tokenizer ("いつ返ってきますか" is six), and are written in
+        // hiragana: only the other words count, unless the question names its topic ("敷金は", "the deposit").
+        let isHiragana = { (word: Substring) in
+            word.unicodeScalars.allSatisfy { (0x3040...0x309F).contains($0.value) || $0.value == 0x30FC }
+        }
+        guard words.contains(where: isHiragana) else { return words.count <= 5 }
+        if let topic = words.firstIndex(of: "は"), !words[..<topic].allSatisfy(isHiragana) { return false }
+        return words.filter { !isHiragana($0) }.count <= 3
+    }
+
+    /// Whether a question is searched with what the conversation is about, so that its passages can't be kept for the
+    /// same words asked later.
+    static func searchNeedsConversation(_ question: String, hasConversation: Bool) -> Bool {
+        hasConversation && pointsBack(question)
     }
 
     /// The gating decisions only a refusal records. "no_documents" is not one: an answer given without passages
@@ -266,6 +325,85 @@ nonisolated enum ConversationContextRules {
         "do not", "don't", "does not", "doesn't", "no information", "nothing about", "no mention", "no details",
         "not mention", "not contain", "not include", "not say", "not specify", "not provide", "not cover",
     ]
+    /// The same three lists in other languages (2026-12-24: a refusal in German went back into the next prompt as an
+    /// answer): "I couldn't find it", the documents as a whole, and what is said of them when they hold nothing.
+    private static let otherLanguagesRefusals: [(firstPerson: [String], subjects: [String], absence: [String])] = [
+        (  // German
+            ["ich konnte keine", "ich konnte nichts", "ich konnte dazu", "ich kann diese frage nicht", "ich finde keine",
+             "ich habe keine", "ich habe nichts"],
+            ["die dokumente", "den dokumenten", "ihre dokumente", "ihren dokumenten", "diese dokumente", "diesen dokumenten",
+             "bereitgestellten", "die auszüge", "den auszügen", "die quellen", "den quellen"],
+            ["enthalten keine", "enthalten nichts", "keine information", "keine angabe", "keine hinweise", "steht nichts",
+             "dazu nichts", "nichts dazu", "nichts darüber", "nichts über", "nicht erwähnt", "erwähnen kein",
+             "nicht angegeben", "nicht enthalten", "geht nicht hervor"]
+        ),
+        (  // French
+            ["je n'ai pas trouvé", "je n'ai trouvé aucun", "je n'ai rien trouvé", "je n'ai pas pu trouver",
+             "je ne trouve", "je ne peux pas répondre", "je ne suis pas en mesure de"],
+            ["vos documents", "les documents", "ces documents", "documents fournis", "les extraits", "les passages",
+             "les sources"],
+            ["ne contiennent pas", "ne contiennent aucun", "ne mentionnent pas", "ne mentionnent aucun", "ne précisent pas",
+             "n'indiquent pas", "ne disent pas", "ne disent rien", "ne fournissent pas", "ne fournissent aucun",
+             "aucune information", "aucune mention"]
+        ),
+        (  // Spanish
+            ["no encontré", "no he encontrado", "no encuentro", "no pude encontrar", "no he podido encontrar",
+             "no puedo encontrar", "no puedo responder"],
+            ["tus documentos", "sus documentos", "los documentos", "estos documentos", "documentos proporcionados",
+             "los fragmentos", "los pasajes", "los extractos", "las fuentes"],
+            ["no contienen", "no mencionan", "no incluyen", "no especifican", "no indican", "no dicen", "no proporcionan",
+             "no hay información", "no hay ninguna", "no se menciona", "ninguna información", "ninguna mención"]
+        ),
+        (  // Italian
+            ["non ho trovato", "non trovo", "non riesco a trovare", "non sono riuscito a", "non posso rispondere"],
+            ["i tuoi documenti", "nei tuoi documenti", "i documenti", "nei documenti", "questi documenti",
+             "documenti forniti", "gli estratti", "i passaggi", "le fonti"],
+            ["non contengono", "non menzionano", "non includono", "non specificano", "non indicano", "non dicono",
+             "non forniscono", "non ci sono informazioni", "nessuna informazione", "non viene menzionat"]
+        ),
+        (  // Portuguese
+            ["não encontrei", "não consegui encontrar", "não consigo encontrar", "não foi possível encontrar",
+             "não posso responder"],
+            ["seus documentos", "os documentos", "nos documentos", "estes documentos", "esses documentos",
+             "documentos fornecidos", "os trechos", "as fontes"],
+            ["não contêm", "não mencionam", "não incluem", "não especificam", "não indicam", "não dizem", "não fornecem",
+             "não há informaç", "não há nenhuma", "nenhuma informação", "nenhuma menção"]
+        ),
+        (  // Japanese
+            ["見つけることができませんでした", "お答えできません", "回答できません", "答えられません"],
+            ["提供されたドキュメント", "提供された文書", "提供された書類", "提供された資料", "提供された抜粋", "提供された情報",
+             "これらのドキュメント", "これらの文書", "これらの書類", "これらの資料", "情報はドキュメントに", "情報は文書に",
+             "情報は資料に"],
+            ["記載がありません", "記載はありません", "記載されていません", "含まれていません", "情報がありません", "情報はありません",
+             "言及されていません", "言及がありません", "情報は見つかりません", "情報が見つかりません", "記載は見つかりません",
+             "記載が見つかりません", "書かれていません"]
+        ),
+        (  // Chinese
+            ["我找不到", "我没有找到", "我沒有找到", "我未能找到", "我无法找到", "我無法找到", "无法回答", "無法回答"],
+            ["提供的文", "提供的资料", "提供的資料", "这些文档", "这些文件", "這些文檔", "這些文件", "您的文", "你的文"],
+            ["没有提到", "沒有提到", "没有提及", "沒有提及", "未提及", "未提到", "没有包含", "沒有包含", "没有找到相关",
+             "沒有找到相關", "没有找到关于", "沒有找到關於", "没有相关", "沒有相關", "没有关于", "沒有關於", "没有说明", "沒有說明", "未说明", "未說明"]
+        ),
+        (  // Korean
+            ["답변할 수 없습니다", "답변드릴 수 없습니다", "답할 수 없습니다"],
+            ["제공된 문서", "제공된 자료", "제공된 발췌", "제공하신 문서", "제공하신 자료", "이 문서들",
+             "정보는 문서에", "정보가 문서에", "내용은 문서에", "내용이 문서에"],
+            ["언급되어 있지 않습니다", "언급이 없습니다", "포함되어 있지 않습니다", "정보가 없습니다", "나와 있지 않습니다",
+             "정보를 찾을 수 없습니다", "정보를 찾지 못했습니다", "내용을 찾을 수 없습니다", "내용을 찾지 못했습니다"]
+        ),
+    ]
+    /// "The documents" in Japanese, Chinese and Korean, which have no "the": all of them only where a clause opens with
+    /// it. After another word it is one kind of paper: "必要書類に印鑑証明書は含まれていません" ("The required papers do not
+    /// include a seal certificate") is an answer (2026-12-24).
+    private static let openingDocumentSubjects = [
+        "ドキュメントに", "ドキュメント内", "ドキュメントの中", "文書に", "文書内", "文書の中", "資料に", "資料内", "資料の中", "抜粋に",
+        "文档中", "文檔中", "文件中", "资料中", "資料中", "在文档中", "在文檔中", "在文件中", "在资料中", "在資料中",
+        "문서에", "문서들에", "자료에", "발췌문에",
+    ]
+    /// "Yes" and "no" in those languages: what follows is a finding, as after "No,".
+    private static let otherLanguagesYesAndNo = [
+        "ja,", "nein", "oui", "non,", "sí", "sì", "no:", "sim,", "não,", "はい", "いいえ", "是的", "不,", "不，", "네,", "아니",
+    ]
     /// The longest answer read as a refusal in its own words. The refusals seen run one to three sentences, about 60
     /// to 300 characters; a longer uncited answer that opens with a gap usually goes on to answer.
     static let ownWordsRefusalLimit = 500
@@ -282,11 +420,24 @@ nonisolated enum ConversationContextRules {
         guard text.range(of: #"\[S\d"#, options: .regularExpression) == nil else { return false }
         let lowered = text.lowercased().replacingOccurrences(of: "\u{2019}", with: "'")
         guard !lowered.hasPrefix("no,"), !lowered.hasPrefix("no."), !lowered.hasPrefix("yes") else { return false }
-        let end = lowered.firstIndex { ".!?;\n".contains($0) } ?? lowered.endIndex
+        let end = lowered.firstIndex { ".!?;\n。！？；".contains($0) } ?? lowered.endIndex
         let firstSentence = lowered[..<end]
         if firstPersonRefusals.contains(where: { firstSentence.contains($0) }) { return true }
-        return documentSubjects.contains { firstSentence.contains($0) }
-            && absenceWords.contains { firstSentence.contains($0) }
+        if documentSubjects.contains(where: { firstSentence.contains($0) }),
+            absenceWords.contains(where: { firstSentence.contains($0) })
+        {
+            return true
+        }
+        guard !otherLanguagesYesAndNo.contains(where: { lowered.hasPrefix($0) }) else { return false }
+        let opensWithDocuments = firstSentence.split(whereSeparator: { "、，,：:".contains($0) }).contains { clause in
+            let opening = clause.drop(while: \.isWhitespace)
+            return openingDocumentSubjects.contains { opening.hasPrefix($0) }
+        }
+        return otherLanguagesRefusals.contains { language in
+            language.firstPerson.contains { firstSentence.contains($0) }
+                || (opensWithDocuments || language.subjects.contains { firstSentence.contains($0) })
+                    && language.absence.contains { firstSentence.contains($0) }
+        }
     }
 
     /// The question and answer a new conversation starts with when Siri hands its answer to the chat (Ask a Follow-up,
@@ -509,6 +660,12 @@ final class ConversationMemoryService {
     /// Libraries deleted since launch (5.8, `removeMemory`): nothing is saved for them again.
     private var removedLibraries: Set<UUID> = []
 
+    /// When each memory file was last changed, as of the read or write its copy in memory matches, and the writes still
+    /// on their way. A file with another date came from another device, so it is read again (2026-12-24: a
+    /// conversation cleared on the iPhone came back from a Mac that had been open since before).
+    private var knownFileDates: [UUID: Date] = [:]
+    private var writesOnTheirWay: [UUID: Int] = [:]
+
     // MARK: - Adaptive Token Budget
 
     /// Base character budget for memory context
@@ -564,7 +721,9 @@ final class ConversationMemoryService {
     /// Get or create memory for a container
     func memory(for containerId: UUID) -> ConversationMemory {
         if let cached = memoryCache[containerId] {
-            return cached
+            guard fileChangedElsewhere(for: containerId), let loaded = loadMemory(for: containerId) else { return cached }
+            memoryCache[containerId] = loaded
+            return loaded
         }
 
         // Try loading from disk
@@ -579,6 +738,19 @@ final class ConversationMemoryService {
         return newMemory
     }
 
+    /// Whether the memory's file is not the one its copy in memory was read from or written to. Never while a save
+    /// of our own is waiting or being written: that one is newer.
+    private func fileChangedElsewhere(for containerId: UUID) -> Bool {
+        guard !pendingSaves.contains(containerId), writesOnTheirWay[containerId, default: 0] == 0,
+            let date = Self.modificationDate(of: memoryURL(for: containerId))
+        else { return false }
+        return date != knownFileDates[containerId]
+    }
+
+    private nonisolated static func modificationDate(of url: URL) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+    }
+
     /// Add a new conversation turn and update memory
     ///
     /// Optimized for non-blocking operation:
@@ -588,14 +760,18 @@ final class ConversationMemoryService {
     /// - Importance scoring for intelligent summarization prioritization
     /// `refused` (5.8): the answer was a refusal (`ConversationContextRules.isRefusal`). The turn is kept on record and
     /// adds nothing to the key topics; it is never given to the model again.
+    /// `clearCount` (5.9.1): the library's `clearCount(for:)` when the answer was finished. A turn from before a clear is
+    /// left out.
     func addTurn(
         userQuery: String,
         assistantResponse: String,
         refused: Bool = false,
-        for containerId: UUID
+        for containerId: UUID,
+        clearCount: Int? = nil
     ) async {
         // A turn still on its way for a deleted library would write its file back (5.8, `removeMemory`).
         guard !removedLibraries.contains(containerId) else { return }
+        if let clearCount, clearCount != self.clearCount(for: containerId) { return }
         var memory = memory(for: containerId)
 
         // Create the new turn
@@ -725,25 +901,34 @@ final class ConversationMemoryService {
         if !memory.recentTurns.isEmpty && remainingBudget > 200 {
             var recentSection = "### Recent Conversation\n"
 
-            // DYNAMIC: Rank by relevance if query provided, otherwise by recency
-            let turnsToShow: [MemoryTurn]
+            // DYNAMIC: Rank by relevance if query provided, otherwise by recency. The newest turn always comes first,
+            // so that it has room, and the turns are printed oldest first (2026-12-24: a short follow-up could miss the
+            // turn it pointed at).
+            var turnsToShow = Array(memory.recentTurns.suffix(1))
+            let earlierTurns = Array(memory.recentTurns.dropLast())
             if !query.isEmpty && memory.recentTurns.count > 2 {
-                turnsToShow = rankTurnsByRelevance(memory.recentTurns, to: query, topK: config.maxRecentTurns)
+                turnsToShow += rankTurnsByRelevance(earlierTurns, to: query, topK: config.maxRecentTurns - 1)
             } else {
-                turnsToShow = Array(memory.recentTurns.suffix(config.maxRecentTurns))
+                turnsToShow += earlierTurns.suffix(config.maxRecentTurns - 1).reversed()
             }
 
-            for (index, turn) in turnsToShow.enumerated() {
-                let turnText = "User (\(index + 1)): \(turn.userQuery)\n"
+            var shown: [UUID: String] = [:]
+            var used = recentSection.count
+            for turn in turnsToShow {
+                let turnText = "User (\(shown.count + 1)): \(turn.userQuery)\n"
                 // Dynamically truncate based on remaining budget
                 let maxResponseLen = min(300, max(100, remainingBudget - turnText.count - 50))
                 let truncatedResponse = String(turn.assistantResponse.prefix(maxResponseLen))
                 let suffix = turn.assistantResponse.count > maxResponseLen ? "..." : ""
                 let fullTurn = turnText + "Assistant: \(truncatedResponse)\(suffix)\n\n"
 
-                if recentSection.count + fullTurn.count < remainingBudget {
-                    recentSection += fullTurn
+                if used + fullTurn.count < remainingBudget {
+                    shown[turn.id] = "\(turn.userQuery)\nAssistant: \(truncatedResponse)\(suffix)\n\n"
+                    used += fullTurn.count
                 }
+            }
+            for (index, text) in memory.recentTurns.compactMap({ shown[$0.id] }).enumerated() {
+                recentSection += "User (\(index + 1)): \(text)"
             }
 
             context += recentSection
@@ -817,6 +1002,10 @@ final class ConversationMemoryService {
 
         return context
     }
+
+    /// How many times a library's memory has been cleared since launch. An answer is given back before its turn is added,
+    /// so through 5.9 a new conversation started in between began with that turn (measured 2026-12-24).
+    func clearCount(for containerId: UUID) -> Int { clearCounts[containerId, default: 0] }
 
     /// Clear memory for a container
     ///
@@ -909,11 +1098,9 @@ final class ConversationMemoryService {
     /// DYNAMIC: Uses importance scoring to preserve high-value turns longer.
     /// Low-importance turns are summarized first, high-importance turns are kept verbatim.
     private func performBackgroundSummarization(for memory: ConversationMemory, clearCount: Int) async {
-        var mutableMemory = memory
-
         // DYNAMIC: Sort turns by importance - summarize LOW importance first
         // Keep high-importance turns in recentTurns longer
-        let sortedByImportance = mutableMemory.recentTurns.sorted { $0.importanceScore < $1.importanceScore }
+        let sortedByImportance = memory.recentTurns.sorted { $0.importanceScore < $1.importanceScore }
 
         // Calculate how many to summarize (keep maxRecentTurns, but prioritize high importance)
         let countToSummarize = max(0, sortedByImportance.count - config.maxRecentTurns)
@@ -921,15 +1108,11 @@ final class ConversationMemoryService {
 
         // Take the LOWEST importance turns for summarization
         let turnsToSummarize = Array(sortedByImportance.prefix(countToSummarize))
-        let turnsToKeep = Array(sortedByImportance.suffix(config.maxRecentTurns))
-
-        // Re-sort kept turns by timestamp for proper ordering
-        let orderedTurnsToKeep = turnsToKeep.sorted { $0.timestamp < $1.timestamp }
 
         // Build text to summarize
         var textToSummarize = ""
-        if !mutableMemory.summary.isEmpty {
-            textToSummarize += "Previous summary: \(mutableMemory.summary)\n\nNew conversation:\n"
+        if !memory.summary.isEmpty {
+            textToSummarize += "Previous summary: \(memory.summary)\n\nNew conversation:\n"
         }
 
         // A refused turn is never given to the model again, a summary included (5.8).
@@ -945,7 +1128,7 @@ final class ConversationMemoryService {
         if turnsToSummarize.contains(where: { !$0.refused }) {
             newSummary = await generateSummary(for: textToSummarize)
         } else {
-            newSummary = mutableMemory.summary
+            newSummary = memory.summary
         }
 
         // The memory was cleared while the summary was written (5.8): writing it back would restore the conversation.
@@ -954,20 +1137,40 @@ final class ConversationMemoryService {
             return
         }
 
-        // Update memory atomically
-        mutableMemory.summary = String(newSummary.prefix(config.maxSummaryLength))
-        mutableMemory.recentTurns = orderedTurnsToKeep
-        mutableMemory.totalTurnsSummarized += turnsToSummarize.count
-        mutableMemory.lastUpdated = Date()
+        // Update memory atomically: the memory as it is now, not as it was before the model call.
+        guard
+            let updated = Self.applying(
+                summary: String(newSummary.prefix(config.maxSummaryLength)), of: turnsToSummarize, startedFrom: memory,
+                to: self.memory(for: memory.containerId))
+        else {
+            Log.debug("[ConversationMemory] Dropped a summary the memory has moved past", category: .retrieval)
+            return
+        }
 
         // Update cache and schedule save
-        memoryCache[memory.containerId] = mutableMemory
+        memoryCache[memory.containerId] = updated
         scheduleDebouncedSave(for: memory.containerId)
 
         let avgImportance = turnsToSummarize.map(\.importanceScore).reduce(0, +) / Float(turnsToSummarize.count)
         Log.info(
-            "[ConversationMemory] Background summarization: \(turnsToSummarize.count) low-importance turns (avg: \(String(format: "%.2f", avgImportance))) → \(mutableMemory.summary.count) chars",
+            "[ConversationMemory] Background summarization: \(turnsToSummarize.count) low-importance turns (avg: \(String(format: "%.2f", avgImportance))) → \(updated.summary.count) chars",
             category: .retrieval)
+    }
+
+    /// `current` with the turns a summary was written from replaced by that summary, keeping any turn added while it
+    /// was being written (through 5.9 those were lost). Nil when another summary, or another device, got there first.
+    static func applying(
+        summary: String, of summarized: [MemoryTurn], startedFrom snapshot: ConversationMemory,
+        to current: ConversationMemory
+    ) -> ConversationMemory? {
+        let done = Set(summarized.map(\.id))
+        guard current.summary == snapshot.summary, done.isSubset(of: current.recentTurns.map(\.id)) else { return nil }
+        var updated = current
+        updated.summary = summary
+        updated.recentTurns.removeAll { done.contains($0.id) }
+        updated.totalTurnsSummarized += summarized.count
+        updated.lastUpdated = Date()
+        return updated
     }
 
     // MARK: - Summarization
@@ -1119,11 +1322,18 @@ final class ConversationMemoryService {
             encoder.outputFormatting = [.prettyPrinted]
             encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(memory)
+            let containerId = memory.containerId
+            writesOnTheirWay[containerId, default: 0] += 1
             Self.writeQueue.async {
                 do {
                     try WorkspaceSyncService.coordinatedWriteData(data, to: url)
                 } catch {
                     Log.error("[ConversationMemory] Failed to save memory: \(error)", category: .retrieval)
+                }
+                let date = Self.modificationDate(of: url)
+                Task { @MainActor in
+                    self.writesOnTheirWay[containerId, default: 1] -= 1
+                    self.knownFileDates[containerId] = date
                 }
             }
         } catch {
@@ -1134,6 +1344,8 @@ final class ConversationMemoryService {
     private func loadMemory(for containerId: UUID) -> ConversationMemory? {
         let url = memoryURL(for: containerId)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        // Before the read, so a change during it is seen next time, and a file that can't be read is tried once.
+        knownFileDates[containerId] = Self.modificationDate(of: url)
 
         do {
             let data = try WorkspaceSyncService.coordinatedReadData(from: url)

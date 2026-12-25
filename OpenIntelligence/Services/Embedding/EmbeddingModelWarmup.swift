@@ -61,7 +61,8 @@ nonisolated enum EmbeddingModelWarmup {
                         "embedding.warmup", .ok, durationMs: seconds * 1000, ["result": "backgroundForm"])
                 }
             } catch {
-                // The provider's own load reports its failure; the first embed tries again.
+                // The provider's own load reports its failure. The provider remembers it, so a question does not load
+                // the model again; an import, which may ask for other compute units, or a relaunch does.
                 Log.warning("[EmbeddingWarmup] Not prepared: \(error.localizedDescription)", category: .embedding)
                 startLock.withLock { scheduled = false }
                 VerificationJournal.record("embedding.warmup", .failed, ["error": String(describing: type(of: error))])

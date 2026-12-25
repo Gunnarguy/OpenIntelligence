@@ -41,13 +41,16 @@
             guard shouldPresentLiveActivities else { return }
             guard let contentState = buildContentState(from: relevantItems) else { return }
 
-            let shouldUpdate = lastContentState != contentState
+            // Progress too small to show sends the same card again once a minute, so it doesn't count as out of date.
+            let shouldUpdate =
+                lastContentState != contentState
+                || Date().timeIntervalSince(lastUpdateAt) >= ImportLiveActivityRule.resendAfter
             let enoughTimeElapsed = Date().timeIntervalSince(lastUpdateAt) >= minimumUpdateInterval
             guard shouldUpdate || currentActivity == nil else { return }
             guard currentActivity == nil || enoughTimeElapsed else { return }
 
             let trimmedContainerName = trimmed(containerName ?? "OpenIntelligence", maxLength: 24)
-            let staleDate = Date().addingTimeInterval(max(60, minimumUpdateInterval * 8))
+            let staleDate = Date().addingTimeInterval(ImportLiveActivityRule.outOfDateAfter)
             let content = ActivityContent(state: contentState, staleDate: staleDate)
 
             if let currentActivity {
@@ -201,42 +204,46 @@
             let device = DeviceCapabilityService.shared
             let completedCount = items.filter { $0.stage == .complete }.count
             let failedCount = items.filter { $0.stage == .failed }.count
+            let cancelledCount = items.filter { $0.stage == .cancelled }.count
             let totalCount = items.count
             let progress = totalCount == 0 ? 1.0 : Double(completedCount) / Double(totalCount)
-            let stageLabel = failedCount > 0 ? "Finished with issues" : "Complete"
-            let headline: String
-            if failedCount > 0 {
-                headline = "\(completedCount) imported, \(failedCount) failed"
-            } else {
-                headline = totalCount == 1 ? "Import complete" : "\(completedCount) documents ready"
-            }
+            let isRebuild = ImportProgress.isRebuild(items)
+            let ending = ImportLiveActivityRule.ending(
+                completed: completedCount, failed: failedCount, cancelled: cancelledCount, isRebuild: isRebuild)
 
             let finalState = IngestionLiveActivityAttributes.ContentState(
                 progress: progress,
                 processedCount: completedCount,
                 totalCount: totalCount,
                 activeCount: 0,
-                currentFilename: headline,
-                currentStage: stageLabel,
+                currentFilename: ending.headline,
+                currentStage: ending.stage,
                 remainingDocuments: [],
                 deviceSummary: trimmed(deviceSummary(for: device), maxLength: 32),
-                performanceSummary: failedCount > 0 ? "Review failed imports in Documents" : "Knowledge base updated",
+                performanceSummary: ending.summary,
                 presentationProfile: presentationProfile(for: device),
                 processingMode: processingMode(for: device),
                 thermalBucket: IngestionLiveActivityThermalBucket(
                     processInfoState: ProcessInfo.processInfo.thermalState),
-                tintHex: LiveActivityTint.currentHex()
+                tintHex: LiveActivityTint.currentHex(),
+                isRebuild: isRebuild
             )
 
             endCurrentActivity(finalState: finalState)
         }
 
         private func restorableActivity() -> Activity<IngestionLiveActivityAttributes>? {
-            Activity<IngestionLiveActivityAttributes>.activities.first(where: { $0.activityState == .active })
+            Activity<IngestionLiveActivityAttributes>.activities.first(where: { !Self.isOver($0.activityState) })
+        }
+
+        /// Ended or removed. An out-of-date one is neither: through 5.9 it was dropped as if it were, and a new one can't
+        /// be started from the background, so the card left the Lock Screen for good (2026-12-24).
+        private static func isOver(_ state: ActivityState) -> Bool {
+            state == .ended || state == .dismissed
         }
 
         private func discardInactiveActivityIfNeeded() {
-            guard let currentActivity, currentActivity.activityState != .active else { return }
+            guard let currentActivity, Self.isOver(currentActivity.activityState) else { return }
             activityStateObservationTask?.cancel()
             activityStateObservationTask = nil
             self.currentActivity = nil
@@ -260,7 +267,7 @@
                         guard let self else { return }
                         guard self.currentActivity?.attributes.sessionID == sessionID else { return }
 
-                        if state != .active {
+                        if Self.isOver(state) {
                             self.currentActivity = nil
                             self.lastContentState = nil
                             self.lastUpdateAt = .distantPast
@@ -332,7 +339,8 @@
                 presentationProfile: presentationProfile(for: device),
                 processingMode: processingMode(for: device),
                 thermalBucket: thermalBucket,
-                tintHex: LiveActivityTint.currentHex()
+                tintHex: LiveActivityTint.currentHex(),
+                isRebuild: ImportProgress.isRebuild(items)
             )
         }
 
@@ -456,6 +464,35 @@ nonisolated enum ImportLiveActivityRule {
     /// the person has paused the queue.
     static func importIsMoving(stages: [IngestionStage], pausedByPerson: Bool) -> Bool {
         !pausedByPerson && stages.contains { !$0.isTerminal && $0 != .paused }
+    }
+
+    /// How long after its last update the card counts as out of date, and how old that update has to be before progress
+    /// too small to show sends the same card again. One page of a long scan can take over a minute, so a minute was too
+    /// short for the first. No timer sends one: a step that reports nothing for five minutes does read "No updates".
+    static let outOfDateAfter: TimeInterval = 5 * 60
+    static let resendAfter: TimeInterval = 60
+
+    /// What the card says once every document of the import has ended. A cancelled import read "Import complete" and
+    /// "Knowledge base updated" through 5.9 (2026-12-24), and so did a rebuild the app had started by itself.
+    static func ending(
+        completed: Int, failed: Int, cancelled: Int, isRebuild: Bool = false
+    ) -> (stage: String, headline: String, summary: String) {
+        if isRebuild {
+            // Stopped or failed, the documents are still there and may not be searchable yet.
+            let check = "Check the library in Documents"
+            if failed > 0 { return ("Finished with issues", "\(completed) rebuilt, \(failed) failed", check) }
+            if completed == 0, cancelled > 0 { return ("Cancelled", "Rebuild cancelled", check) }
+            return ("Complete", "\(completed) document\(completed == 1 ? "" : "s") rebuilt", "Library updated")
+        }
+        if failed > 0 {
+            return (
+                "Finished with issues", "\(completed) imported, \(failed) failed", "Review failed imports in Documents"
+            )
+        }
+        if completed == 0, cancelled > 0 { return ("Cancelled", "Import cancelled", "Nothing was added") }
+        let headline =
+            completed == 1 ? (cancelled == 0 ? "Import complete" : "1 document ready") : "\(completed) documents ready"
+        return ("Complete", headline, "Library updated")
     }
 }
 
