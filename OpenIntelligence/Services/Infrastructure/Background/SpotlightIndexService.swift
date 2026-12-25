@@ -276,6 +276,8 @@ final class SpotlightIndexService {
             let batch = waiting[start..<min(start + Self.entriesPerWrite, waiting.count)]
             if !asUpdate {
                 for (item, document) in batch {
+                    // Up to 200 texts are read here, which can outlast what is left of the task's time.
+                    guard !Task.isCancelled else { return nil }
                     guard let document else { continue }
                     let preview =
                         document.totalChunks <= Self.largestDocumentForAPreview
@@ -386,12 +388,16 @@ final class SpotlightIndexService {
     /// whole: "index insertions are treated as a full delete of any existing item, followed by an insert"
     /// (CSSearchableItem.h, read 2026-12-24), and an update would keep what the entry has. A run that is cut short goes
     /// on where it stopped. Each window asks for this when it opens, and the background task before its refresh
-    /// (`refreshInBackground`). One run is under way at a time.
+    /// (`refreshInBackground`). One run is under way at a time. A second one waits for it and goes on with what it left:
+    /// the window can open while the background task's run is under way, and that one stops when its time is up.
     ///
     /// The pages the app gave Spotlight as activities go too: "Viewing Lease.pdf" carried the document as its app item.
     /// From 5.9.1 the app offers no page of its own to search, only these entries and the passages.
     func rewriteEntriesOnce(defaults: UserDefaults = .standard) async {
-        guard !isRewriting, Self.shouldRewriteEntries(in: defaults) else { return }
+        while isRewriting {
+            guard (try? await Task.sleep(for: .milliseconds(200))) != nil else { return }
+        }
+        guard Self.shouldRewriteEntries(in: defaults) else { return }
         isRewriting = true
         defer { isRewriting = false }
         guard

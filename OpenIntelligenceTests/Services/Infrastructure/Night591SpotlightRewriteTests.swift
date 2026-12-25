@@ -6,8 +6,9 @@
 //  it read every document's first lines before it wrote anything, began again when it was cut short, ran once per
 //  window, and wrote back the entry of a document deleted meanwhile, which never expires. The background task refreshed
 //  the old entries without it, a list of libraries that couldn't be read ended it as done, one document this version
-//  can't read hid the others from it, and an undone deletion left its document out. The records and the index are
-//  stand-ins here; not covered: Spotlight itself, the background task's own time limit, and a Mac, where the run would
+//  can't read hid the others from it, and an undone deletion left its document out. The rest of a run the time limit cut
+//  off waited for another launch though a window had asked for it. The records and the index are stand-ins here; not
+//  covered: Spotlight itself, the background task's own time limit, and a Mac, where the run would
 //  also remove the person's own activities.
 //
 
@@ -25,6 +26,9 @@ final class Night591SpotlightRewriteTests: XCTestCase {
     private var listed: [Document] = []
     private var written: [[String]] = []
     private var removed: [String] = []
+    /// The run a test stops, and one that asks while it is under way.
+    private var stopped: Task<Void, Never>?
+    private var second: Task<Void, Never>?
 
     override func setUp() async throws {
         try skipWhereTheLibraryIsAPersons()
@@ -133,15 +137,48 @@ final class Night591SpotlightRewriteTests: XCTestCase {
     /// Each window asks for the run when it opens. The second one here asks while the first batch is being written.
     func testASecondWindowDoesNotStartASecondRun() async throws {
         let all = everyIdentifier
-        var hasAsked = false
         let service = makeService { service, _ in
-            guard !hasAsked else { return }
-            hasAsked = true
-            await service.rewriteEntriesOnce(defaults: self.defaults)
+            guard self.second == nil else { return }
+            self.second = Task { await service.rewriteEntriesOnce(defaults: self.defaults) }
+            try await Task.sleep(for: .milliseconds(100))
         }
         await service.rewriteEntriesOnce(defaults: defaults)
-        XCTAssertTrue(hasAsked)
+        XCTAssertNotNil(second)
+        await second?.value
         XCTAssertEqual(written.flatMap { $0 }, all)
+    }
+
+    /// The app opens while the background task's run is under way, and that run's time is up then. The window's call used
+    /// to return at once, so only the first batch was written.
+    func testAWindowGoesOnWithARunTheTimeLimitCutOff() async throws {
+        let all = everyIdentifier
+        let service = makeService { service, batch in
+            guard batch == 0 else { return }
+            self.second = Task { await service.rewriteEntriesOnce(defaults: self.defaults) }
+            try await Task.sleep(for: .milliseconds(100))
+            self.stopped?.cancel()
+        }
+        stopped = Task { await service.refreshInBackground(defaults: self.defaults) }
+        await stopped?.value
+        await second?.value
+        XCTAssertEqual(written.count, 2)
+        XCTAssertEqual(written.flatMap { $0 }, all, "each entry is written once, by the two runs together")
+        XCTAssertTrue(defaults.bool(forKey: SpotlightIndexService.rewrittenKey))
+    }
+
+    /// The first lines of a whole batch used to be read after the time was up, and the batch written.
+    func testTheTimeLimitStopsARunBetweenTwoDocumentsTexts() async throws {
+        let service = makeService()
+        service.records = { [unowned self] in
+            // Runs once the run first waits for something, which is the text of its first document.
+            Task { self.stopped?.cancel() }
+            return (libraries: [self.library!], documents: self.listed)
+        }
+        stopped = Task { await service.refreshInBackground(defaults: self.defaults) }
+        await stopped?.value
+        XCTAssertEqual(written, [])
+        XCTAssertNil(defaults.string(forKey: SpotlightIndexService.rewrittenUpToKey))
+        XCTAssertFalse(defaults.bool(forKey: SpotlightIndexService.rewrittenKey))
     }
 
     /// A list that can't be read comes back empty, and that isn't every document deleted.

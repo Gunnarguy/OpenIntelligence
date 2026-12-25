@@ -49,6 +49,16 @@ final class Night591SpotlightTapTests: XCTestCase {
         XCTAssertEqual(AppLink.destination(forSpotlightIdentifier: entry.uniqueIdentifier), .document(document.id))
     }
 
+    /// New files in a watched folder are imported with the import card up. That began as the app came forward, so after a
+    /// tap on a result it looked like the tap's doing.
+    func testWatchedFoldersWaitAfterATapOnAResult() {
+        let tap = Date()
+        XCTAssertEqual(
+            ContentView.watchedFoldersWait(afterSpotlightTap: tap, now: tap.addingTimeInterval(4)), Duration.seconds(60))
+        XCTAssertNil(ContentView.watchedFoldersWait(afterSpotlightTap: tap, now: tap.addingTimeInterval(20)))
+        XCTAssertNil(ContentView.watchedFoldersWait(afterSpotlightTap: nil, now: tap))
+    }
+
     func testALibrarysEntryLeavesTheTapToTheApp() throws {
         let library = KnowledgeContainer(name: "Home")
         let linked = SpotlightIndexService.libraryItem(library, domain: "oi.docs")

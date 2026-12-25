@@ -64,7 +64,9 @@ extension DocumentProcessor {
         var keepText: (String) throws -> Void = { _ in }
     }
 
-    func processDocument(at url: URL, chunkOverride: ChunkingOverride? = nil, containerId: UUID? = nil, pageRange: ClosedRange<Int>? = nil, documentId: UUID? = nil, textPiece: TextPiece? = nil, replacesReadableText: Bool = false) async throws -> (Document, [ProcessedChunk]) {
+    /// `keepsText` takes the text and its pages in place of the index, for a rebuild that stores them once all of the
+    /// file has been read.
+    func processDocument(at url: URL, chunkOverride: ChunkingOverride? = nil, containerId: UUID? = nil, pageRange: ClosedRange<Int>? = nil, documentId: UUID? = nil, textPiece: TextPiece? = nil, replacesReadableText: Bool = false, keepsText: ((_ text: String, _ pages: [(pageNumber: Int, content: String)]) -> Void)? = nil) async throws -> (Document, [ProcessedChunk]) {
         let __spProcessDocument = PipelineSignposts.ingestion.beginInterval("ProcessDocument")
         defer { PipelineSignposts.ingestion.endInterval("ProcessDocument", __spProcessDocument) }
         try Task.checkCancellation()
@@ -361,6 +363,8 @@ extension DocumentProcessor {
         if let textPiece {
             // A piece of a file imported in pieces: its text is the caller's to keep.
             try textPiece.keepText(storedText)
+        } else if let keepsText {
+            keepsText(storedText, isNumbered ? pageTextsFromSentinel : [])
         } else if let containerId = containerId {
             try Task.checkCancellation()
             // Primary path: SQLite FTS5 with container isolation (v1.1.0+)
@@ -519,10 +523,11 @@ extension DocumentProcessor {
                 // full text stored above is removed, so it is not left under an id that no
                 // document will have. Not when this call was adding pages or a piece to a
                 // document that already has some: with no page range and no piece the id is
-                // always a new one (the callers were read on 2026-10-09).
+                // always a new one (the callers were read on 2026-10-09), or a rebuild's, whose document
+                // keeps the passages it had and this text of the same file.
                 var limitReached: Int?
                 if case SemanticChunker.ChunkingError.tooManyChunks(let limit) = error { limitReached = limit }
-                if pageRange == nil, textPiece == nil, limitReached != nil || error is CancellationError {
+                if isNewImport, pageRange == nil, textPiece == nil, limitReached != nil || error is CancellationError {
                     if containerId != nil {
                         await SQLiteFullTextService.shared.delete(for: documentId)
                     } else {

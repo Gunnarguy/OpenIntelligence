@@ -24,7 +24,7 @@ final class Night591SyncStepsTests: Night591SyncTestCase {
 
     // MARK: - Has the plan ended?
 
-    func testOneEmptyAnswerIsNoEndAndASecondLaunchOrAPurchaseThatRanOutIs() throws {
+    func testOneEmptyAnswerIsNoEndAndASecondLaunchOrARefundIs() throws {
         let defaults = try device("phone").defaults
         func end() -> WorkspaceSyncService.PlanEnd { WorkspaceSyncService.planEnd(defaults: defaults) }
 
@@ -40,6 +40,56 @@ final class Night591SyncStepsTests: Night591SyncTestCase {
         XCTAssertEqual(end(), .unconfirmed, "the plan was shown in between")
         XCTAssertTrue(WorkspaceSyncService.notePlanAnswer(hasPlan: false, endIsProven: true, launch: "4", defaults: defaults))
         XCTAssertEqual(end(), .ended)
+    }
+
+    /// The note of the old phone's launch comes with its backup.
+    func testTheFirstLaunchOfAPhoneRestoredFromABackupIsNotTheSecond() throws {
+        let defaults = try device("phone").defaults
+        WorkspaceSyncService.notePlanAnswer(hasPlan: false, launch: "1", device: "old", defaults: defaults)
+        XCTAssertFalse(WorkspaceSyncService.notePlanAnswer(hasPlan: false, launch: "2", device: "new", defaults: defaults))
+        XCTAssertEqual(WorkspaceSyncService.planEnd(defaults: defaults), .unconfirmed)
+        XCTAssertTrue(WorkspaceSyncService.notePlanAnswer(hasPlan: false, launch: "3", device: "new", defaults: defaults))
+        XCTAssertEqual(WorkspaceSyncService.planEnd(defaults: defaults), .notShownTwice)
+    }
+
+    /// Any purchase that had ever run out proved the end, also with another one good: Monthly before a switch to Annual.
+    /// So did a date that passed while the device was offline.
+    func testOnlyARefundWithNothingElseGoodProvesTheEnd() {
+        let now = Date()
+        func purchase(refunded: Bool = false, expires: TimeInterval?, daysAgo: Double = 30) -> EntitlementStore.PlanPurchase {
+            EntitlementStore.PlanPurchase(
+                isRefunded: refunded, expires: expires.map(now.addingTimeInterval),
+                purchased: now.addingTimeInterval(-daysAgo * 86_400))
+        }
+        let ranOut = purchase(expires: -60)
+        let good = purchase(expires: 60)
+        let lifetime = purchase(expires: nil)
+        let refunded = purchase(refunded: true, expires: 60, daysAgo: 10)
+        let refundedLastYear = purchase(refunded: true, expires: -300 * 86_400, daysAgo: 330)
+        func isProven(_ purchases: [EntitlementStore.PlanPurchase]) -> Bool? {
+            EntitlementStore.planEndIsProven(by: purchases, now: now)
+        }
+
+        XCTAssertNil(isProven([ranOut, good]), "the empty answer counts")
+        XCTAssertNil(isProven([refunded, good]))
+        XCTAssertNil(isProven([refunded, lifetime]))
+        XCTAssertEqual(isProven([ranOut]), false, "it takes a second launch")
+        XCTAssertEqual(isProven([]), false)
+        XCTAssertEqual(isProven([refunded]), true)
+        XCTAssertEqual(isProven([refunded, ranOut]), true)
+        // Monthly was refunded, Annual came after it, and its renewal is late.
+        XCTAssertEqual(isProven([refundedLastYear, ranOut]), false, "an old refund ends the plan bought since")
+    }
+
+    /// A refund of one product took the plan until the next launch, whatever else was good.
+    func testARefundLeavesThePlanAnotherPurchaseGives() {
+        func tier(_ product: BillingProduct, _ active: WorkspaceTier, _ stillGood: [WorkspaceTier]) -> WorkspaceTier {
+            EntitlementStore.tierAfterRefund(of: product, active: active, stillGood: stillGood)
+        }
+        XCTAssertEqual(tier(.proMonthly, .pro, [.pro]), .pro)
+        XCTAssertEqual(tier(.proMonthly, .pro, []), .free)
+        XCTAssertEqual(tier(.lifetimeCohort, .lifetime, [.pro]), .pro)
+        XCTAssertEqual(tier(.proAnnual, .lifetime, []), .lifetime)
     }
 
     func testALapsePausesOnlyOnceItIsSureAndAReturnIsSaidAfterThePass() async throws {
@@ -61,6 +111,7 @@ final class Night591SyncStepsTests: Night591SyncTestCase {
         await service.reconfigureIfNeeded()
         XCTAssertEqual(modes(on: phone), ["Papers": .localOnly, "Other": .localOnly])
         XCTAssertEqual(service.syncNotice, WorkspaceSyncService.pausedNoPlanShownMessage(["Papers", "Other"]))
+        XCTAssertTrue(service.hasCopyLeftInICloud(papers.id), "Library Settings says it's only on this device")
         XCTAssertEqual(try contents(of: iCloud), inICloud)
         try await assertComplete(on: phone.root, "the phone")
 
@@ -81,6 +132,7 @@ final class Night591SyncStepsTests: Night591SyncTestCase {
         XCTAssertEqual(service.syncNotice, WorkspaceSyncService.resumedMessage(["Papers", "Other"]))
         XCTAssertTrue(service.isUsingSharedWorkspace)
         XCTAssertNil(service.pendingBootstrapConflict, "it synced before, and is asked how to connect")
+        XCTAssertFalse(service.hasCopyLeftInICloud(papers.id))
         try await assertComplete(on: iCloud, "iCloud")
 
         // Answered, and not said again by the passes after it.
@@ -89,7 +141,7 @@ final class Night591SyncStepsTests: Night591SyncTestCase {
         XCTAssertNil(service.syncNotice)
     }
 
-    func testAPurchaseThatRanOutIsCalledTheEnd() async throws {
+    func testARefundIsCalledTheEnd() async throws {
         try await makeSyncedDevices()
         let service = phone.service
         setTier(.free, on: phone)
@@ -133,6 +185,8 @@ final class Night591SyncStepsTests: Night591SyncTestCase {
         let said = await service.moveLibraryOffICloud(papers) { movingMeanwhile = service.libraryMovingOffICloud?.id }
 
         XCTAssertEqual(said, WorkspaceSyncService.movedOffMessage("Papers", problem: nil))
+        XCTAssertEqual(service.syncNotice, said, "it's lost when the screen that asked is closed")
+        XCTAssertEqual(service.savedIds(WorkspaceSyncService.unfinishedMovesDefaultsKey), [])
         XCTAssertEqual(movingMeanwhile, papers.id, "no screen could show it")
         XCTAssertNil(service.libraryMovingOffICloud)
         XCTAssertFalse(service.hasCopyLeftInICloud(papers.id))
@@ -145,6 +199,7 @@ final class Night591SyncStepsTests: Night591SyncTestCase {
         let after = try contents(of: iCloud)
         let again = await service.moveLibraryOffICloud(papers) {}
         XCTAssertEqual(again, "Papers is Local Only already and stays on this device.")
+        XCTAssertEqual(service.syncNotice, said, "the second start's answer took the place of what happened")
         XCTAssertEqual(try contents(of: iCloud), after)
     }
 

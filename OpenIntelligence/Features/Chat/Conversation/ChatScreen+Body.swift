@@ -382,11 +382,21 @@ extension ChatScreen {
             // Scene-phase cancellation and manual stop are untouched.
             if !isSameChatContainer {
                 endPreviousLibrarysAnswer()
+                // An answer the last run of the app wrote and never saved goes into its own conversation, whichever one
+                // opens (5.9.1). It is shown, not asked again (5.8, 2026-11-19).
+                for pending in ragService.putBackUnsavedAnswers() {
+                    VerificationJournal.record(
+                        "answer.restoredWritten",
+                        ["mode": pending.mode, "chars": "\(pending.answer?.count ?? 0)",
+                            "ageSeconds": "\(Int(Date().timeIntervalSince(pending.askedAt)))"])
+                    Self.countRestoredMaximumRun(pending, in: entitlementStore)
+                }
                 messages = await ragService.preloadChatHistory(for: activeId)
                 guard !Task.isCancelled,
                     ragService.containerService.activeContainerId == activeId
                 else { return }
                 openThreadId = ragService.activeThreadIds[activeId]
+                takenOut = []
 
                 lastLoadedChatContainerId = activeId
                 await recalcActiveCounts()
@@ -403,48 +413,24 @@ extension ChatScreen {
                 // the question and "This answer didn't finish." Only before anything is asked in this run, so an
                 // answer still running here is never asked twice, and never Maximum, which would spend a metered run
                 // nobody asked for (or, at the limit, open its dialog and drop the question; refuting review).
-                let pendingThread = PendingAnswerStore.current?.threadId
-                if !PendingAnswerStore.askedThisLaunch, !isProcessing,
-                    let question = PendingAnswerStore.unsavedQuestion(
-                        PendingAnswerStore.current, among: messages.map(\.id), threadId: openThreadId,
-                        containerId: activeId),
-                    pendingThread.map({ !ragService.threadStore.isDeleted($0, in: activeId) }) ?? true
-                {
-                    messages.append(question)
-                }
-                if !PendingAnswerStore.askedThisLaunch, !isProcessing,
-                    let pending = PendingAnswerStore.resumable(
-                        PendingAnswerStore.current, lastMessageId: messages.last?.id,
-                        lastMessageIsQuestion: messages.last?.role == .user, containerId: activeId,
-                        mode: effectiveQualityMode),
-                    let written = pending.answer, !written.isEmpty
-                {
-                    // The answer was written before the app ended (5.8, 2026-11-19): it is shown, not asked again.
-                    VerificationJournal.record(
-                        "answer.restoredWritten",
-                        ["mode": pending.mode, "chars": "\(written.count)",
-                            "ageSeconds": "\(Int(Date().timeIntervalSince(pending.askedAt)))"])
-                    var restored = ChatMessage(role: .assistant, content: written + pending.restoredNote)
-                    restored.containerId = activeId
-                    appendAndPersistMessage(restored, for: activeId)
-                    PendingAnswerStore.finish(
-                        question: pending.messageId, answer: written, message: restored.id, threadId: openThreadId,
-                        isSaved: ragService.isSaved(restored.id))
-                    Self.countRestoredMaximumRun(pending, in: entitlementStore)
-                } else if !PendingAnswerStore.askedThisLaunch, !isProcessing, effectiveQualityMode.canonical != .maximum,
-                    let pending = PendingAnswerStore.resumable(
-                        PendingAnswerStore.current, lastMessageId: messages.last?.id,
-                        lastMessageIsQuestion: messages.last?.role == .user, containerId: activeId,
-                        mode: effectiveQualityMode)
+                if !PendingAnswerStore.askedThisLaunch, !isProcessing, effectiveQualityMode.canonical != .maximum,
+                    let last = messages.last,
+                    let pending = PendingAnswerStore.fromEarlierRuns.first(where: {
+                        PendingAnswerStore.resumable(
+                            $0, lastMessageId: last.id, lastMessageIsQuestion: last.role == .user, containerId: activeId,
+                            mode: effectiveQualityMode) != nil
+                    })
                 {
                     VerificationJournal.record(
                         "answer.resumed",
                         ["mode": pending.mode, "ageSeconds": "\(Int(Date().timeIntervalSince(pending.askedAt)))"])
-                    let conversation = messages
-                    messages.removeAll { $0.id == pending.messageId }
                     PendingAnswerStore.resumingNextSend = true
-                    // Not sent while another window goes deeper: the question stays, with Ask Again under it.
-                    if !sendMessage(pending.question) { messages = conversation }
+                    if pending.deepens != nil {
+                        goDeeper(from: last)
+                    } else {
+                        // Not sent while another window goes deeper: the question stays, with Ask Again under it.
+                        askAgain(pending.question, inPlaceOf: [pending.messageId])
+                    }
                     // A send that did not reach the record leaves no flag for the next question.
                     PendingAnswerStore.resumingNextSend = false
                 }
@@ -701,7 +687,7 @@ extension ChatScreen {
                         document: scene.document, pageNumber: scene.page, passage: scene.passage, chunk: scene.chunk)
                 }
             #endif
-            .cloudConsentSheet(for: activeCloudConsent, engine: ragService)
+            .cloudConsentSheet(for: activeCloudConsent, engine: ragService, in: consentWindow)
             .confirmationDialog(
                 "Maximum mode limit reached",
                 isPresented: $showMaximumModeLimitDialog,

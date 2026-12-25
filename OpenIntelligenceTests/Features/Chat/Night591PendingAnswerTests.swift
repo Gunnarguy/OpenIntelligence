@@ -3,8 +3,8 @@
 //  OpenIntelligenceTests
 //
 //  The question the chat keeps until its answer is saved (5.9.1): what a failed save leaves, whose question Stop and
-//  Clear Chat forget, when a Stop finishes an answer, and which words a Maximum run wrote. Not covered: a full disk, on
-//  which the kept record may fail to be written too, and the relaunch itself.
+//  Clear Chat forget, when a Stop finishes an answer, and which words a Maximum run wrote. What a relaunch does with a
+//  record is `Night591UnsavedAnswerTests`. Not covered: a full disk, on which the kept record may fail to be written too.
 //
 
 import XCTest
@@ -13,15 +13,16 @@ import XCTest
 
 @MainActor
 final class Night591PendingAnswerTests: XCTestCase {
-    private var before: PendingAnswerStore.Record?
+    private var before: [PendingAnswerStore.Record] = []
 
     override func setUp() async throws {
-        before = PendingAnswerStore.current
+        before = PendingAnswerStore.records
         PendingAnswerStore.clear()
     }
 
     override func tearDown() async throws {
-        if let before { PendingAnswerStore.save(before) } else { PendingAnswerStore.clear() }
+        PendingAnswerStore.clear()
+        before.forEach(PendingAnswerStore.save)
     }
 
     private let library = UUID()
@@ -43,18 +44,24 @@ final class Night591PendingAnswerTests: XCTestCase {
     func testAnAnswerThatCouldNotBeSavedIsKeptAndItsRunIsNotCountedAgain() throws {
         let question = keepWrittenAnswer()
         XCTAssertEqual(PendingAnswerStore.current?.maximumWroteIt, true)
-        let (message, thread) = (UUID(), UUID())
+        XCTAssertEqual(
+            PendingAnswerStore.current?.restoredNote,
+            "\n\n*(Saved before its sources were checked, because the app closed first. "
+                + "Ask again for the checked answer with its sources.)*", "true on a Mac too")
+        let message = UUID()
         PendingAnswerStore.finish(
-            question: question, answer: "On the first of the month.", message: message, threadId: thread, isSaved: false)
+            question: question, answer: "On the first of the month.", message: message, isSaved: false)
         let kept = try XCTUnwrap(PendingAnswerStore.current)
         XCTAssertEqual(kept.answer, "On the first of the month.")
         XCTAssertNil(kept.maximumWroteIt, "the chat counts the run right after this")
         XCTAssertTrue(kept.restoredNote.contains("couldn't save the conversation"), kept.restoredNote)
 
-        // Its answer is shown after a relaunch, in whatever mode is picked then, and though it was asked twice.
-        XCTAssertNotNil(
+        // Its answer is shown after a relaunch, so the question isn't asked again by itself.
+        var once = kept
+        once.resumed = false
+        XCTAssertNil(
             PendingAnswerStore.resumable(
-                kept, lastMessageId: question, lastMessageIsQuestion: true, containerId: library, mode: .standard))
+                once, lastMessageId: question, lastMessageIsQuestion: true, containerId: library, mode: .maximum))
 
         PendingAnswerStore.forgetOnceSaved { _ in false }
         XCTAssertNotNil(PendingAnswerStore.current)
@@ -65,32 +72,11 @@ final class Night591PendingAnswerTests: XCTestCase {
     func testAnAnswerThatWasSavedIsForgotten() {
         let question = keepWrittenAnswer()
         PendingAnswerStore.finish(
-            question: UUID(), answer: "Another.", message: UUID(), threadId: nil, isSaved: true)
+            question: UUID(), answer: "Another.", message: UUID(), isSaved: true)
         XCTAssertEqual(PendingAnswerStore.current?.messageId, question, "another question's answer")
         PendingAnswerStore.finish(
-            question: question, answer: "On the first.", message: UUID(), threadId: nil, isSaved: true)
+            question: question, answer: "On the first.", message: UUID(), isSaved: true)
         XCTAssertNil(PendingAnswerStore.current)
-    }
-
-    /// The question is in the same save as its answer, so it can be missing after the relaunch too.
-    func testTheQuestionIsPutBackOnlyInItsOwnConversation() throws {
-        let question = keepWrittenAnswer()
-        let thread = UUID()
-        func putBack(_ messages: [UUID], _ open: UUID?, _ container: UUID) -> ChatMessage? {
-            PendingAnswerStore.unsavedQuestion(
-                PendingAnswerStore.current, among: messages, threadId: open, containerId: container)
-        }
-        XCTAssertNil(putBack([], nil, library), "nothing failed to save")
-        PendingAnswerStore.finish(
-            question: question, answer: "On the first.", message: UUID(), threadId: thread, isSaved: false)
-        let asked = try XCTUnwrap(putBack([UUID()], thread, library))
-        XCTAssertEqual(asked.id, question)
-        XCTAssertEqual(asked.role, .user)
-        XCTAssertEqual(asked.content, "When is rent due?")
-        XCTAssertNotNil(putBack([], nil, library), "its conversation was never saved, so an empty one opens")
-        XCTAssertNil(putBack([question], thread, library), "it's there")
-        XCTAssertNil(putBack([UUID()], UUID(), library), "another conversation is open")
-        XCTAssertNil(putBack([], nil, UUID()), "another library is open")
     }
 
     /// The engine's own word on whether a save worked. A file where the library's folder goes makes it fail.
@@ -156,7 +142,7 @@ final class Night591PendingAnswerTests: XCTestCase {
         let stop = try XCTUnwrap(source.components(separatedBy: "func stopGeneration()").last)
         let cancel = try XCTUnwrap(stop.range(of: "cancelInFlightQueryWork()"))
         let beforeCancel = stop[..<cancel.lowerBound]
-        for step in ["if isAnswerTextComplete {", "flushStreamingBufferToVisibleText()", "ragService.finishAnswerNow()"] {
+        for step in ["if isAnswerTextComplete {", "flushStreamingBufferToVisibleText()", "askedQuestion?.finishAnswerNow()"] {
             XCTAssertTrue(beforeCancel.contains(step), step)
         }
     }

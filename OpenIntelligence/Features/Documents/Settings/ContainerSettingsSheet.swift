@@ -33,6 +33,9 @@ struct ContainerSettingsSheet: View {
     @State var pendingReembedContext: ReembedContext?
     @State var showingReembedConfirmation = false
     @State var isReembedding = false
+    /// The rebuild waits for another one of this library, and hasn't begun.
+    @State var rebuildIsWaiting = false
+    @State private var rebuildTask: Task<Void, Never>?
     @State var reembedProgress: ReembedProgress?
     @State var reembedError: String?
     @State private var reembedErrorTitle = "Re-embed failed"
@@ -82,6 +85,9 @@ struct ContainerSettingsSheet: View {
         if lib.syncMode == .iCloudShared {
             return
                 "This will permanently delete \"\(lib.name)\" from iCloud Sync and remove it from every device using that shared library, along with all \(docCount) document\(suffix). This can't be undone."
+        } else if workspaceSyncService.hasCopyLeftInICloud(lib.id) {
+            return
+                "This will permanently delete \"\(lib.name)\" on this device, along with all \(docCount) document\(suffix) inside it. iCloud can still have a copy of it. This can't be undone."
         } else {
             return
                 "This will permanently delete \"\(lib.name)\" only on this device, along with all \(docCount) document\(suffix) inside it. This can't be undone."
@@ -334,6 +340,8 @@ struct ContainerSettingsSheet: View {
                 Text(deleteMessageText)
             }
         }
+        // One that has begun goes on with the screen closed. One still waiting is left to the library's banner.
+        .onDisappear { if rebuildIsWaiting { rebuildTask?.cancel() } }
         #if os(macOS)
             // A sheet with no explicit size is laid out from its content's intrinsic width,
             // which for a Form full of cards and metrics collapses to a column narrow enough
@@ -363,26 +371,32 @@ struct ContainerSettingsSheet: View {
                     .foregroundStyle(.secondary)
             }
 
-            Text(syncMode.shortDescription)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            // "Stays on this device" isn't so while iCloud can have a copy.
+            let hasCopyLeft = activeContainer.map {
+                syncMode == .localOnly && $0.syncMode == .localOnly && workspaceSyncService.hasCopyLeftInICloud($0.id)
+            } ?? false
+            Text(
+                hasCopyLeft
+                    ? "This library doesn't sync on this device. Some or all of it can still be in iCloud."
+                    : syncMode.shortDescription
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
 
             // The Local Only line said again what `shortDescription` says just above it (5.8 premium pass).
             if syncMode == .iCloudShared {
                 Text(
-                    "This setting is for this library only. Your Local Only libraries stay on this device."
+                    "This setting is for this library only. Your Local Only libraries don't sync."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }
 
             if let library = activeContainer, library.syncMode == .localOnly {
-                if workspaceSyncService.hasCopyLeftInICloud(library.id) {
-                    // The way to take it out needs iCloud Sync, so it's only said with a plan that has it.
+                // The way to take it out needs iCloud Sync, so it's only said with a plan that has it.
+                if hasCopyLeft, hasICloudSyncAccess {
                     Text(
-                        hasICloudSyncAccess
-                            ? "Some or all of this library can still be in iCloud. To take it out, set the library to iCloud Sync, let it finish, and set it to Local Only again."
-                            : "Some or all of this library can still be in iCloud."
+                        "To take it out of iCloud, set the library to iCloud Sync, let it finish, and set it to Local Only again."
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -662,12 +676,10 @@ struct ContainerSettingsSheet: View {
                 if syncMode == .iCloudShared {
                     _ = await workspaceSyncService.reconfigureForExplicitICloudOptIn()
                 } else {
-                    let outcome = await workspaceSyncService.moveLibraryOffICloud(library) {
+                    // What became of it is on the iCloud Sync card in Documents: this sheet has closed by then.
+                    _ = await workspaceSyncService.moveLibraryOffICloud(library) {
                         containerService.setLocalOnly(library.id)
                     }
-                    // In Documents: this sheet has closed by now.
-                    workspaceSyncService.noteSync(
-                        .moved, [ICloudLibrary(id: library.id, name: library.name)], text: outcome)
                     _ = await workspaceSyncService.reconfigureIfNeeded()
                 }
                 workspaceSyncService.reload(containerService, ragService)
@@ -809,9 +821,11 @@ struct ContainerSettingsSheet: View {
         // them, their keywords and their table titles, and a document whose file is gone came back with none.
         context.dropVectors(in: ragService)
 
-        Task {
+        rebuildIsWaiting = RAGService.isBeingRebuilt(context.containerId)
+        rebuildTask = Task {
             do {
                 try await ragService.reembedDocuments(in: context.containerId) { progress in
+                    rebuildIsWaiting = false
                     reembedProgress = progress
                 }
                 await MainActor.run {
@@ -819,7 +833,7 @@ struct ContainerSettingsSheet: View {
                     dismiss()
                 }
             } catch {
-                if Task.isCancelled { return }
+                if Task.isCancelled { return isReembedding = false }
                 await MainActor.run {
                     reembedErrorTitle = "Re-embed failed"
                     reembedError = error.localizedDescription
@@ -1467,22 +1481,29 @@ extension LibraryIntelligenceCenter.ChunkingPlan.Strategy {
 
 struct ReembedStatusBanner: View {
     let progress: ReembedProgress
+    /// Another rebuild of the library runs first (`RAGService.librariesBeingRebuilt`).
+    var isWaiting = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: DSSpacing.sm) {
             HStack {
-                Label("Rebuilding embeddings", systemImage: "arrow.triangle.2.circlepath")
-                    .font(.subheadline.weight(.semibold))
+                Label(
+                    isWaiting ? "Waiting to rebuild" : "Rebuilding embeddings",
+                    systemImage: isWaiting ? "hourglass" : "arrow.triangle.2.circlepath"
+                )
+                .font(.subheadline.weight(.semibold))
                 Spacer()
-                if progress.total > 0 {
+                if progress.total > 0, !isWaiting {
                     Text("\(progress.completed)/\(progress.total)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
 
-            ProgressView(value: progress.percentage)
-                .tint(.orange)
+            if !isWaiting {
+                ProgressView(value: progress.percentage)
+                    .tint(.orange)
+            }
 
             if !progress.currentFilename.isEmpty {
                 Text(progress.currentFilename)
@@ -1491,9 +1512,14 @@ struct ReembedStatusBanner: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Text("The app is rebuilding these documents so search uses the new settings.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Text(
+                isWaiting
+                    ? "Another rebuild of this library is running. This one starts when it ends. If you close this screen first, the library offers the rebuild again."
+                    : "The app is rebuilding these documents so search uses the new settings."
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
         }
         .padding(DSSpacing.lg)
         .background(

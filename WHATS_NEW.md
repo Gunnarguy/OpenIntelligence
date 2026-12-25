@@ -3,7 +3,16 @@
 What changed in each version of OpenIntelligence, newest first, through 5.9.1.  The list the app shows under Version History is [`Docs/USER_CHANGELOG.md`](Docs/USER_CHANGELOG.md).
 
 ## 5.9.1
-5.9.1 is mostly bug fixes, and two things are new.  Keyword search finds words in Japanese, Chinese and Thai, and a file you opened from another app and never answered for is offered again.  In 5.9, Discard and Undo could lose a document and turning on iCloud Sync could remove a library.  Two things need you: files added right after you opened 5.9 need to be deleted and added again, and 14 Siri and Shortcuts actions now need your device unlocked, which can stop an automation you've set up.
+5.9.1 is mostly bug fixes, and two things are new.  Keyword search finds words in Japanese, Chinese and Thai, and a file you opened from another app and never answered for is offered again.  In 5.9, Discard and Undo could lose a document and turning on iCloud Sync could remove a library.  Three things need you.  If you use iCloud Sync, update every device that shares your libraries, because one still on 5.9 could delete files from iCloud.  Files added right after you opened 5.9 need to be deleted and added again.  And 14 Siri and Shortcuts actions now need your device unlocked, which can stop an automation you've set up.
+
+### iCloud Sync
+
+- **A sync only deletes from iCloud what you deleted or moved off it.**  In 5.9, if iCloud hadn't yet sent a device the list of your documents or libraries, one sync there could delete from iCloud every original file and search index that the device's own list didn't name.  I found it by reading the code and don't know of anyone it happened to.  A device that's still on 5.9 or earlier can do it, so update every device that shares your libraries.
+- **Another device's deletion only takes what iCloud had from this one.**  A conversation you'd continued while its library was Local Only could be deleted once the library synced again.  It stays now, and so does a document whose library was Local Only here.  The app tells you once.
+- **Turning on iCloud Sync no longer removes a library or its documents.**  If another device had deleted the library from iCloud, turning on sync for the Local Only copy on this one deleted that too.  It now stays as Local Only, and the app tells you why.
+- **Deleting a document or a conversation in a Local Only library deletes it on this device only.**
+- **A conversation you continue on two devices keeps the messages from both.**
+- **When your plan ends, sync pauses.**  Your libraries stay on your device and in iCloud, and sync again when the plan is back.
 
 ### Documents
 
@@ -11,6 +20,9 @@ What changed in each version of OpenIntelligence, newest first, through 5.9.1.  
 - **A file added just as another import ends no longer stays at "Queued".**
 - **Discard only takes out files that are still waiting.**  It could delete a finished document with the same contents, or the documents a paused rebuild hadn't reached yet.
 - **Undo brings a document back with its file.**  If you'd deleted it during a library rebuild and closed the import panel first, only the entry in the list came back.
+- **A rebuild keeps each document as it was until the new version is ready.**  When a rebuild had to read a file again, 5.9 cleared the document first, so one whose file couldn't be read was left empty.
+- **Files that failed, or that your plan has no room for, stay in the import panel.**  A failed one was gone the next time you opened the app, and one with no room was deleted from the app.
+- **Deleting a document keeps its file when another document uses it.**
 - **Files come in closer to how they're printed.**  A PDF page turned sideways is read whole, PowerPoint slides come in the order you see them, a Word table with merged cells keeps its columns, and "1½" is no longer stored as "11/2".  Documents you already imported keep the old reading until you delete them and add the files again.
 - **A file you opened from another app is offered again if you never answered.**  When the app closed before you tapped Add to Library or Don't Add, its copy of the file stayed in storage and nothing showed it.
 - **A large PDF or text file gets its overview and tags.**  Files already in your library get them while the app is open and not busy.
@@ -18,6 +30,7 @@ What changed in each version of OpenIntelligence, newest first, through 5.9.1.  
 
 ### Privacy, Siri and Shortcuts
 
+- **Just Once only covers the question you gave it for.**  In 5.9, with two windows open on a Mac or an iPad and a question running in each, Just Once in one could send the other window's question to Private Cloud Compute without asking you.  I found it by reading the code and haven't seen it happen.
 - **14 Siri and Shortcuts actions need your device unlocked.**  They're the ones that show what's in your library or delete from it, like Ask My Documents, Find Passages and Export Conversation.  In 5.9 none of them asked for that.  An automation that runs one while your iPhone or iPad is locked now asks you for the unlock, and can't finish without it.
 - **On-Device covers every question.**  It only covered the ones you sent in Chat.  Go Deeper, questions from Siri and Shortcuts and questions about an image could still have their answer written in Private Cloud Compute, if you'd allowed it.
 - **Illustrate asks before your answer's text leaves your device.**  On iOS, iPadOS and macOS 27, Apple makes the picture in Private Cloud Compute, and 5.9 didn't ask.  On-Device and Never stop it now.
@@ -26,6 +39,7 @@ What changed in each version of OpenIntelligence, newest first, through 5.9.1.  
 ### Search
 
 - **Keyword search finds words in Japanese, Chinese and Thai.**  I asked 20 questions in each language about one license text, with keyword search alone, on a Mac.  The right passage came first for 18 in Japanese, 17 in Chinese and 17 in Thai, where 5.9 got 0, 0 and 3.  You don't need to add anything again.
+- **Searching for CO2 finds CO₂, and the other way round.**
 - **A search index the app can't read isn't treated as empty.**  5.9 could rebuild the whole library after one failed read.  Now the app tries again, and offers Rebuild if it still can't read the index.
 
 ### Answers
@@ -42,16 +56,12 @@ What changed in each version of OpenIntelligence, newest first, through 5.9.1.  
 - **A message like "#1 question" no longer freezes the app.**  The message was saved, so the app froze again each time you opened it.
 - **One window no longer ends another window's answer.**  With two windows open on a Mac or an iPad, Stop, New Chat, Clear Chat or Go Deeper in one ended the Deep Think or Maximum answer the other was writing.
 - **A long conversation keeps all its messages.**  Only the newest 200 were saved.
-
-### iCloud Sync
-
-- **Turning on iCloud Sync no longer removes a library or its documents.**  If another device had deleted the library from iCloud, turning on sync for the Local Only copy on this one deleted that too.  It now stays as Local Only, and the app tells you why.
-- **Deleting a document in a Local Only library deletes it on this device only.**
-- **A conversation you continue on two devices keeps the messages from both.**
+- **An answer you stopped, or that an error cut off, says it's partial.**
+- **An answer goes into the conversation you asked in.**  On iPhone and iPad, opening another conversation while an answer was being written put it there.
 
 ### Plans and the Mac
 
-- **A Maximum run that fails or that you stop isn't counted.**  Go Deeper uses one now when Maximum is selected, which it didn't before.  Prices and limits are the same.
+- **A Maximum run that fails or that you stop isn't counted.**  One you ask just before midnight counts for that day.  Go Deeper uses one now when Maximum is selected, which it didn't before.  Prices and limits are the same.
 - **The plans screen says first what your device can't do.**
 - **You can save an exported conversation on the Mac.**  The Save panel didn't open, and nothing told you.
 

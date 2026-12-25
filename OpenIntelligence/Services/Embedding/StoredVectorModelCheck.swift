@@ -27,14 +27,19 @@ nonisolated enum StoredVectorModelCheck {
 
     /// Up to `passagesPerDocument` passages of each document, spread through it, or nil when some document in
     /// `documentIds` has no passage that can be tested. With `skippingUntestable`, a document with no testable passage
-    /// is left out instead (the health check's per-document sample, 5.8).
+    /// is left out instead (the health check's per-document sample, 5.8). An overview (`DocumentSummaryService`, place -1)
+    /// is never one of them: it's written after the import, so a new one can have the live model's vector beside a
+    /// document's old ones, and as the first passage it was the one tested through 5.9.
     static func sample(
         of chunks: [DocumentChunk], documentIds: Set<UUID>, perDocument: Int = passagesPerDocument,
         skippingUntestable: Bool = false
     ) -> [DocumentChunk]? {
         guard !documentIds.isEmpty, perDocument > 0 else { return nil }
         var byDocument: [UUID: [DocumentChunk]] = [:]
-        for chunk in chunks where documentIds.contains(chunk.documentId) && contentLength.contains(chunk.content.count) {
+        for chunk in chunks
+        where documentIds.contains(chunk.documentId) && contentLength.contains(chunk.content.count)
+            && chunk.metadata.chunkIndex >= 0
+        {
             byDocument[chunk.documentId, default: []].append(chunk)
         }
         var picked: [DocumentChunk] = []
@@ -158,6 +163,11 @@ nonisolated enum StoredVectorModelCheck {
     /// them the live model's.
     static func checkIsDue(library: UUID, revision: String, defaults: UserDefaults = .standard) -> Bool {
         defaults.string(forKey: recordKey(library)) != "verified|\(revision)"
+    }
+
+    /// Whether the one repair of a library under this model revision was queued, so what is left is the person's Rebuild.
+    static func repairWasTried(library: UUID, revision: String, defaults: UserDefaults = .standard) -> Bool {
+        defaults.string(forKey: recordKey(library)) == "attempted|\(revision)"
     }
 
     private static func recordKey(_ library: UUID) -> String { "storedVectorModelCheck.\(library.uuidString)" }

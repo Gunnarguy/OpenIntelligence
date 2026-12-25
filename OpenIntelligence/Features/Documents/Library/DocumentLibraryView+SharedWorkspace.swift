@@ -180,7 +180,7 @@ extension DocumentLibraryView {
                         .foregroundStyle(compactSharedWorkspaceBannerIconColor)
 
                     VStack(alignment: .leading, spacing: DSSpacing.xxs) {
-                        Text(compactSharedWorkspaceBannerTitle)
+                        Text("iCloud Libraries")
                             .font(.subheadline.weight(.semibold))
                         Text(compactSharedWorkspaceSummary)
                             .font(.caption)
@@ -190,12 +190,12 @@ extension DocumentLibraryView {
 
                     Spacer()
 
-                    Text(compactSharedWorkspaceModeLabel)
+                    Text(sharedWorkspaceModeLabel)
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, DSSpacing.sm)
                         .padding(.vertical, DSSpacing.xs)
-                        .background(compactSharedWorkspaceModeColor.opacity(0.15))
-                        .foregroundStyle(compactSharedWorkspaceModeColor)
+                        .background(sharedWorkspaceModeColor.opacity(0.15))
+                        .foregroundStyle(sharedWorkspaceModeColor)
                         .clipShape(Capsule())
                 }
 
@@ -307,53 +307,20 @@ extension DocumentLibraryView {
             || sharedWorkspaceResult != nil
     }
 
-    /// What the person asked for and is running, or how the last of it went while that is still so.
+    /// What the person asked for and is running, or how the last of it went. A move off iCloud says that on the iCloud
+    /// Sync card (`syncNoticeCards`).
     private var sharedWorkspaceResult: String? {
         if let moving = workspaceSyncService.libraryMovingOffICloud { return WorkspaceSyncService.movingMessage(moving.name) }
         if workspaceSyncService.isAddingLibraries { return WorkspaceSyncService.addingMessage }
-        guard let message = sharedWorkspaceRefreshMessage else { return nil }
-        if message.contains("is now Local Only"), let library = libraryMovedOffICloud,
-            containerService.containers.first(where: { $0.id == library })?.syncMode != .localOnly
-        {
-            return nil
-        }
-        return message
-    }
-
-    private var isDisplayingLocalTransitionMessage: Bool {
-        sharedWorkspaceResult?.contains("is now Local Only") == true
-    }
-
-    private var compactSharedWorkspaceBannerTitle: String {
-        isDisplayingLocalTransitionMessage ? "Library Storage" : "iCloud Libraries"
+        return sharedWorkspaceRefreshMessage
     }
 
     private var compactSharedWorkspaceBannerIcon: String {
-        if isDisplayingLocalTransitionMessage {
-            return "folder.fill"
-        }
-        return workspaceSyncService.isUsingSharedWorkspace ? "icloud.fill" : "icloud"
+        workspaceSyncService.isUsingSharedWorkspace ? "icloud.fill" : "icloud"
     }
 
     private var compactSharedWorkspaceBannerIconColor: Color {
-        if isDisplayingLocalTransitionMessage {
-            return .accentColor
-        }
-        return workspaceSyncService.isUsingSharedWorkspace ? .green : .accentColor
-    }
-
-    private var compactSharedWorkspaceModeLabel: String {
-        if isDisplayingLocalTransitionMessage {
-            return "Local Only"
-        }
-        return sharedWorkspaceModeLabel
-    }
-
-    private var compactSharedWorkspaceModeColor: Color {
-        if isDisplayingLocalTransitionMessage {
-            return .secondary
-        }
-        return sharedWorkspaceModeColor
+        workspaceSyncService.isUsingSharedWorkspace ? .green : .accentColor
     }
 
     private var compactSharedWorkspaceSummary: String {
@@ -369,6 +336,9 @@ extension DocumentLibraryView {
     }
 
     private var compactSharedWorkspaceDetail: String? {
+        // The App Store shows no plan for now, and sync waits. "Last synced" alone didn't say so.
+        if hasConfiguredICloudLibraries, !hasICloudSyncAccess { return workspaceSyncService.statusMessage }
+
         if let syncActivitySummary {
             return syncActivitySummary
         }
@@ -401,7 +371,7 @@ extension DocumentLibraryView {
             return "Unavailable"
         }
 
-        return "Preparing"
+        return hasICloudSyncAccess ? "Preparing" : "Waiting"
     }
 
     private var sharedWorkspaceModeColor: Color {
@@ -481,12 +451,14 @@ extension DocumentLibraryView {
 
     @MainActor
     func refreshSharedWorkspaceNow() {
-        guard hasICloudSyncAccess else {
+        guard hasICloudSyncAccess || hasConfiguredICloudLibraries else {
             presentPlanSheet(for: .iCloudSync)
             return
         }
 
         Task { @MainActor in
+            // A library that syncs and no plan is one empty answer from the App Store, so it's asked again.
+            if !hasICloudSyncAccess { await entitlementStore.reconcileEntitlementsOnLaunch() }
             await performSharedWorkspaceRefresh(isManual: true)
         }
     }
@@ -528,7 +500,7 @@ extension DocumentLibraryView {
         guard workspaceSyncService.isUsingSharedWorkspace else {
             presentSharedSyncReviewIfNeeded()
             if isManual {
-                sharedWorkspaceRefreshMessage = workspaceSyncService.pendingBootstrapConflict != nil
+                sharedWorkspaceRefreshMessage = workspaceSyncService.pendingBootstrapConflict != nil || !hasICloudSyncAccess
                     ? workspaceSyncService.statusMessage
                     : (workspaceSyncService.lastErrorMessage ?? "Shared workspace is still unavailable on this device.")
             }

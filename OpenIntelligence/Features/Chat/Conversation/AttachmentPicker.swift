@@ -376,7 +376,7 @@ struct AttachmentMenuButton: View {
 
 #if os(iOS)
     struct ExtendedDocumentPicker: UIViewControllerRepresentable {
-        let onDocumentsPicked: ([URL]) -> Void
+        let onDocumentsPicked: (ImportedFileStaging.Staged) -> Void
 
         func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
             let picker = UIDocumentPickerViewController(
@@ -443,23 +443,8 @@ struct AttachmentMenuButton: View {
             }
 
             func documentPicker(_: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-
-                var copiedURLs: [URL] = []
-
-                for url in urls {
-                    // The URL is already a copy in the app's temp directory because of `asCopy: true`.
-
-                    do {
-                        let destinationURL = try ChatAttachmentFiles.newURL(named: url.lastPathComponent)
-                        try AppSupportPaths.copyPickedFile(at: url, to: destinationURL)
-                        copiedURLs.append(destinationURL)
-                        Log.debug("[ExtendedDocumentPicker] Copied: \(url.lastPathComponent)", category: .ingestion)
-                    } catch {
-                        Log.error("[ExtendedDocumentPicker] Copy failed: \(error)", category: .ingestion)
-                    }
-                }
-
-                parent.onDocumentsPicked(copiedURLs)
+                // Each is already a copy in the app's temporary folder because of `asCopy: true`.
+                parent.onDocumentsPicked(ChatAttachmentFiles.copy(urls))
             }
 
             func documentPickerWasCancelled(_: UIDocumentPickerViewController) {}
@@ -467,7 +452,7 @@ struct AttachmentMenuButton: View {
     }
 #else
     struct ExtendedDocumentPicker: View {
-        let onDocumentsPicked: ([URL]) -> Void
+        let onDocumentsPicked: (ImportedFileStaging.Staged) -> Void
         @Environment(\.dismiss) var dismiss
 
         /// Kept in sync with the iOS `ExtendedDocumentPicker` accepted types.
@@ -496,7 +481,7 @@ struct AttachmentMenuButton: View {
                 .onAppear {
                     MacAttachmentPanel.present(contentTypes: Self.acceptedContentTypes) { urls in
                         if !urls.isEmpty {
-                            onDocumentsPicked(Self.copyIntoAttachments(urls))
+                            onDocumentsPicked(ChatAttachmentFiles.copy(urls))
                         }
                         dismiss()
                     }
@@ -505,33 +490,10 @@ struct AttachmentMenuButton: View {
 
         /// The open panel straight over the window, with no empty sheet under it (5.8 Mac redesign); the chat's
         /// composer calls this.
-        static func presentPanel(onDocumentsPicked: @escaping ([URL]) -> Void) {
+        static func presentPanel(onDocumentsPicked: @escaping (ImportedFileStaging.Staged) -> Void) {
             MacAttachmentPanel.present(contentTypes: acceptedContentTypes) { urls in
-                if !urls.isEmpty { onDocumentsPicked(copyIntoAttachments(urls)) }
+                if !urls.isEmpty { onDocumentsPicked(ChatAttachmentFiles.copy(urls)) }
             }
-        }
-
-        /// Chat attachments live beside the conversation rather than in the document
-        /// workspace, so this keeps its own destination instead of reusing
-        /// `ImportedFileStaging`.
-        private static func copyIntoAttachments(_ urls: [URL]) -> [URL] {
-            var copiedURLs: [URL] = []
-            for url in urls {
-                // The panel hands back the original location, so a sandboxed build
-                // needs security-scoped access before reading it.
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-
-                do {
-                    let destinationURL = try ChatAttachmentFiles.newURL(named: url.lastPathComponent)
-                    try AppSupportPaths.copyPickedFile(at: url, to: destinationURL)
-                    copiedURLs.append(destinationURL)
-                    Log.debug("[ExtendedDocumentPicker] Copied: \(url.lastPathComponent)", category: .ingestion)
-                } catch {
-                    Log.error("[ExtendedDocumentPicker] Copy failed: \(error)", category: .ingestion)
-                }
-            }
-            return copiedURLs
         }
     }
 #endif

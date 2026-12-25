@@ -195,11 +195,6 @@ extension SQLiteFullTextService {
         }
 
         var results: [UUID: Int] = [:]
-        let lowercasedPattern = KeywordText.plainDigits(pattern).lowercased()
-        // "CO2" counts CO₂ as well, "10³" counts 10³ and not 103, and "2" counts no footnote's mark (5.9.1).
-        let hasFormula = KeywordText.hasDigit(lowercasedPattern) && !KeywordText.isNumber(lowercasedPattern)
-        let plain = { (text: String) in hasFormula ? KeywordText.plainDigits(text) : KeywordText.scripted(text) }
-
         while sqlite3_step(statement) == SQLITE_ROW {
             guard let docIdPtr = sqlite3_column_text(statement, 0),
                   let docId = UUID(uuidString: String(cString: docIdPtr)),
@@ -207,15 +202,8 @@ extension SQLiteFullTextService {
                 continue
             }
 
-            let content = plain(KeywordText.original(String(cString: contentPtr))).lowercased()
-
             // Count exact occurrences (FTS5 MATCH may use stemming)
-            var count = 0
-            var searchRange = content.startIndex..<content.endIndex
-            while let range = content.range(of: lowercasedPattern, range: searchRange) {
-                count += 1
-                searchRange = range.upperBound..<content.endIndex
-            }
+            let count = KeywordText.count(of: pattern, in: KeywordText.original(String(cString: contentPtr)))
 
             if count > 0 {
                 results[docId] = count
@@ -231,20 +219,44 @@ extension SQLiteFullTextService {
     /// Get BM25 scores for documents matching a query
     /// This replaces the in-memory BM25Scorer with FTS5's native implementation
     func bm25Scores(query: String, containerId: UUID? = nil) async -> [UUID: Double] {
+        ensureInitialized()
         // Try AND-first (precise) query
-        let results = await search(query: query, containerId: containerId, limit: 1000)
-
-        if !results.isEmpty {
-            return Dictionary(uniqueKeysWithValues: results.map { ($0.documentId, -$0.bm25Score) })
-        }
+        let scores = documentScores(matching: escapeFTS5Query(query), containerId: containerId)
+        guard scores.isEmpty else { return scores }
 
         // AND returned nothing — fall back to OR for broader recall
         // This handles cases where no single document contains ALL query terms
-        let broadResults = await searchBroad(query: query, containerId: containerId, limit: 1000)
-        if !broadResults.isEmpty {
-            Log.debug("[SQLiteFTS5] AND query returned 0 results, OR fallback found \(broadResults.count)", category: .retrieval)
+        let broadScores = documentScores(matching: escapeFTS5QueryBroad(query), containerId: containerId)
+        if !broadScores.isEmpty {
+            Log.debug("[SQLiteFTS5] AND query returned 0 results, OR fallback found \(broadScores.count)", category: .retrieval)
         }
-        return Dictionary(uniqueKeysWithValues: broadResults.map { ($0.documentId, -$0.bm25Score) })
+        return broadScores
+    }
+
+    /// The documents an FTS5 query finds, best first and at most 1,000, with their scores alone. Through 5.9 each came
+    /// with a copy of its whole text and a snippet, which nothing read.
+    private func documentScores(matching query: String, containerId: UUID?) -> [UUID: Double] {
+        guard let db = database else { return [:] }
+        var statement: OpaquePointer?
+        let sql = """
+            SELECT document_id, bm25(documents) FROM documents
+            WHERE documents MATCH ?\(containerId == nil ? "" : " AND container_id = ?")
+            ORDER BY bm25(documents), document_id
+            LIMIT 1000
+            """
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            Log.error("[SQLiteFTS5] Score query prepare failed: \(String(cString: sqlite3_errmsg(db)))", category: .retrieval)
+            return [:]
+        }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_text(statement, 1, query, -1, SQLITE_TRANSIENT)
+        if let containerId { sqlite3_bind_text(statement, 2, containerId.uuidString, -1, SQLITE_TRANSIENT) }
+        var scores: [UUID: Double] = [:]
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard let id = sqlite3_column_text(statement, 0).flatMap({ UUID(uuidString: String(cString: $0)) }) else { continue }
+            scores[id] = -sqlite3_column_double(statement, 1)
+        }
+        return scores
     }
 
     /// Search corpus and return matches with context snippets
@@ -291,11 +303,6 @@ extension SQLiteFullTextService {
         }
 
         var results: [(documentId: UUID, count: Int, context: String)] = []
-        let lowercasedPattern = KeywordText.plainDigits(pattern).lowercased()
-        // "CO2" counts CO₂ as well, "10³" counts 10³ and not 103, and "2" counts no footnote's mark (5.9.1).
-        let hasFormula = KeywordText.hasDigit(lowercasedPattern) && !KeywordText.isNumber(lowercasedPattern)
-        let plain = { (text: String) in hasFormula ? KeywordText.plainDigits(text) : KeywordText.scripted(text) }
-
         while sqlite3_step(statement) == SQLITE_ROW {
             guard let docIdPtr = sqlite3_column_text(statement, 0),
                   let docId = UUID(uuidString: String(cString: docIdPtr)),
@@ -304,18 +311,11 @@ extension SQLiteFullTextService {
             }
 
             let stored = KeywordText.original(String(cString: contentPtr))
-            let content = plain(stored).lowercased()
             let snippet = sqlite3_column_text(statement, 2).map {
                 KeywordText.snippet(String(cString: $0), of: stored, for: pattern, open: ">>>>", close: "<<<<")
             } ?? ""
 
-            // Count occurrences
-            var count = 0
-            var searchRange = content.startIndex..<content.endIndex
-            while let range = content.range(of: lowercasedPattern, range: searchRange) {
-                count += 1
-                searchRange = range.upperBound..<content.endIndex
-            }
+            let count = KeywordText.count(of: pattern, in: stored)
 
             if count > 0 {
                 results.append((documentId: docId, count: count, context: snippet))
@@ -623,7 +623,8 @@ extension SQLiteFullTextService {
         }
         defer { sqlite3_finalize(statement) }
 
-        sqlite3_bind_text(statement, 1, Self.isLookedUpAsTyped(term) ? term : Self.keywordTerm(term), -1, SQLITE_TRANSIENT)
+        let asked = Self.isLookedUpAsTyped(term) ? term : Self.keywordTerm(KeywordText.scripted(term), typed: term)
+        sqlite3_bind_text(statement, 1, asked, -1, SQLITE_TRANSIENT)
         if let containerId { sqlite3_bind_text(statement, 2, containerId.uuidString, -1, SQLITE_TRANSIENT) }
 
         return sqlite3_step(statement) == SQLITE_ROW

@@ -36,11 +36,10 @@ extension RAGService {
             return nil
         }
 
-        // Set the force flag before querying
-        await MainActor.run { self.forceAgenticOnNextQuery = true }
-
         Log.info("[RAG] Re-querying with forced agentic mode: \(query.prefix(50))...", category: .pipeline)
-        return try await self.query(query, streamHandler: streamHandler)
+        return try await Self.$questionInProgress.withValue(QuestionInProgress(goesDeeper: true)) {
+            try await self.query(query, streamHandler: streamHandler)
+        }
     }
 
     /// Execute a RAG query: expand query → embed → hybrid search → re-rank → generate response
@@ -54,8 +53,25 @@ extension RAGService {
         streamHandler: LLMStreamHandler? = nil,
         trace: RetrievalTraceCollector? = nil
     ) async throws -> RAGResponse {
+        try await answeringOneQuestion {
+            try await answer(
+                question, topK: topK, config: config, containerId: containerId, qualityModeOverride: qualityModeOverride,
+                externalEvidence: externalEvidence, streamHandler: streamHandler, trace: trace)
+        }
+    }
+
+    /// `query`, as a step of the question it answers (`QuestionInProgress`).
+    private func answer(
+        _ question: String,
+        topK: Int,
+        config: InferenceConfig?,
+        containerId: UUID?,
+        qualityModeOverride: RAGQualityMode?,
+        externalEvidence: [EvidenceSource]?,
+        streamHandler: LLMStreamHandler?,
+        trace: RetrievalTraceCollector?
+    ) async throws -> RAGResponse {
         resetThinkingTimeline()
-        finishAnswerNowRequested = false
         let stayedOnDeviceWhenAsked = SavedAnswerRoute.staysOnDevice(store: settingsStore)
         let clearCountsWhenAsked = ConversationMemoryService.shared.clearCounts
         // A model that became ready after launch is connected before the question runs (5.8).
@@ -64,8 +80,9 @@ extension RAGService {
         defer { if modelBecameReady { runDeferredEnrichmentsIfNeeded() } }
         // A question asked while search is being set up waits here, before anything else runs, and says so (5.8). It
         // used to start, run the question's understanding, embedding and search, and stop silently at the reranker, so
-        // the bar read "Working" through most of the wait (the owner's iPhone, 2026-11-10).
-        if RerankerSetupStatus.shared.isPreparing {
+        // the bar read "Working" through most of the wait (the owner's iPhone, 2026-11-10). A library with nothing to
+        // search has nothing to wait for, so its passages are counted first (5.9.1).
+        if RerankerSetupStatus.shared.isPreparing, await hasSomethingToSearch(containerId, bringing: externalEvidence) {
             emitThinkingEvent(
                 .planning, title: "Waiting for search to be ready",
                 detail: "Getting search ready on this device, once after each update. Your question starts when it is done.")
@@ -103,6 +120,13 @@ extension RAGService {
            }
           }
         }
+    }
+
+    /// Whether the library a question goes to holds passages, or the question brings its own. A count that failed says
+    /// nothing, so it is yes.
+    private func hasSomethingToSearch(_ containerId: UUID?, bringing evidence: [EvidenceSource]?) async -> Bool {
+        guard (evidence ?? []).isEmpty else { return true }
+        return (try? await dbFor(containerId ?? containerService.activeContainerId).count()) != 0
     }
 
     /// - Parameter trace: optional per-query stage recorder for the retrieval benchmark. Nil
@@ -190,15 +214,10 @@ extension RAGService {
         // and agentic routing decisions to the dedicated coordinator.
         let isAppleFMService = _llmService is AppleFoundationLLMService
         let initialCloudConsentState: CloudConsentState = await MainActor.run {
-            // A sheet no window showed (`giveUpConsentUnlessShown`) ended the asking for that question, not for this one.
-            if Self.unseenConsentEngine === self { Self.unseenConsentEngine = nil }
-            return cloudConsent[.applePCC] ?? .notDetermined
+            cloudConsent[.applePCC] ?? .notDetermined
         }
-        let forceAgentic = await MainActor.run {
-            let forced = self.forceAgenticOnNextQuery
-            self.forceAgenticOnNextQuery = false  // Reset after checking
-            return forced
-        }
+        // "Go Deeper" on this question, not on whichever one starts next (5.9.1).
+        let forceAgentic = Self.questionInProgress?.goesDeeper ?? false
 
         // Lazily create coordinator if not yet initialized (e.g., settingsStore not yet registered)
         let coordinator = await MainActor.run {
@@ -234,7 +253,10 @@ extension RAGService {
         // Quotes only answers with the documents' own words and no model (5.8). Deep Think and Maximum need a model to
         // reason, so a question asked in Quotes only runs through Standard's retrieval and stops before generation.
         let quotesOnly = await MainActor.run { self.quotesOnlySelected }
-        let useAgentic = __unpackRuntimeContextResult.useAgentic && !quotesOnly
+        // So does a question that brings its own evidence, such as one about a picture: a long run has no way to be
+        // given it, and an empty library's was told that there is nothing to search (5.9.1).
+        let bringsEvidence = !(externalEvidence ?? []).isEmpty
+        let useAgentic = __unpackRuntimeContextResult.useAgentic && !quotesOnly && !bringsEvidence
         let qualityMode = __unpackRuntimeContextResult.qualityMode
         var inferenceConfig = __unpackRuntimeContextResult.inferenceConfig
         let initialQueryProfile = __unpackRuntimeContextResult.initialQueryProfile
@@ -245,21 +267,11 @@ extension RAGService {
         let initialWantsCloudContext = __unpackRuntimeContextResult.initialWantsCloudContext
         let initialQueryPlan = __unpackRuntimeContextResult.initialQueryPlan
         let networkAvailable = __unpackRuntimeContextResult.networkAvailable
+        Self.questionInProgress?.mode = qualityMode
 
         // AGENTIC MODE: Use multi-session orchestrator for Deep Think mode
         // Triggered by user selecting Deep Think mode, or via "Go Deeper" re-query
         if useAgentic {
-            // A "Just Once" consent for Private Cloud Compute covers one question. Standard clears
-            // the grant further down, where it sets the query's container. Deep Think and Maximum
-            // return here, so until 5.6 the grant outlived the question it was given for, and the
-            // next Deep Think or Maximum question was sent without the sheet. One question still
-            // makes several model calls under one grant: this runs once, before the first of them.
-            await MainActor.run {
-                VerificationJournal.record(
-                    "consent.grantCleared",
-                    ["mode": "\(qualityMode.canonical)", "had": "\(!self.transientConsentGrants.isEmpty)"])
-                self.transientConsentGrants.removeAll()
-            }
             // With no passages there is nothing to search, so a library that holds none is answered as Standard answers
             // it, and the run doesn't start (5.9.1).
             if passageCount == 0 {

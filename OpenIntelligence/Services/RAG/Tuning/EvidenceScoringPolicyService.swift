@@ -325,7 +325,7 @@ enum EvidenceScoringPolicyService {
     ) -> (score: Float, matchCount: Int)? {
         guard !queryConceptAliases.isEmpty else { return nil }
 
-        let contentLower = content.lowercased()
+        let contentLower = KeywordText.plainDigits(content, footnotes: false).lowercased()
         let matchingConceptCount = queryConceptAliases.filter { aliases in
             aliases.contains { alias in
                 guard alias.count > 1 else { return false }

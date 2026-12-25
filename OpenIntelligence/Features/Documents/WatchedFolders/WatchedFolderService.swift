@@ -184,6 +184,7 @@ final class WatchedFolderService: ObservableObject {
         let staged = read.filter { $0.stagedURL != nil }
         let itemIds = engine.enqueueDocuments(staged.compactMap(\.stagedURL), containerId: folder.libraryId)
         ownItemIds.formUnion(itemIds)
+        RAGService.importsWithAnotherCopy.formUnion(itemIds)
         for (outcome, itemId) in zip(staged, itemIds) {
             var seen = outcome.seen
             seen.queueItemId = itemId
@@ -269,6 +270,7 @@ final class WatchedFolderService: ObservableObject {
         // An item in the queue comes back paused for the person to continue, and nobody asked for these. Only when
         // every paused item is one of these, and they didn't pause the queue themselves.
         let ours = Set(folders.flatMap { $0.files.values.compactMap(\.queueItemId) })
+        RAGService.importsWithAnotherCopy.formUnion(ours)
         let paused = engine.ingestionItems.filter { $0.stage == .paused }
         guard let first = paused.first, paused.allSatisfy({ ours.contains($0.id) }), !engine.ingestionPausedByPerson,
             countAsContinued(first, engine: engine)

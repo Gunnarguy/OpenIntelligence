@@ -330,6 +330,7 @@
                 // after the text is complete, by calling `finishAnswerNow()` as `ChatScreen` does. It
                 // exercises the path a person takes during "Checking sources…" or "Refining…",
                 // which the sample library rarely holds open long enough to press by hand.
+                let asked = QuestionInProgress()
                 if let streamProbe,
                     let raw = LaunchArguments.valueEither(for: "rag-validation-finish-after"),
                     let delay = Double(raw), delay >= 0
@@ -341,20 +342,22 @@
                                 "[StreamProbe] finishAnswerNow() at \(String(format: "%.2f", Date().timeIntervalSince(streamProbe.start)))s",
                                 category: .pipeline
                             )
-                            ragService.finishAnswerNow()
+                            asked.finishAnswerNow()
                         }
                     }
                 }
                 let probeHandler: LLMStreamHandler? = streamProbe.map { probe in
                     { @Sendable event in await MainActor.run { probe.record(event) } }
                 }
-                let (response, auditSnapshot) = try await ragService.queryWithAudit(
-                    configuration.query,
-                    topK: configuration.retrievalTopK ?? 3,
-                    containerId: containerId,
-                    streamHandler: probeHandler,
-                    trace: trace
-                )
+                let (response, auditSnapshot) = try await RAGService.$questionInProgress.withValue(asked) {
+                    try await ragService.queryWithAudit(
+                        configuration.query,
+                        topK: configuration.retrievalTopK ?? 3,
+                        containerId: containerId,
+                        streamHandler: probeHandler,
+                        trace: trace
+                    )
+                }
                 if let streamProbe {
                     let done = Date().timeIntervalSince(streamProbe.start)
                     // Stream events are delivered on tasks of their own, so let the last ones land.

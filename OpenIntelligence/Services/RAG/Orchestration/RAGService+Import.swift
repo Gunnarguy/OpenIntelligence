@@ -44,9 +44,13 @@ extension RAGService {
         // The library first (5.8): an import for a library that is gone stops before its file is copied in.
         let activeContainerId = try await resolveImportLibrary(containerId: containerId, context: context)
         let managedURL = try prepareManagedDocumentURL(from: url)
+        let managedRelativePath = AppSupportPaths.relativePath(for: managedURL)
+        // The row names the copy from the moment there is one: it's how the copy stays while the import needs it
+        // (`removeUnusedCopies`), and how it goes when the import is stopped. Through 5.9 the row of a file attached in
+        // Chat named the attachment until the copy had been hashed (found 2026-12-25).
+        updateIngestionItemMetadata(id: trackingId, documentHash: nil, storageRelativePath: managedRelativePath)
         try await WorkspaceSyncService.ensureItemAvailableLocally(at: managedURL)
         let filename = managedURL.lastPathComponent
-        let managedRelativePath = AppSupportPaths.relativePath(for: managedURL)
 
         let documentHash = await hashAndRecordDocument(managedURL: managedURL, filename: filename, trackingId: trackingId, managedRelativePath: managedRelativePath)
 
@@ -289,7 +293,10 @@ extension RAGService {
             let (avgChunkWords, extractionTime, maxChunkWords, minChunkWords, totalChars, totalWords) = measureExtraction(extractionStartTime: extractionStartTime, document: document, processedChunks: processedChunks, filename: filename)
 
             let combinedText = processedChunks.map { $0.text }.joined(separator: " ")
-            await indexDocumentInSpotlight(activeContainerId: activeContainerId, document: document, combinedText: combinedText, processedChunks: processedChunks, listedInSpotlight: &listedInSpotlight)
+            // A rebuilt document keeps its entry until its new passages are stored.
+            if reusedDocumentId == nil {
+                await indexDocumentInSpotlight(activeContainerId: activeContainerId, document: document, combinedText: combinedText, processedChunks: processedChunks, listedInSpotlight: &listedInSpotlight)
+            }
             try Task.checkCancellation()
 
             await showChunkingStage(trackingId: trackingId, filename: filename, avgChunkWords: avgChunkWords, processedChunks: processedChunks, totalWords: totalWords, fileSizeMB: fileSizeMB, totalChars: totalChars, document: document, minChunkWords: minChunkWords, maxChunkWords: maxChunkWords, extractionTime: extractionTime)
@@ -329,6 +336,12 @@ extension RAGService {
             // container, vectors to whichever one was on screen. See `dbForContainer`.
             try Task.checkCancellation()
             let db = try await dbForContainer(activeContainerId)
+            if let reusedDocumentId {
+                // A rebuild: everything that replaces the document's passages is ready, and only now do they go. They
+                // went before the file was read, so one that couldn't be read left the document without any (2026-12-25).
+                try await clearForItsReplacement(reusedDocumentId)
+                await indexDocumentInSpotlight(activeContainerId: activeContainerId, document: document, combinedText: combinedText, processedChunks: processedChunks, listedInSpotlight: &listedInSpotlight)
+            }
 
             // A store that is empty *before* this batch will afterwards hold nothing but chunks
             // written by the pipeline running right now, so its fingerprint is knowable rather
@@ -583,11 +596,22 @@ extension RAGService {
 
             // Persist corrected config so subsequent queries/ingestion use the real dimension.
             if var current = container {
+                let sizeChanged = current.embeddingDim != actualDimension
                 current.embeddingProviderId = actualProvider
                 current.embeddingDim = actualDimension
                 await MainActor.run {
                     self.containerService.updateContainer(current)
-                    self.invalidateVectorStore(for: activeContainerId, clearStorage: true)
+                    // As `resolveEmbeddingContext` does: passages of the same vector size are embedded again where they
+                    // are, and the library's other documents are rebuilt once this import is over. Through 5.9 they
+                    // had no passages until something else noticed (2026-12-25).
+                    if sizeChanged {
+                        self.invalidateVectorStore(for: activeContainerId, clearStorage: true)
+                    } else {
+                        self.modelChangeRebuildContainerIds.insert(activeContainerId)
+                    }
+                    if !self.documentsForContainer(activeContainerId).isEmpty {
+                        self.enqueuePendingReembed(containerId: activeContainerId)
+                    }
                 }
                 container = current
             } else {
@@ -1746,9 +1770,9 @@ extension RAGService {
 
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let destinationURL = try AppSupportPaths.storeImportedFile(
-            named: url.lastPathComponent, digest: { AppSupportPaths.sha256(of: url) },
-            put: { try AppSupportPaths.copyPickedFile(at: url, to: $0) })
+        // Stopped before the copy is made, an import leaves none behind.
+        try Task.checkCancellation()
+        let destinationURL = try AppSupportPaths.storePickedFile(at: url)
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: destinationURL.path)
         return destinationURL
     }

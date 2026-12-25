@@ -86,7 +86,11 @@ extension WorkspaceSyncService {
                         reason: "The App Store shows no plan on this device right now, so iCloud Sync is waiting.")
                 }
                 // One that can't be saved is tried again at the next pass; the app goes on with this device's libraries.
-                if let paused = try? pauseSyncedLibraries(localInventory.containers, localRoot: localRoot), !paused.isEmpty {
+                let libraries = localInventory.containers
+                let paused = try? await Self.offTheMainActor {
+                    try self.pauseSyncedLibraries(libraries, localRoot: localRoot)
+                }
+                if let paused, !paused.isEmpty {
                     noteSync(end == .ended ? .paused : .pausedNoPlanShown, Self.named(paused))
                     // The list on screen is read again, which a plan that ended while the app was open didn't do.
                     observedWorkspaceChangeCount += 1
@@ -98,7 +102,7 @@ extension WorkspaceSyncService {
                 unsupportedSyncContainerNames = []
                 lastErrorMessage = nil
 
-                return activateLocalWorkspace(reason: "iCloud sync requires a Pro subscription.")
+                return activateLocalWorkspace(reason: "iCloud Sync is part of Pro and Lifetime.")
             }
 
             clearPendingBootstrapState()
@@ -107,7 +111,11 @@ extension WorkspaceSyncService {
         }
 
         // The plan is back: what it paused syncs again. Said once a pass has done it.
-        if let resumed = try? resumePausedLibraries(localInventory.containers, localRoot: localRoot), !resumed.isEmpty {
+        let librariesHere = localInventory.containers
+        let resumed = try? await Self.offTheMainActor {
+            try self.resumePausedLibraries(librariesHere, localRoot: localRoot)
+        }
+        if let resumed, !resumed.isEmpty {
             withdrawPausedNotices(of: Set(resumed.map(\.id)))
             observedWorkspaceChangeCount += 1
             localInventory = (try? await workspaceInventory(at: localRoot)) ?? localInventory
@@ -174,7 +182,7 @@ extension WorkspaceSyncService {
             }
 
             clearPendingBootstrapState()
-            let keptLocal = try await synchronizeConfiguredLibraries(
+            try await synchronizeConfiguredLibraries(
                 localRoot: localRoot,
                 sharedRoot: sharedRoot,
                 localInventory: localInventory,
@@ -182,7 +190,7 @@ extension WorkspaceSyncService {
                 strategy: .mergeLibraries
             )
             recordResolvedBootstrap(for: localSyncedInventory, sharedInventory: offered)
-            passFinished(keptLocal: keptLocal)
+            passFinished()
             return activateSharedWorkspace(root: sharedRoot, reason: "Syncing selected iCloud libraries through iCloud Sync.")
         } catch {
             passFailed(error)
@@ -192,13 +200,13 @@ extension WorkspaceSyncService {
 
     // MARK: - Around a pass
 
-    private enum ICloudFolder {
+    enum ICloudFolder {
         case noAccount
         case noAnswer
         case found(URL)
     }
 
-    private func iCloudFolder() async -> ICloudFolder {
+    func iCloudFolder() async -> ICloudFolder {
         if let foldersForTesting { return .found(foldersForTesting.shared) }
         guard fileManager.ubiquityIdentityToken != nil else { return .noAccount }
         guard let container = await Self.resolveUbiquityContainerURL() else { return .noAnswer }
@@ -208,11 +216,15 @@ extension WorkspaceSyncService {
     /// iCloud's lists, once they are all on this device and their other versions are merged. Read any earlier, a list
     /// that was late counted as an empty one.
     private func readICloudsLists(in sharedRoot: URL, localInventory: WorkspaceInventory) async throws -> WorkspaceInventory {
-        try await bringICloudsLists(to: sharedRoot, here: Set(localInventory.containers.map(\.id)))
-        return try await workspaceInventory(at: sharedRoot)
+        do {
+            try await bringICloudsLists(to: sharedRoot, here: Set(localInventory.containers.map(\.id)))
+            return try await workspaceInventory(at: sharedRoot)
+        } catch is DecodingError {
+            throw WorkspaceSyncError.listUnreadable
+        }
     }
 
-    private func bringICloudsLists(to sharedRoot: URL, here: Set<UUID>) async throws {
+    func bringICloudsLists(to sharedRoot: URL, here: Set<UUID>) async throws {
         try ensureDirectory(sharedRoot)
         await prepareWorkspaceDownloads(root: sharedRoot)
         // Before the folder is read (5.8): see `waitUntilSyncFilesAreFree`.
@@ -222,7 +234,8 @@ extension WorkspaceSyncService {
     }
 
     /// The libraries of iCloud's that a pass keeps on this device, by the rules `synchronizeConfiguredLibraries` goes by.
-    private func librariesToTake(
+    /// Off the main actor: it waits for a list another writer holds, in each pass.
+    @concurrent nonisolated func librariesToTake(
         from sharedInventory: WorkspaceInventory, localInventory: WorkspaceInventory, sharedRoot: URL
     ) async throws -> WorkspaceInventory {
         let deletedThere = Set(try deletedLibraries(in: sharedRoot).compactMap(UUID.init(uuidString:)))
@@ -235,7 +248,9 @@ extension WorkspaceSyncService {
             return !movedOff.contains(library.id) && library.vectorDBKind == .persistentJSON
         }
         let staying = localInventory.containers.filter { $0.syncMode == .localOnly || !deletedThere.contains($0.id) }
-        let room = max(0, EntitlementStore.currentLibraryLimit(defaults: defaults) - countedLibraryCount(of: staying))
+        // On the main actor, where the engine framework's own `EntitlementStore` keeps it (`EngineSDKCompatibility`).
+        let limit = await MainActor.run { [defaults] in EntitlementStore.currentLibraryLimit(defaults: defaults) }
+        let room = max(0, limit - countedLibraryCount(of: staying))
         let tooMany = Set(takeable.filter { here[$0.id] == nil }.dropFirst(room).map(\.id))
         let taken = takeable.filter { !tooMany.contains($0.id) }
         let ids = Set(taken.map(\.id))
@@ -248,9 +263,9 @@ extension WorkspaceSyncService {
     }
 
     /// A pass got to its end: what a person reads of it, and another try when a search index had to wait.
-    private func passFinished(keptLocal: [String]) {
+    private func passFinished() {
         let (waiting, unsupported) = passFindings.withLock { ($0.indexesWaiting, $0.unsupportedInICloud) }
-        lastErrorMessage = Self.keptLocalMessage(keptLocal) ?? Self.waitingIndexMessage(waiting)
+        lastErrorMessage = Self.waitingIndexMessage(waiting)
         unsupportedSyncContainerNames = unsupported
         notePassFindings()
         noteReturnedLibraries()
@@ -288,14 +303,13 @@ extension WorkspaceSyncService {
     func resolvePendingBootstrap(using choice: BootstrapChoice) async -> Bool {
         guard isSyncEnabled else { return false }
         guard EntitlementStore.currentEffectiveTier(defaults: self.defaults).isAtLeast(.pro) else { return false }
-        guard let pendingBootstrapPlan else {
-            return await reconfigureIfNeeded()
-        }
+        // With no pass beside it: two at once wrote the same lists in turn.
+        return await withoutSyncPasses { await resolvePendingBootstrapNow(using: choice) }
+    }
 
-        Self.isSyncWriteInProgress = true
-        defer {
-            Self.isSyncWriteInProgress = false
-        }
+    private func resolvePendingBootstrapNow(using choice: BootstrapChoice) async -> Bool {
+        // Nothing to answer, or a pass that was running has answered it. The next one starts right after this.
+        guard let pendingBootstrapPlan else { return await reconfigureIfNeeded() }
 
         do {
             // Copies for looking into a bad merge. One that can't be made doesn't stop the person's choice (2026-12-24).
@@ -310,27 +324,27 @@ extension WorkspaceSyncService {
                 for library in pendingBootstrapConflict?.localOnlyLibraryIDs ?? [] {
                     noteSyncModeChosen(.iCloudShared, for: library)
                 }
-                let keptLocal = try await synchronizeConfiguredLibraries(
+                try await synchronizeConfiguredLibraries(
                     localRoot: pendingBootstrapPlan.localRoot,
                     sharedRoot: pendingBootstrapPlan.sharedRoot,
                     localInventory: localInventory,
                     sharedInventory: sharedInventory,
                     strategy: .mergeLibraries
                 )
-                passFinished(keptLocal: keptLocal)
+                passFinished()
                 recordResolvedBootstrap(for: pendingBootstrapPlan.localInventory, sharedInventory: pendingBootstrapPlan.sharedInventory)
                 clearPendingBootstrapState()
                 return activateSharedWorkspace(root: pendingBootstrapPlan.sharedRoot, reason: "Kept both sets of iCloud libraries in iCloud Sync.")
 
             case .useICloudWorkspace:
-                let keptLocal = try await synchronizeConfiguredLibraries(
+                try await synchronizeConfiguredLibraries(
                     localRoot: pendingBootstrapPlan.localRoot,
                     sharedRoot: pendingBootstrapPlan.sharedRoot,
                     localInventory: localInventory,
                     sharedInventory: sharedInventory,
                     strategy: .useICloudWorkspace
                 )
-                passFinished(keptLocal: keptLocal)
+                passFinished()
                 recordResolvedBootstrap(for: pendingBootstrapPlan.localInventory, sharedInventory: pendingBootstrapPlan.sharedInventory)
                 clearPendingBootstrapState()
                 return activateSharedWorkspace(root: pendingBootstrapPlan.sharedRoot, reason: "Using the existing set of iCloud libraries from iCloud Sync.")
@@ -385,7 +399,7 @@ extension WorkspaceSyncService {
             }
             clearPendingBootstrapState()
 
-            let keptLocal = try await synchronizeConfiguredLibraries(
+            try await synchronizeConfiguredLibraries(
                 localRoot: localRoot,
                 sharedRoot: sharedRoot,
                 localInventory: localInventory,
@@ -397,14 +411,20 @@ extension WorkspaceSyncService {
             )
 
             let (waiting, unsupported) = passFindings.withLock { ($0.indexesWaiting, $0.unsupportedInICloud) }
-            passFinished(keptLocal: keptLocal)
+            let left = passFindings.withLock { $0.leftInICloud ?? [] }
+            passFinished()
             librariesFoundInICloud = []
             let added = await librariesAdded(since: before)
+            // Why nothing was added.
+            let isForWantOfRoom = added.isEmpty && unsupported.isEmpty && !left.isEmpty
             guard !savedIds(Self.syncedLibraryIdsDefaultsKey).isEmpty else {
                 activateLocalWorkspace(reason: "All libraries are local only.")
-                return Self.addedMessage(added, stillDownloading: false, unsupported: unsupported)
+                return isForWantOfRoom
+                    ? Self.leftInICloudMessage(left.map(\.name))
+                    : Self.addedMessage(added, stillDownloading: false, unsupported: unsupported)
             }
             activateSharedWorkspace(root: sharedRoot, reason: "Connected existing iCloud libraries to this device.")
+            if isForWantOfRoom { return Self.leftInICloudMessage(left.map(\.name)) }
             return Self.addedMessage(added, stillDownloading: !waiting.isEmpty, unsupported: unsupported)
         } catch {
             passFailed(error)
@@ -574,7 +594,8 @@ extension WorkspaceSyncService {
             // `resourceValues` throws while the item is still a placeholder, which
             // is the normal state for most of this loop. Keep polling instead of
             // surfacing that as the failure.
-            if let values = try? url.resourceValues(forKeys: [
+            // A new URL each time: one keeps the values it read before.
+            if let values = try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [
                 .ubiquitousItemDownloadingStatusKey
             ]), values.ubiquitousItemDownloadingStatus == .current {
                 return

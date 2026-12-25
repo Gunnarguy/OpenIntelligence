@@ -283,7 +283,8 @@ extension RAGService {
         allChunks: [DocumentChunk],
         excludeIds: Set<UUID>
     ) -> [RetrievedChunk] {
-        let queryLower = query.lowercased()
+        // Small digits as plain ones here and in the passages (`KeywordText.plainDigits`), so CO2 finds "CO_2" (5.9.1).
+        let queryLower = KeywordText.plainDigits(query).lowercased()
 
         // Extract meaningful query words (skip stopwords and short words)
         let precisionStopWords = Self.stopWords.union(["many", "much"])
@@ -478,7 +479,7 @@ extension RAGService {
             "than", "then", "so", "if", "but", "up", "out", "by", "re", "please", "can you", "tell me",
         ]
 
-        let words = query.lowercased()
+        let words = KeywordText.scripted(query).lowercased()
             .components(separatedBy: .alphanumerics.inverted)
             .filter { $0.count >= 2 && !stopwords.contains($0) }
 
@@ -515,7 +516,7 @@ extension RAGService {
             "there", "here", "also", "just", "some", "any", "all", "each", "every",
             "than", "then", "so", "if", "but", "up", "out", "by", "re",
         ]
-        let queryWords = query.lowercased()
+        let queryWords = KeywordText.plainDigits(query).lowercased()
             .components(separatedBy: .alphanumerics.inverted)
             .filter { $0.count >= 2 && !stopwords.contains($0) }
         let queryKeywords = Set(queryWords)
@@ -803,10 +804,12 @@ extension RAGService {
         return normalized
     }
 
-    private static func trustedSectionTokens(from raw: String?) -> Set<String>? {
+    /// The words of a section's title that a question's words are compared with, its small digits as plain ones as theirs
+    /// are. An import writes "CO₂" as "CO_2", and a title with a "_" left after that is a file's name or the like.
+    nonisolated static func trustedSectionTokens(from raw: String?) -> Set<String>? {
         guard let raw else { return nil }
 
-        let normalized = OCRConfiguration.normalizeExtractedText(raw)
+        let normalized = KeywordText.plainDigits(OCRConfiguration.normalizeExtractedText(raw), footnotes: false)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else { return nil }
         guard !normalized.contains("_"), !normalized.contains("|") else { return nil }
@@ -916,7 +919,8 @@ extension RAGService {
         // made in a sheet another engine showed, counts here (5.7).
         refreshCloudConsentFromDefaults()
 
-        if await hasTransientGrant(for: provider) {
+        // Just Once, for the question this is a step of (5.9.1, `QuestionInProgress`). Never, saved since, wins over it.
+        if Self.questionInProgress?.allows(provider) == true, cloudConsent[provider] != .denied {
             await recordTransmission(record, grant: "session")
             return
         }
@@ -949,7 +953,7 @@ extension RAGService {
         }
 
         // A question whose sheet already went unseen asks no more (5.7).
-        if consentUnavailableForThisEngine || Self.unseenConsentEngine === self {
+        if consentUnavailableForThisEngine || Self.questionInProgress?.consentWentUnseen == true {
             throw RAGServiceError.cloudConsentUnavailable(provider: provider)
         }
 
@@ -1019,38 +1023,70 @@ extension RAGService {
         #endif
 
         let decision = await cloudConsentDecision(for: provider, record: record)
+        let wentUnseen = Self.unseenConsentRequests.remove(record.id) != nil
         // A question stopped while it waited uses no answer to the sheet.
         try Task.checkCancellation()
 
         switch decision {
-        case .allowOnce:
-            await rememberTransientGrant(provider)
-            return
-        case .allowAndRemember:
+        case .allowOnce, .allowAndRemember:
             return
         case .deny:
             // A sheet no window showed is not a refusal, and nothing was remembered.
-            if consentRequestWentUnseen {
-                consentRequestWentUnseen = false
-                if asksThroughRelay {
-                    consentUnavailableForThisEngine = true
-                } else {
-                    Self.unseenConsentEngine = self
-                }
-                throw RAGServiceError.cloudConsentUnavailable(provider: provider)
-            }
-            throw RAGServiceError.cloudConsentDenied(provider: provider)
+            throw wentUnseen
+                ? RAGServiceError.cloudConsentUnavailable(provider: provider)
+                : RAGServiceError.cloudConsentDenied(provider: provider)
         }
     }
 
-    /// Internal so a test can ask it (`CloudConsentRelayTests`).
+    /// The requests for a consent sheet, in the order they were made: the first has the sheet and the others wait for
+    /// their turn (5.9.1). One line for the whole app, so a question's, a picture's and an action's sheet are never up
+    /// together. Through 5.9 a second question answered the first one's open sheet with Don't Allow while the person read
+    /// it.
+    @MainActor static var consentLine: [UUID] = []
+    /// Requests given up because no window showed their sheet, each taken out by the caller that asked.
+    @MainActor static var unseenConsentRequests: Set<UUID> = []
+
+    /// The person's answer for one request, asked for with the sheet unless it is already known. Internal so a test can
+    /// ask it (`CloudConsentRelayTests`).
     @MainActor
     func cloudConsentDecision(
         for provider: CloudProvider,
         record: CloudTransmissionRecord
     ) async -> CloudConsentDecision {
-        let state = cloudConsent[provider] ?? .notDetermined
-        switch state {
+        if let known = await knownConsentDecision(for: provider, record: record) { return known }
+
+        let id = record.id
+        Self.consentLine.append(id)
+        // Left once the answer is on the question, so its next step in the line finds it.
+        defer { Self.consentLine.removeAll { $0 == id } }
+        if Self.consentLine.first != id {
+            while Self.consentLine.first != id {
+                // A stopped question leaves the line.
+                guard !Task.isCancelled else { return .deny }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            // The sheet before this one may have settled it: Always Allow, Never, or Just Once for another step of this
+            // question.
+            refreshCloudConsentFromDefaults()
+            if let known = await knownConsentDecision(for: provider, record: record) { return known }
+        }
+        guard !Task.isCancelled else { return .deny }
+
+        let decision = await showConsentSheet(for: record)
+        if !record.isPicture, let question = Self.questionInProgress {
+            if decision == .allowOnce { question.allowOnce(provider) }
+            if Self.unseenConsentRequests.contains(id) { question.consentWasNotSeen() }
+        }
+        return decision
+    }
+
+    /// What needs no sheet: the saved choice, and what the person already said for this question. A picture's sheet is
+    /// about that picture, so a question's Just Once isn't read for it.
+    @MainActor
+    private func knownConsentDecision(
+        for provider: CloudProvider, record: CloudTransmissionRecord
+    ) async -> CloudConsentDecision? {
+        switch cloudConsent[provider] ?? .notDetermined {
         case .allowed:
             await recordTransmission(record, grant: "remembered")
             return .allowAndRemember
@@ -1066,50 +1102,52 @@ extension RAGService {
             )
             return .deny
         case .notDetermined:
-            // A picture's request and an answer's never settle each other (5.9.1): the later one waits for the person to
-            // answer the sheet already up, then reads the permission again, since Always Allow or Never covers it too.
-            if pendingConsentContinuation != nil, record.isPicture || pendingCloudConsent?.isPicture == true {
-                while pendingConsentContinuation != nil {
-                    guard !Task.isCancelled else { return .deny }
-                    try? await Task.sleep(for: .milliseconds(100))
+            guard !record.isPicture, let question = Self.questionInProgress else { return nil }
+            if question.allows(provider) {
+                await recordTransmission(record, grant: "session")
+                return .allowOnce
+            }
+            if question.consentWentUnseen {
+                Self.unseenConsentRequests.insert(record.id)
+                return .deny
+            }
+            return nil
+        }
+    }
+
+    /// Puts the request up, now that it is its turn, and waits for the person. The time a window has to show it starts
+    /// here, not while the request stood in line.
+    @MainActor
+    private func showConsentSheet(for record: CloudTransmissionRecord) async -> CloudConsentDecision {
+        pendingCloudConsent = record
+        TelemetryCenter.emit(
+            .system,
+            title: "Cloud consent requested",
+            metadata: [
+                "provider": record.provider.shortName,
+                "model": record.modelName,
+                "chars": "\(record.promptCharacterCount)",
+                "chunks": "\(record.contextChunkCount)",
+            ]
+        )
+        let id = record.id
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                pendingConsentContinuation = continuation
+                // The chat shows the sheet for its own engine. For an engine an action built for its
+                // question, the app's root view shows it through the relay (5.7). Posted after the
+                // continuation is kept, because the relay can give a request up at once.
+                if asksThroughRelay {
+                    CloudConsentRelay.shared.post(
+                        record,
+                        resolve: { [weak self] decision in await self?.resolveCloudConsent(id, decision: decision) },
+                        abandon: { [weak self] in self?.abandonCloudConsentRequest(id) })
+                } else {
+                    giveUpConsentUnlessShown(id)
                 }
-                refreshCloudConsentFromDefaults()
-                return await cloudConsentDecision(for: provider, record: record)
             }
-            if let continuation = pendingConsentContinuation {
-                continuation.resume(returning: .deny)
-                pendingConsentContinuation = nil
-            }
-            pendingCloudConsent = record
-            TelemetryCenter.emit(
-                .system,
-                title: "Cloud consent requested",
-                metadata: [
-                    "provider": provider.shortName,
-                    "model": record.modelName,
-                    "chars": "\(record.promptCharacterCount)",
-                    "chunks": "\(record.contextChunkCount)",
-                ]
-            )
-            let id = record.id
-            return await withTaskCancellationHandler {
-                await withCheckedContinuation { continuation in
-                    pendingConsentContinuation = continuation
-                    // The chat shows the sheet for its own engine. For an engine an action built for its
-                    // question, the app's root view shows it through the relay (5.7). Posted after the
-                    // continuation is kept, because the relay can give a request up at once.
-                    if asksThroughRelay {
-                        CloudConsentRelay.shared.post(
-                            record,
-                            resolve: { [weak self] decision in await self?.resolveCloudConsent(id, decision: decision) },
-                            abandon: { [weak self] in self?.abandonCloudConsentRequest(id) })
-                    } else {
-                        giveUpConsentUnlessShown(id)
-                    }
-                }
-            } onCancel: {
-                Task { @MainActor [weak self] in self?.dropCloudConsentRequest(id) }
-            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.dropCloudConsentRequest(id) }
         }
     }
 
@@ -1121,8 +1159,7 @@ extension RAGService {
     func allowsPrivateCloudCompute(for record: CloudTransmissionRecord) async -> Bool {
         refreshCloudConsentFromDefaults()
         let decision = await cloudConsentDecision(for: .applePCC, record: record)
-        // A sheet nobody saw is this picture's, not the next answer's.
-        consentRequestWentUnseen = false
+        Self.unseenConsentRequests.remove(record.id)
         return decision != .deny
     }
 
@@ -1154,16 +1191,6 @@ extension RAGService {
         )
     }
 
-    @MainActor
-    private func hasTransientGrant(for provider: CloudProvider) async -> Bool {
-        transientConsentGrants.contains(provider)
-    }
-
-    @MainActor
-    private func rememberTransientGrant(_ provider: CloudProvider) async {
-        transientConsentGrants.insert(provider)
-    }
-
     /// Public wrapper for Deep Think consent checking
     /// Allows AgenticOrchestrator to trigger the same consent flow as Standard mode
     func ensureConsentForDeepThink(
@@ -1182,12 +1209,6 @@ extension RAGService {
             allowPrivateCloudCompute: allowPrivateCloudCompute,
             modelExecutionPlan: modelExecutionPlan
         )
-    }
-
-    /// Check if there's a transient consent grant for PCC (exposed for Deep Think)
-    @MainActor
-    func hasTransientPCCGrant() -> Bool {
-        transientConsentGrants.contains(.applePCC)
     }
 
     // MARK: - Contextual Retrieval Helper

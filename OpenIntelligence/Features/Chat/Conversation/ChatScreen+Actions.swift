@@ -185,18 +185,59 @@ extension ChatScreen {
     }
 
     func persistChatHistory(for containerId: UUID?) {
+        let removed = takenOut.subtracting(messages.map(\.id))
+        let shown = openThreadId
         openThreadId = ragService.persistChatHistory(
-            messages, for: containerId, threadId: openThreadId, writer: windowId)
+            messages, for: containerId, threadId: shown, writer: windowId, removing: removed)
+        // The conversation was deleted meanwhile, and its last question started a new one.
+        if let shown, shown != openThreadId { messages = ragService.chatHistory(for: containerId) }
+        takenOut = []
+        // A question asked again is no longer a lost one.
+        PendingAnswerStore.clear { removed.contains($0) }
         PendingAnswerStore.forgetOnceSaved { ragService.isSaved($0) }
     }
 
+    /// Takes messages out of the conversation, for its next save to record as removed (`RAGService.persistChatHistory`).
+    func takeOut(_ ids: Set<UUID>) {
+        messages.removeAll { ids.contains($0.id) }
+        takenOut.formUnion(ids)
+    }
+
+    /// Asks a question of this conversation again in place of the messages it had. They stay when nothing could be sent,
+    /// as at the free plan's Maximum limit (through 5.9 both were gone, and the next save made it permanent).
+    func askAgain(_ question: String, inPlaceOf ids: Set<UUID>) {
+        let conversation = messages
+        takeOut(ids)
+        if !sendMessage(question) {
+            messages = conversation
+            takenOut.subtract(ids)
+        }
+    }
+
     /// Another window saved the conversation this one shows: take its messages, or this window's next question would
-    /// save its older copy over them.
+    /// save its older copy over them. One deleted in another window, or on another device, leaves this one too, with the
+    /// answer being written in it: through 5.9 the next save brought all of it back.
     func takeSavedConversation(_ notification: Notification) {
         guard let saved = notification.object as? SavedConversation, saved.writer != windowId,
             let openThreadId, saved.threadId == openThreadId
         else { return }
+        if saved.isDeleted { endDeletedConversationsWork() }
         messages = saved.messages
+    }
+
+    /// Ends what still runs in this window for a conversation that was deleted.
+    private func endDeletedConversationsWork() {
+        giveUpQuestionWaitingForFiles()
+        followUpSuggestionsTask?.cancel()
+        followUpSuggestionsTask = nil
+        followUpSuggestions = []
+        lastSemanticQuery = nil
+        takenOut = []
+        guard isProcessing else { return }
+        cancelInFlightQueryWork()
+        resetStreamingState()
+        isProcessing = false
+        stage = .idle
     }
 
     /// Whether the open conversation may be left for another one. While its answer is being written it may not: the
@@ -206,10 +247,7 @@ extension ChatScreen {
         guard isProcessing else { return true }
         let library = ragService.containerService.activeContainerId
         if let openThreadId, ragService.threadStore.isDeleted(openThreadId, in: library) {
-            cancelInFlightQueryWork()
-            resetStreamingState()
-            isProcessing = false
-            stage = .idle
+            endDeletedConversationsWork()
             return true
         }
         // A question still waiting for its attached files has no answer being written. `openConversation` gives it back.
@@ -238,6 +276,7 @@ extension ChatScreen {
         }
         messages = ragService.loadThread(threadId, for: library)
         openThreadId = ragService.activeThreadIds[library]
+        takenOut = []
         // Both belong to the conversation that was open: its follow-up questions, and the question a short reply such as
         // "more" stands for (2026-12-24).
         followUpSuggestionsTask?.cancel()
@@ -254,17 +293,21 @@ extension ChatScreen {
         attachmentImportTask = nil
     }
 
-    func appendAndPersistMessage(_ message: ChatMessage, for containerId: UUID) {
-        if ragService.containerService.activeContainerId == containerId {
-            messages.append(message)
-            persistChatHistory(for: containerId)
-            recordForLibraryWidget(message, in: containerId)
+    /// Adds an answer to the conversation it was asked in, `thread`, under `question`. When this window shows another one
+    /// by then it goes into that conversation's file: through 5.9 it went into whichever one its library had open.
+    /// Without a `thread` it goes into the conversation on screen.
+    func appendAndPersistMessage(
+        _ message: ChatMessage, for containerId: UUID, askedIn thread: UUID? = nil, under question: UUID? = nil
+    ) {
+        if let thread, let question,
+            thread != openThreadId || ragService.containerService.activeContainerId != containerId
+        {
+            ragService.addAnswer(message, to: question, in: thread, library: containerId)
             return
         }
-
-        var history = ragService.chatHistory(for: containerId)
-        history.append(message)
-        ragService.persistChatHistory(history, for: containerId)
+        messages.append(message)
+        persistChatHistory(for: containerId)
+        recordForLibraryWidget(message, in: containerId)
     }
 
     /// The "Your Library" widget shows the last question in the open library and the start of its answer (5.7,
@@ -308,6 +351,7 @@ extension ChatScreen {
         endPreviousLibrarysAnswer()
         messages = ragService.chatHistory(for: library)
         openThreadId = ragService.activeThreadIds[library]
+        takenOut = []
         lastLoadedChatContainerId = library
         followUpSuggestionsTask?.cancel()
         followUpSuggestions = []
@@ -490,6 +534,7 @@ extension ChatScreen {
         }
 
         messages.removeAll()
+        takenOut = []
         lastSemanticQuery = nil
         openThreadId = ragService.activeThreadIds[ragService.containerService.activeContainerId]
         stage = .idle
@@ -527,9 +572,8 @@ extension ChatScreen {
             isProcessing = false
         }
 
-        // This conversation's question goes with it. Another window's stays.
-        PendingAnswerStore.clear { question in messages.contains { $0.id == question } }
         messages.removeAll()
+        takenOut = []
         lastSemanticQuery = nil
         stage = .idle
         generationStart = nil
@@ -548,6 +592,7 @@ extension ChatScreen {
         showRetrievedDetails = false
         thinkingEvents.removeAll()
         requestedExecutionContext = .automatic
+        // Its unanswered questions go with it (`EvidenceThreadStore.deleteThread`). Another conversation's stay.
         ragService.clearChatHistory(for: ragService.containerService.activeContainerId, threadId: openThreadId)
         openThreadId = nil
         // The "Your Library" widget drops the cleared conversation's last answer (5.7), and only that one's.
@@ -565,7 +610,7 @@ extension ChatScreen {
         // is asked to end its checks and return that response instead. Words still waiting to be drawn show at once.
         if isAnswerTextComplete {
             flushStreamingBufferToVisibleText()
-            ragService.finishAnswerNow()
+            askedQuestion?.finishAnswerNow()
             DSHaptics.selection()
             return
         }
@@ -583,10 +628,7 @@ extension ChatScreen {
 
         // If we have partial text, save it as a message
         let sanitizedPartial = sanitizeFinalResponse(streamingText)
-        let keptContent = partialResponseMessageContent(
-            sanitizedPartial: sanitizedPartial,
-            userInitiatedStop: true
-        )
+        let keptContent = Self.partialAnswer(sanitizedPartial)
         VerificationJournal.record(
             "answer.stopped",
             ["mode": "\(effectiveQualityMode)", "kept": "\(keptContent != nil)",
@@ -596,8 +638,9 @@ extension ChatScreen {
                 role: .assistant,
                 content: partialContent
             )
-            partial.containerId = ragService.containerService.activeContainerId
-            appendAndPersistMessage(partial, for: partial.containerId ?? ragService.containerService.activeContainerId)
+            let library = ragService.containerService.activeContainerId
+            partial.containerId = library
+            appendAndPersistMessage(partial, for: library)
         }
 
         // Reset all processing state
@@ -620,18 +663,9 @@ extension ChatScreen {
             if previousMessage.role != .user {
                 askDeeperAgain(message, at: index)
             } else {
-                let conversation = messages
-                // Remove the assistant response we're regenerating
-                messages.remove(at: index)
-
-                // Remove the user message too (sendMessage will re-add it)
-                messages.remove(at: index - 1)
-
-                // Re-send the query
                 DSHaptics.selection()
-                // At the free plan's Maximum limit nothing is sent, and the question and its answer stay (through 5.9
-                // both were gone, and the next save made it permanent).
-                if !sendMessage(previousMessage.content) { messages = conversation }
+                // The question too: sending adds it again.
+                askAgain(previousMessage.content, inPlaceOf: [message.id, previousMessage.id])
             }
         }
     }
@@ -639,15 +673,17 @@ extension ChatScreen {
     /// How a Go Deeper that failed starts its message, so its Retry knows what to run again.
     private static let goDeeperFailureLead = "Go Deeper didn't finish."
 
-    /// Retry on an answer with no question right above it: one Go Deeper added, or its failure. It runs Go Deeper
-    /// again; through 5.9 the button did nothing.
+    /// Retry on an answer with no question right above it: one Go Deeper added, its failure, or its answer put back after
+    /// a relaunch. It runs Go Deeper again; through 5.9 the button did nothing.
     private func askDeeperAgain(_ message: ChatMessage, at index: Int) {
         // `traceQuery` names the question of an answer whose record doesn't, such as Quotes only's, until the app closes.
         if message.traceQuery != nil
             || (message.metadata?.usedAgenticMode == true && message.metadata?.originalQuery != nil)
         {
             goDeeper(from: message, replacing: message.id)
-        } else if message.content.hasPrefix(Self.goDeeperFailureLead),
+        } else if message.content.hasPrefix(Self.goDeeperFailureLead)
+            || [PendingAnswerStore.Record.closedNote, PendingAnswerStore.Record.unsavedNote]
+                .contains(where: message.content.hasSuffix),
             let answer = messages[..<index].last(where: { $0.metadata?.canGoDeeper == true })
         {
             goDeeper(from: answer, replacing: message.id)
@@ -698,6 +734,24 @@ extension ChatScreen {
         let askedAt = Date()
         currentQuerySessionId = querySessionId
         currentQueryContainerId = conversationLibrary
+        let conversation = openThreadId
+        let asked = QuestionInProgress(window: windowId, goesDeeper: true)
+        askedQuestion = asked
+        // Kept like any other question until its answer is saved (5.9.1). It adds none to the conversation, so its
+        // record has an id of its own.
+        let runId = UUID()
+        questionsBeingAnswered.begin(runId, in: windowId)
+        PendingAnswerStore.record(
+            messageId: runId, question: question, mode: effectiveQualityMode, containerId: conversationLibrary,
+            threadId: conversation, deepens: message.id, now: askedAt)
+        let written = UndrawnAnswer()
+        let keepWritten: LLMStreamHandler = { event in
+            await MainActor.run {
+                guard written.take(event) else { return }
+                PendingAnswerStore.keepAnswer(
+                    self.sanitizeFinalResponse(written.text), forQuestion: runId, fromLongRun: event.isFromLongRun)
+            }
+        }
         // The same background time and Lock Screen progress any other answer gets (2026-12-24).
         continuedQueryCoordinator.begin(query: question, sessionId: querySessionId)
 
@@ -706,6 +760,7 @@ extension ChatScreen {
 
             defer {
                 Task { @MainActor in
+                    self.questionsBeingAnswered.end(runId)
                     if Self.longAnswer?.session == querySessionId { Self.longAnswer = nil }
                     guard self.currentQuerySessionId == querySessionId else { return }
                     self.currentQuerySessionId = nil
@@ -731,9 +786,11 @@ extension ChatScreen {
             do {
                 // What `reQueryWithAgenticMode` does, with this answer's question and library, and marked as asked in
                 // Chat so it waits for the app to come back instead of giving up in the background.
-                await MainActor.run { capturedService.forceAgenticOnNextQuery = true }
                 let response = try await RAGService.$answerAskedInChat.withValue(true) {
-                    try await capturedService.query(question, containerId: askedLibrary)
+                    try await RAGService.$questionInProgress.withValue(asked) {
+                        try await capturedService.query(
+                            question, containerId: askedLibrary, streamHandler: keepWritten)
+                    }
                 }
                 await MainActor.run {
                     guard self.currentQuerySessionId == querySessionId else { return }
@@ -749,8 +806,10 @@ extension ChatScreen {
                     deeperMessage.containerId = askedLibrary
                     deeperMessage.traceQuery = question
                     deeperMessage.thinkingEvents = self.thinkingEvents
-                    self.messages.removeAll { $0.id == replacedId }
-                    self.appendAndPersistMessage(deeperMessage, for: conversationLibrary)
+                    if let replacedId { self.takeOut([replacedId]) }
+                    self.appendAndPersistMessage(
+                        deeperMessage, for: conversationLibrary, askedIn: conversation, under: message.id)
+                    self.finishPendingQuestion(runId, with: deeperMessage)
                     self.countMaximumRun(response.metadata, askedAt: askedAt)
                     // A Deep Think answer can't go deeper, so the tour's "Not in your documents" card is done.
                     TourContext.lastAnswerNotFound = false
@@ -787,8 +846,12 @@ extension ChatScreen {
                     failure.containerId = askedLibrary
                     failure.traceQuery = question
                     // Retrying a failure replaces it. Retrying an answer keeps that answer.
-                    self.messages.removeAll { $0.id == replacedId && $0.metadata == nil }
-                    self.appendAndPersistMessage(failure, for: conversationLibrary)
+                    if let replaced = self.messages.first(where: { $0.id == replacedId }), replaced.metadata == nil {
+                        self.takeOut([replaced.id])
+                    }
+                    self.appendAndPersistMessage(
+                        failure, for: conversationLibrary, askedIn: conversation, under: message.id)
+                    PendingAnswerStore.clear(question: runId)
                     self.resetStreamingState()
                     if !self.isAppeared {
                         ChatAnswerNotice.shared.answerFinishedOffScreen()
@@ -799,6 +862,27 @@ extension ChatScreen {
         if let currentQueryTask {
             Self.longAnswer = LongAnswer(
                 window: windowId, session: querySessionId, task: currentQueryTask, windowIsOpen: isThisWindowOpen)
+        }
+    }
+
+    /// The words of an answer the chat doesn't draw as it is written, as Go Deeper's.
+    @MainActor private final class UndrawnAnswer {
+        private(set) var text = ""
+        private var isFinished = false
+
+        /// Adds an event's words, and says whether the answer is now complete. Words after a complete one are a second
+        /// write, which replaces it, as in the bubble.
+        func take(_ event: LLMStreamEvent) -> Bool {
+            if event.isFinal {
+                isFinished = true
+                return true
+            }
+            if isFinished, !event.text.isEmpty {
+                isFinished = false
+                text = ""
+            }
+            text += event.text
+            return false
         }
     }
 

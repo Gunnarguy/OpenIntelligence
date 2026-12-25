@@ -232,7 +232,8 @@ actor BNNSVectorDatabase: VectorDatabase {
         loadFromDisk(url: url)
         guard !waiting.isEmpty else { return }
         // A passage the files hold too, as when sync wrote an older copy of one that a rebuild just gave a new vector:
-        // the newer one stays, by the rule sync joins two copies by (`WorkspaceSyncService.mergeVectorChunks`).
+        // the newer one stays, by the rule sync joins two copies by (`WorkspaceSyncService.mergeVectorChunks`). An id that
+        // is in the files twice is not looked for: nothing writes one so.
         let places = positions(of: waiting.map(\.id))
         let isNewer = waiting.map { chunk in
             places[chunk.id].flatMap { self.chunk(at: $0) }.map { chunk.metadata.createdAt > $0.metadata.createdAt } ?? true
@@ -481,6 +482,10 @@ actor BNNSVectorDatabase: VectorDatabase {
         }
         var surplusIgnored = false
         if mapped.count != expectedBytes {
+            // Whether the vectors at the start are the listed passages': the norms file, which is written last, names as
+            // many passages, and the same lengths. A list put in place of a longer one by a copy that was cut off (a sync
+            // pass moves the list first) has neither, and through 5.9 its passages got the vectors of the old list.
+            let areTheListed = Self.vectors(mapped, are: try? Data(contentsOf: bin.norms), count: loadedSlots.count, dimension: dimension)
             // More whole vectors than the metadata lists is what a save that was cut off leaves.
             // `saveToDisk` writes the vectors before the metadata that names them, and a save
             // only ever adds vectors at the end, so the first `expectedBytes` are the listed
@@ -496,7 +501,8 @@ actor BNNSVectorDatabase: VectorDatabase {
             // (Through 5.6 a file that was not an exact multiple of the expected size deleted
             // the whole store.)
             let bytesPerVector = dimension * MemoryLayout<Float>.size
-            if expectedBytes > 0,
+            if areTheListed,
+               expectedBytes > 0,
                mapped.count > expectedBytes,
                bytesPerVector > 0,
                (mapped.count - expectedBytes) % bytesPerVector == 0 {
@@ -516,8 +522,8 @@ actor BNNSVectorDatabase: VectorDatabase {
                     resetLoadedState()
                     return false
                 }
-                // Fewer vectors than passages, or part of a vector: there is no telling which passages
-                // lost theirs. Through 5.9 the store loaded empty, and the app's own rebuild wrote over
+                // Fewer vectors than passages, part of a vector, or more that aren't this list's: there is no telling which
+                // passages lost theirs. Through 5.9 the store loaded empty, and the app's own rebuild wrote over
                 // the list, which still held every passage's text.
                 throw DamagedFiles(what: "\(mapped.count) bytes of vectors, and \(expectedBytes) for the \(loadedSlots.count) passages listed")
             }
@@ -551,6 +557,24 @@ actor BNNSVectorDatabase: VectorDatabase {
 
         Log.info("[BNNS] Loaded \(loadedSlots.count) chunks (mmap'd \(mapped.count / 1_048_576)MB vectors, \(meta.count / 1_048_576)MB metadata indexed, not decoded)", category: .vectorDB)
         return true
+    }
+
+    /// Whether a vectors file starts with the vectors whose lengths a norms file holds, looked at in three places. A list
+    /// of zeros says nothing.
+    nonisolated private static func vectors(_ vectors: Data, are norms: Data?, count: Int, dimension: Int) -> Bool {
+        guard let norms, count > 0, norms.count == count * MemoryLayout<Float>.size,
+            vectors.count >= count * dimension * MemoryLayout<Float>.size
+        else { return false }
+        return [0, count / 2, count - 1].allSatisfy { index in
+            let kept = norms.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: index * MemoryLayout<Float>.size, as: Float.self) }
+            let sum = vectors.withUnsafeBytes { bytes in
+                (0..<dimension).reduce(Float(0)) { sum, place in
+                    let value = bytes.loadUnaligned(fromByteOffset: (index * dimension + place) * MemoryLayout<Float>.size, as: Float.self)
+                    return sum + value * value
+                }
+            }
+            return kept > 1e-6 && abs(sum.squareRoot() - kept) <= kept * 0.001
+        }
     }
 
     /// Recompute L2 norms from mmap'd vectors
@@ -1492,31 +1516,39 @@ actor BNNSVectorDatabase: VectorDatabase {
         // That read files which didn't open once more, and left damaged ones that look as they did.
         if filesAreDamaged, let url = storageURL { readAgain(from: url) }
         guard readFailure != nil, let url = storageURL else { return false }
-        let sets = Self.setAsideSets(from: url)
+        let moved = try Self.moveAside(filesAt: url)
+        readFailure = nil
+        filesAsHeld = Self.signature(ofFilesAt: url)
+        // Passages it read before its files turned unreadable are still good, and go in the new files.
+        vectorsFileNeedsRewrite = true
+        isDirty = !slots.isEmpty
+        Log.warning("[BNNS] Moved \(moved) unreadable file(s) aside for a rebuild", category: .pipeline)
+        return true
+    }
+
+    /// Gives a store's files the names of `setAsideSets`. When one can't be moved, none is.
+    /// - Returns: how many there were.
+    nonisolated static func moveAside(filesAt url: URL) throws -> Int {
+        let sets = setAsideSets(from: url)
         let hasFirst = sets.first.contains { FileManager.default.fileExists(atPath: $0.path) }
         var moved: [(from: URL, to: URL)] = []
         var gone: [URL] = []
-        for (file, aside) in zip(Self.binaryFileURLs(from: url), hasFirst ? sets.latest : sets.first) {
+        for (file, aside) in zip(binaryFileURLs(from: url), hasFirst ? sets.latest : sets.first) {
             // `rename` takes the place of the set before this one, never of the first.
             if rename(file.path, aside.path) == 0 {
                 moved.append((file, aside))
             } else if errno == ENOENT {
                 gone.append(aside)
             } else {
-                Log.error("[BNNS] The unreadable files could not be moved aside (errno \(errno))", category: .pipeline)
+                Log.error("[BNNS] The files could not be moved aside (errno \(errno))", category: .pipeline)
                 for (from, to) in moved { rename(to.path, from.path) }
                 throw VectorDatabaseError.filesUnreadable
             }
         }
+        guard !moved.isEmpty else { return 0 }
         // The rest of the set before, which doesn't belong to this one.
         for aside in gone { try? FileManager.default.removeItem(at: aside) }
-        readFailure = nil
-        filesAsHeld = Self.signature(ofFilesAt: url)
-        // Passages it read before its files turned unreadable are still good, and go in the new files.
-        vectorsFileNeedsRewrite = true
-        isDirty = !slots.isEmpty
-        Log.warning("[BNNS] Moved \(moved.count) unreadable file(s) aside for a rebuild", category: .pipeline)
-        return true
+        return moved.count
     }
 
     func clear() async throws {

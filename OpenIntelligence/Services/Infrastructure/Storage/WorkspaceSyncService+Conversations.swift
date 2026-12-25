@@ -49,6 +49,11 @@ nonisolated enum ConversationJoin {
         var removed: Set<String> { ConversationJoin.ids(metadata[ConversationJoin.removedMessagesKey] as? String) }
         var restored: Set<String> { ConversationJoin.ids(metadata[ConversationJoin.restoredMessagesKey] as? String) }
         var messageIds: Set<String> { Set(messages.compactMap(ConversationJoin.id(of:))) }
+        /// How long each message's text is, by the message's id.
+        var textLengths: [String: Int] {
+            let lengths = messages.map { (ConversationJoin.id(of: $0) ?? "", ($0["content"] as? String ?? "").utf8.count) }
+            return Dictionary(lengths, uniquingKeysWith: { max($0, $1) })
+        }
     }
 
     private static func id(of message: [String: Any]) -> String? { (message["id"] as? String)?.uppercased() }
@@ -221,6 +226,14 @@ extension WorkspaceSyncService {
 
         let joined = read.compactMap(\.copy).reduce(newestCopy) { ConversationJoin.joined($0, $1) }
         let source = read.first { $0.copy?.canonical == joined.canonical }?.url
+        // One that can't be read here can hold the only copy of its words. It waits 30 days in the holding folder.
+        let localRoot = local.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let holding = localRoot.appendingPathComponent(Self.orphanedDocumentsFolderName, isDirectory: true)
+        for unreadable in read where unreadable.copy == nil {
+            let name = "Unreadable-\(UUID().uuidString.prefix(8))-\(unreadable.url.lastPathComponent)"
+            try ensureDirectory(holding)
+            try Self.coordinatedReadData(from: unreadable.url).write(to: holding.appendingPathComponent(name), options: .atomic)
+        }
         for target in targets where read.first(where: { $0.url == target })?.copy?.canonical != joined.canonical {
             // The file as it is keeps its date. One written here is dated now: 5.9 keeps whichever file is newer, and
             // would put its own copy back over an older date.
@@ -247,7 +260,14 @@ extension WorkspaceSyncService {
     /// each pass, and an id noted earlier that has since been deleted is one of these.
     nonisolated func conversationsDeletedWhileLocalOnly(localRoot: URL, localOnly: Set<UUID>) -> Set<String> {
         let list = localRoot.appendingPathComponent(EvidenceThreadStore.deletedThreadsFileName)
-        let deleted = Set((try? Self.readJSONIfPresent([String].self, from: list)) ?? [])
+        // A list that can't be read isn't an empty one. Read as one, it took these notes away, and a later pass sent the
+        // deletions to the other devices.
+        var deleted: Set<String> = []
+        if fileManager.fileExists(atPath: list.path) {
+            guard let ids = (try? Self.coordinatedReadData(from: list)).flatMap({ try? JSONDecoder().decode([String].self, from: $0) })
+            else { return savedIds(Self.localOnlyConversationsDefaultsKey) }
+            deleted = Set(ids)
+        }
         let held = localOnly.flatMap { library -> [String] in
             let folder = localRoot.appendingPathComponent("EvidenceThreads/\(library.uuidString)", isDirectory: true)
             let names = (try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []

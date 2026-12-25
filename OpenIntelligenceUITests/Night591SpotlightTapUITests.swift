@@ -129,6 +129,7 @@ final class Night591SpotlightTapUITests: XCTestCase {
         try await Task.sleep(for: .seconds(8))
         let importWords = [
             "Processing files", "Rebuilding a library", "Resume interrupted import?", "Importing documents",
+            "Try the import again?",
         ].first { Self.element(of: app, labelled: "label == %@", $0).exists }
         keep(opened ? app : HomeScreenSearch.spotlight, "after the tap on row \(index + 1)")
         return (opened, shown, importWords)

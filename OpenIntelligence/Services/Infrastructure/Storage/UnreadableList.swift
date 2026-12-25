@@ -58,7 +58,8 @@ nonisolated enum UnreadableList {
 
     /// The entries of a list other devices write too. One with entries this version cannot read throws, so a device on
     /// an older version never writes a newer one's entries away. A file that is no list at all is kept and counts as
-    /// empty, or a damaged file would stop sync for good.
+    /// empty. For iCloud's libraries and documents a pass doesn't get this far: it reads both whole first, and one it
+    /// can't read stops it before anything is written (`WorkspaceSyncError.listUnreadable`).
     static func sharedEntries<List: Decodable & RangeReplaceableCollection>(
         ofList type: List.Type, in data: Data, of url: URL, keepingIn folder: URL = folder
     ) throws -> List {

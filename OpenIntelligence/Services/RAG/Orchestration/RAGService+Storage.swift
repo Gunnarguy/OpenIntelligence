@@ -709,10 +709,10 @@ extension RAGService {
     // MARK: - Vector DB Access
 
     /// Invalidate cached vector store for a container (call when dimension/DB kind changes)
-    /// Also clears persisted storage to ensure fresh start with new dimensions.
+    /// Also clears persisted storage to ensure fresh start with new dimensions. Its files are set aside, not deleted.
     func invalidateVectorStore(for containerId: UUID, clearStorage: Bool = true) {
         if clearStorage {
-            vectorRouter.invalidateAndClearStorage(containerId: containerId)
+            if vectorRouter.invalidateAndSetFilesAside(containerId: containerId) { Self.oweRemovalOfFilesSetAside(in: containerId) }
             Log.info(
                 "[RAGService] Invalidated and cleared vector store for container \(containerId)", category: .retrieval)
         } else {
@@ -1503,7 +1503,12 @@ extension RAGService {
         // An engine made for one action rebuilds nothing, clears nothing and records nothing about it (5.9.1): it ends with
         // its action, and a recorded change would keep the app from seeing that the library still needs its rebuild. The
         // action searches an index that is only older, and stops at one another model made (`outdatedIndexReason`).
-        let mayRebuild = await MainActor.run { !self.asksThroughRelay }
+        // Nor does the app's own engine before its document list is read: every library looks empty then, so it recorded
+        // the new model, or cleared the store, with no rebuild to follow (found 2026-12-25).
+        let mayRebuild = await MainActor.run {
+            !self.asksThroughRelay
+                && (self.hasAppliedLoadedDocuments || !self.documentsForContainer(container.id).isEmpty)
+        }
         var vectorsAreAnotherModels = false
 
         if container.embeddingProviderId == actualProviderId,
@@ -1567,11 +1572,14 @@ extension RAGService {
                     let alreadyMatch = await self.vectorsMatchLiveModel(in: container, service: service)
                     vectorsAreAnotherModels = !alreadyMatch
                     if alreadyMatch {
-                        await MainActor.run {
-                            var updated = self.libraryAsSavedNow(container)
-                            updated.embeddingFingerprint = liveFingerprint
-                            self.containerService.updateContainer(updated)
-                            EmbeddingModelRecord.record(service.modelRevision, for: container.id)
+                        // An action's check is looser than the app's, which still makes its own.
+                        if mayRebuild {
+                            await MainActor.run {
+                                var updated = self.libraryAsSavedNow(container)
+                                updated.embeddingFingerprint = liveFingerprint
+                                self.containerService.updateContainer(updated)
+                                EmbeddingModelRecord.record(service.modelRevision, for: container.id)
+                            }
                         }
                     } else if mayRebuild {
                     Log.warning(
@@ -1740,42 +1748,46 @@ extension RAGService {
         )
     }
 
-    /// `storedVectorsAlreadyMatchLiveModel`, asked once a library by an engine made for one action (5.9.1): that engine
-    /// comes back here for each search of its question, and the check reads every passage and embeds two of each document.
+    /// Whether a library whose record names an older model holds the live one's vectors all the same. The app rebuilds
+    /// nothing after a yes, so it asks for two passages of every document (`storedVectorsAlreadyMatchLiveModel`). An
+    /// engine made for one action only searches (5.9.1): one passage of each document is enough, and a document with none
+    /// that can be compared doesn't stop it. In a library with no such document at all, or one that translates, the record
+    /// stands. Asked once a library there: that engine comes back here for each search of its question.
     @MainActor
     private func vectorsMatchLiveModel(in container: KnowledgeContainer, service: EmbeddingService) async -> Bool {
-        if asksThroughRelay, let found = vectorsFoundToMatch[container.id] { return found }
-        let match = await storedVectorsAlreadyMatchLiveModel(for: container, service: service)
-        if asksThroughRelay { vectorsFoundToMatch[container.id] = match }
+        guard asksThroughRelay else { return await storedVectorsAlreadyMatchLiveModel(for: container, service: service) }
+        if let found = vectorsFoundToMatch[container.id] { return found }
+        var match = Self.modelCheckPassed(for: container.id, documents: documentsForContainer(container.id).count)
+        if !match, translationTargetLanguage(for: container) == nil {
+            match = await documentsMatchLiveModel(in: container, service: service) ?? false
+        }
+        vectorsFoundToMatch[container.id] = match
         return match
     }
 
-    /// Whether some of a library's documents still have an older model's vectors after its record names the live one: the
-    /// app is making them again, was closed before it had, or was told not to (5.9.1). Compares one passage of each
-    /// document, as the app's own check does (`storedVectorsAreAnotherModels`), in a library noted as needing that.
+    /// Whether some of a library's documents still have an older model's vectors though its record names the live one: the
+    /// app is making them again, was closed before it had, was told not to, or never compared them all (5.9.1). Compares
+    /// one passage of each document, as the app's own check does (`storedVectorsAreAnotherModels`), in a library noted as
+    /// needing that, and in one no check has passed yet.
     @MainActor
     func someVectorsAreAnotherModels(in library: UUID, service: EmbeddingService) async -> Bool {
-        let key = Self.olderVectorsKey(library)
-        guard UserDefaults.standard.bool(forKey: key),
-            let container = containerService.containers.first(where: { $0.id == library })
+        guard let container = containerService.containers.first(where: { $0.id == library }) else { return false }
+        let isNoted = UserDefaults.standard.bool(forKey: Self.olderVectorsKey(library))
+        // A translated library's vectors are of other text than its passages, so they can't be compared. Its note says the
+        // rebuild isn't finished, until the app's one repair was tried or the person stopped its repairs: from then on the
+        // library shows its Rebuild button, and an action searches what there is.
+        guard translationTargetLanguage(for: container) == nil else {
+            return isNoted
+                && (Self.isBeingRebuilt(library)
+                    || !isSelfHealingSuppressed(for: library)
+                        && !StoredVectorModelCheck.repairWasTried(
+                            library: library, revision: EmbeddingService.sharedCoreMLProvider.modelRevision))
+        }
+        guard isNoted
+            || container.embeddingProviderId == EmbeddingProviderDefaults.coreML
+                && !Self.modelCheckPassed(for: library, documents: documentsForContainer(library).count)
         else { return false }
-        // A translated library's vectors are of other text than its passages, so they can't be compared.
-        guard translationTargetLanguage(for: container) == nil else { return Self.isBeingRebuilt(library) }
-        let db = vectorRouter.db(for: container)
-        guard let chunks = try? await db.readableChunks() else { return false }
-        await service.waitForTokenizer()
-        let sample =
-            (StoredVectorModelCheck.sample(
-                of: chunks, documentIds: Set(chunks.map(\.documentId)), perDocument: 1, skippingUntestable: true) ?? [])
-            .filter { service.countTokens(StoredVectorModelCheck.embeddedText(of: $0)) <= service.maxSafeTokens }
-        guard !sample.isEmpty,
-            let fresh = try? await service.generateEmbeddings(for: sample.map(StoredVectorModelCheck.embeddedText)),
-            let verdict = StoredVectorModelCheck.documentsWithAnotherModelsVectors(
-                sample: sample, stored: await db.getEmbeddings(forChunkIDs: sample.map(\.id)), fresh: fresh)
-        else { return false }
-        // A rebuild that went on after the app was opened again ends without taking its note away.
-        if verdict.failing.isEmpty, !Self.isBeingRebuilt(library) { UserDefaults.standard.removeObject(forKey: key) }
-        return !verdict.failing.isEmpty
+        return await documentsMatchLiveModel(in: container, service: service) == false
     }
 
     func containerForId(_ containerId: UUID) async -> KnowledgeContainer? {

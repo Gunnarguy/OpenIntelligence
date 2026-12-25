@@ -475,15 +475,36 @@ final class EntitlementStore: ObservableObject {
     private func noteAMissingPlan() async {
         // A plan that is shown was noted by `persistState`, which clears an empty answer from an earlier launch.
         guard !effectiveTier.isAtLeast(.pro) else { return }
-        var hasEnded = false
+        var purchases: [PlanPurchase] = []
         for product in [BillingProduct.lifetimeCohort, .proMonthly, .proAnnual] {
-            guard case .verified(let transaction)? = await Transaction.latest(for: product.rawValue) else { continue }
-            if transaction.revocationDate != nil { hasEnded = true }
-            if let expiration = transaction.expirationDate, expiration < Date() { hasEnded = true }
+            guard case .verified(let transaction)? = await Transaction.latest(for: product.rawValue),
+                !transaction.isUpgraded
+            else { continue }
+            purchases.append(
+                PlanPurchase(
+                    isRefunded: transaction.revocationDate != nil, expires: transaction.expirationDate,
+                    purchased: transaction.purchaseDate))
         }
         // A purchase can have come in meanwhile.
-        guard !effectiveTier.isAtLeast(.pro) else { return }
-        noteNoPlan(hasEnded: hasEnded)
+        guard !effectiveTier.isAtLeast(.pro), let isProven = Self.planEndIsProven(by: purchases, now: Date()) else { return }
+        noteNoPlan(hasEnded: isProven)
+    }
+
+    /// The newest purchase of a product with a plan.
+    struct PlanPurchase {
+        let isRefunded: Bool
+        let expires: Date?
+        let purchased: Date
+    }
+
+    /// Whether these purchases prove that a plan the App Store doesn't show has ended. Nil while one of them is good, so
+    /// the empty answer counts for nothing: an old Monthly that ran out says nothing of the Annual that followed it. Only
+    /// a refund proves an end at once, and only of the newest purchase: a Monthly refunded last year says nothing of the
+    /// Annual bought since. A date that passed can be a renewal still on its way, a device that was offline or a wrong
+    /// clock, so it takes a second launch, as an account with no purchase does.
+    static func planEndIsProven(by purchases: [PlanPurchase], now: Date) -> Bool? {
+        let isAnyGood = purchases.contains { !$0.isRefunded && ($0.expires ?? .distantFuture) > now }
+        return isAnyGood ? nil : purchases.max { $0.purchased < $1.purchased }?.isRefunded ?? false
     }
 
     private func noteNoPlan(hasEnded: Bool) {
@@ -603,11 +624,11 @@ final class EntitlementStore: ObservableObject {
 
     private func observeBillingEvents() async {
         for await event in billingService.events {
-            handle(event)
+            await handle(event)
         }
     }
 
-    private func handle(_ event: BillingEvent) {
+    private func handle(_ event: BillingEvent) async {
         switch event {
         case let .productsLoaded(mapping):
             availableProducts = mapping
@@ -615,7 +636,7 @@ final class EntitlementStore: ObservableObject {
             applyPurchase(for: product, transaction: transaction)
         case let .transactionUpdated(product, transaction):
             if transaction.revocationDate != nil {
-                handleRevocation(for: product, transaction: transaction)
+                await handleRevocation(for: product, transaction: transaction)
             } else {
                 applyPurchase(for: product, transaction: transaction)
             }
@@ -653,16 +674,19 @@ final class EntitlementStore: ObservableObject {
         )
     }
 
-    private func handleRevocation(for product: BillingProduct, transaction: Transaction) {
+    private func handleRevocation(for product: BillingProduct, transaction: Transaction) async {
         if product.associatedTier == activeTier {
-            activeTier = .free
+            // Another product can still be good, as Annual is when an old Monthly is refunded. Through 5.9 the plan was
+            // gone until the next launch.
+            let stillGood = await tiersStillGood(without: transaction.id)
+            activeTier = Self.tierAfterRefund(of: product, active: activeTier, stillGood: stillGood)
         }
         if product == .documentPackAddOn {
             removeDocumentPack(for: transaction)
         }
         persistState()
         recalculateAllowances()
-        if product.associatedTier != nil, !effectiveTier.isAtLeast(.pro) { noteNoPlan(hasEnded: true) }
+        if product.associatedTier != nil { await noteAMissingPlan() }
         TelemetryCenter.emitBillingEvent(
             "Purchase revoked",
             severity: .warning,
@@ -671,6 +695,25 @@ final class EntitlementStore: ObservableObject {
                 "transactionId": String(transaction.id),
             ]
         )
+    }
+
+    /// The tiers of the purchases the App Store shows as good, leaving out the one that was refunded.
+    private func tiersStillGood(without refunded: UInt64) async -> [WorkspaceTier] {
+        var tiers: [WorkspaceTier] = []
+        for await result in Transaction.currentEntitlements {
+            guard case .verified(let transaction) = result, transaction.id != refunded, transaction.revocationDate == nil,
+                let tier = BillingProduct(rawValue: transaction.productID)?.associatedTier
+            else { continue }
+            tiers.append(tier)
+        }
+        return tiers
+    }
+
+    static func tierAfterRefund(
+        of product: BillingProduct, active: WorkspaceTier, stillGood: [WorkspaceTier]
+    ) -> WorkspaceTier {
+        guard product.associatedTier == active else { return active }
+        return stillGood.reduce(.free) { $0.isAtLeast($1) ? $0 : $1 }
     }
 
     private func upgradeTierIfNeeded(to tier: WorkspaceTier) {

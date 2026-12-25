@@ -94,7 +94,6 @@ extension RAGService {
         // Establish query-scoped container context for downstream tool calls and listings
         await MainActor.run {
             self.currentQueryContainerId = selectedId
-            self.transientConsentGrants.removeAll()
         }
         // Optional DB warmup to ensure the vector store is loaded (prevents first-touch latency)
         let _ = try? await vdb.count()

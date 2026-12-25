@@ -253,7 +253,7 @@ extension WorkspaceSyncService {
     /// The small lists a sync pass reads and rewrites (5.8, `waitUntilSyncFilesAreFree`), which every device rewrites
     /// and iCloud holds while it uploads them. Not the vector stores: the pass reads those only when
     /// their signature changed, and through `ensureItemsAvailableLocally`, which has its own limit; a wait on one could
-    /// last a whole download. Not iCloud's conflict copies ("documents_metadata 3.json"), which the pass never reads.
+    /// last a whole download. Not iCloud's numbered copies ("documents_metadata 3.json"), which `mergeNumberedLists` reads.
     nonisolated static func syncFilesToWaitFor(in root: URL, fileManager: FileManager = .default) -> [URL] {
         let lists: Set<String> = [
             "containers.json", "documents_metadata.json", "deleted_documents.json", "deleted_containers.json",
@@ -584,7 +584,20 @@ extension WorkspaceSyncService {
     nonisolated static func replaceItemIfDifferent(at destination: URL, withCopyOf source: URL) throws -> Bool {
         let fileManager = FileManager.default
         guard fileManager.fileExists(atPath: destination.path) else {
-            try fileManager.copyItem(at: source, to: destination)
+            // Whole before it has its name. A copy cut short under it is taken for the file from then on, since nothing
+            // writes over one that is there.
+            guard
+                let staging = try? fileManager.url(
+                    for: .itemReplacementDirectory, in: .userDomainMask,
+                    appropriateFor: destination.deletingLastPathComponent(), create: true)
+            else {
+                try fileManager.copyItem(at: source, to: destination)
+                return true
+            }
+            defer { try? fileManager.removeItem(at: staging) }
+            let staged = staging.appendingPathComponent(destination.lastPathComponent)
+            try fileManager.copyItem(at: source, to: staged)
+            try fileManager.moveItem(at: staged, to: destination)
             return true
         }
         if fileManager.contentsEqual(atPath: source.path, andPath: destination.path) {

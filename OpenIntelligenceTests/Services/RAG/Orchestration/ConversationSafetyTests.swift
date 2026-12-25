@@ -91,13 +91,14 @@ final class ConversationSafetyTests: XCTestCase {
     func testAWindowsQuestionIsSavedInTheConversationItShows() throws {
         let library = library()
         engine.containerService.activeContainerId = library
-        let shownFirst = engine.persistChatHistory([question("First window")], for: library)
+        let first = question("First window")
+        let shownFirst = engine.persistChatHistory([first], for: library)
         try engine.createNewThread(for: library)
         let shownSecond = engine.persistChatHistory([question("Second window")], for: library)
         XCTAssertNotEqual(shownFirst, shownSecond)
 
         let saved = engine.persistChatHistory(
-            [question("First window"), question("Asked in the first window")], for: library, threadId: shownFirst)
+            [first, question("Asked in the first window")], for: library, threadId: shownFirst)
 
         XCTAssertEqual(saved, shownFirst)
         XCTAssertEqual(try contents(shownSecond, in: library), ["Second window"])

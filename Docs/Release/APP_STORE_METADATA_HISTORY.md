@@ -191,8 +191,8 @@ Private Cloud Compute is on. Questions too big for the on-device model can be wr
 - **Platforms:** iOS, macOS
 - **Live:** not yet.  Nothing is uploaded to App Store Connect, there is no 5.9.1 record there, and the owner hasn't read this text.
 - **Final release notes commit:** none yet.  The text below is the working copy of 2026-12-25.
-- **Notes:** the iCloud Sync and Spotlight work of 2026-12-24 and 25 isn't in the text yet.  About 700 characters are left for it on each platform.
-- **Where the two differ:** the Mac's text has the Export Conversation line, and the one for iPhone and iPad has the VoiceOver line.  The unlock, recording, Illustrate and two-windows lines name the platform's own devices.
+- **Notes:** the text has all of 5.9.1's work, the iCloud Sync work of 2026-12-25 included.  It leads with the advice to update every device that shares libraries, because 5.9 could delete files from iCloud.  3,973 characters on the Mac and 3,974 on iPhone and iPad, of 4,000.
+- **Where the two differ:** the Mac's text has the Export Conversation line, and the one for iPhone and iPad has the VoiceOver line.  The unlock, recording, Just Once, Illustrate and two-windows lines name the platform's own devices.
 - **Figures:** the actions that need an unlock, and the keyword search results in Japanese, Chinese and Thai, are in `Docs/ai/CLAIMS.json`.  The search results are 20 questions a language against one license text, with the keyword index alone, from a small program on a Mac.  The entries for 5.9's release notes left the register, because their text left the copy.
 - **Promotional text:** unchanged from 5.9 on both platforms.
 - **Languages:** the drafts in `fastlane/metadata-locales-draft/` still have 5.9's release notes and description.
@@ -221,34 +221,40 @@ Every plan runs the same model: Apple Intelligence on your device, Deep Think, a
 **Release notes (`fastlane/metadata/`, the macOS copy):**
 
 ```text
-5.9.1 is mostly bug fixes, and keyword search in Japanese, Chinese and Thai is new.  In 5.9, Discard and Undo during an import or a rebuild could lose a document, and turning on iCloud Sync could remove a library, so get this one if you use any of them.
+5.9.1 is mostly bug fixes, and keyword search in Japanese, Chinese and Thai is new.  In 5.9, Discard and Undo during an import or a rebuild could lose a document, and turning on iCloud Sync could remove a library.
 
 
 THE SHORT VERSION
 
-• Files added right after you open the app no longer get passages cut in two.  The text is all there, but the ones 5.9 cut stay that way until you delete the document and add its file again.  Rebuild doesn't fix them.
+• If you use iCloud Sync, update every device that shares your libraries.  In 5.9, if iCloud hadn't yet sent a device its list of documents, one sync there could delete from iCloud the files that device didn't know about.  I found it by reading the code and don't know of anyone it happened to.  A device still on 5.9 can do it.
 
-• Discard only takes out files that are still waiting.  It could delete a finished document with the same contents, or the documents a paused rebuild hadn't reached yet.
+• Files added right after you open the app no longer get passages cut in two.  The ones 5.9 cut stay that way until you delete the document and add its file again.  Rebuild doesn't fix them.
 
-• Undo brings a document back with its file.  If you'd deleted it during a library rebuild and closed the import panel first, only the entry in the list came back.
+• Discard only takes out files that are still waiting, and Undo brings a document back with its file.  In 5.9, Discard could delete a finished document, and Undo could bring back only its entry in the list.
 
-• 14 Siri and Shortcuts actions need your Mac unlocked now, like Ask My Documents, Find Passages and Export Conversation.  An automation that runs one while it's locked asks you for the unlock, so one that worked in 5.9 can stop there.
+• 14 Siri and Shortcuts actions need your Mac unlocked now, like Ask My Documents, Find Passages and Export Conversation.  An automation that runs one while it's locked stops and asks for the unlock.
 
 
 YOUR DOCUMENTS
+
+• A rebuild keeps each document as it was until the new version is ready.  5.9 cleared it first, so one it couldn't read again was left empty.
+
+• Files that failed to import, or that your plan has no room for, wait in the import panel until you decide.
 
 • A file you opened from another app is offered again if the app closed before you answered.
 
 • If your Mac isn't set to English, recordings in your language are transcribed in it.  5.9 took them for English.
 
-• A scanned PDF page turned sideways is read whole, PowerPoint slides come in the order you see them, and a Word table with merged cells keeps its columns.  Documents you already imported keep the old reading until you delete them and add the files again.
+• A scanned PDF page turned sideways is read whole, PowerPoint slides come in the order you see them, and a Word table with merged cells keeps its columns.  Documents you already imported keep the old reading until you delete and add them again.
 
 
 ANSWERS
 
 • Keyword search finds words in Japanese, Chinese and Thai.  I asked 20 questions in each about a license text, with keyword search alone, on a Mac.  The right passage came first for 18, 17 and 17 of them, where 5.9 got 0, 0 and 3.
 
-• Standard says so when your documents have nothing on a question.  It answered from what the model knows, and only a No Sources label told you.
+• Searching for CO2 finds CO₂, and the other way round.
+
+• Standard says so when your documents have nothing on a question.  5.9 answered from what the model knows, with a No Sources label.
 
 • A range is given whole.  Where the document says "30-35 psi", Deep Think or Maximum could answer "35 psi".
 
@@ -256,6 +262,8 @@ ANSWERS
 
 
 PRIVATE CLOUD COMPUTE
+
+• Just Once only covers the question you gave it for.  With two windows open and a question running in each, it could also send the other question there without asking.  I found that in the code and haven't seen it happen.
 
 • On-Device covers every question.  Go Deeper, Siri, Shortcuts and questions about an image could still use Private Cloud Compute if you'd allowed it.
 
@@ -268,14 +276,18 @@ CHAT
 
 • With two windows open, Stop or New Chat in one no longer ends the Deep Think or Maximum answer the other is writing.
 
-• A long conversation keeps all its messages.  The oldest ones were dropped once it got long.
+• A long conversation keeps all its messages.  5.9 dropped the oldest ones.
+
+• An answer you stopped, or that an error cut off, says it's partial.
 
 
 ICLOUD SYNC
 
-• Turning on iCloud Sync no longer removes a library or its documents.  If another device had deleted the library from iCloud, turning on sync for the Local Only copy on this one deleted that too.
+• Turning on iCloud Sync no longer removes a library that another device had deleted from iCloud.
 
-• Deleting a document in a Local Only library deletes it on this device only.
+• If another device deletes a conversation with messages only this one has, this one keeps it and tells you.
+
+• A deletion in a Local Only library stays on this device.
 
 
 ALSO
@@ -291,34 +303,40 @@ Everything still runs on your device, unless you approve Apple's Private Cloud C
 **Release notes (`fastlane/metadata-ios/`):**
 
 ```text
-5.9.1 is mostly bug fixes, and keyword search in Japanese, Chinese and Thai is new.  In 5.9, Discard and Undo during an import or a rebuild could lose a document, and turning on iCloud Sync could remove a library, so get this one if you use any of them.
+5.9.1 is mostly bug fixes, and keyword search in Japanese, Chinese and Thai is new.  In 5.9, Discard and Undo during an import or a rebuild could lose a document, and turning on iCloud Sync could remove a library.
 
 
 THE SHORT VERSION
 
-• Files added right after you open the app no longer get passages cut in two.  The text is all there, but the ones 5.9 cut stay that way until you delete the document and add its file again.  Rebuild doesn't fix them.
+• If you use iCloud Sync, update every device that shares your libraries.  In 5.9, if iCloud hadn't yet sent a device its list of documents, one sync there could delete from iCloud the files that device didn't know about.  I found it by reading the code and don't know of anyone it happened to.  A device still on 5.9 can do it.
 
-• Discard only takes out files that are still waiting.  It could delete a finished document with the same contents, or the documents a paused rebuild hadn't reached yet.
+• Files added right after you open the app no longer get passages cut in two.  The ones 5.9 cut stay that way until you delete the document and add its file again.  Rebuild doesn't fix them.
 
-• Undo brings a document back with its file.  If you'd deleted it during a library rebuild and closed the import panel first, only the entry in the list came back.
+• Discard only takes out files that are still waiting, and Undo brings a document back with its file.  In 5.9, Discard could delete a finished document, and Undo could bring back only its entry in the list.
 
-• 14 Siri and Shortcuts actions need your iPhone or iPad unlocked now, like Ask My Documents, Find Passages and Export Conversation.  An automation that runs one while it's locked asks you for the unlock, so one that worked in 5.9 can stop there.
+• 14 Siri and Shortcuts actions need your iPhone or iPad unlocked now, like Ask My Documents, Find Passages and Export Conversation.  An automation that runs one while it's locked stops and asks for the unlock.
 
 
 YOUR DOCUMENTS
+
+• A rebuild keeps each document as it was until the new version is ready.  5.9 cleared it first, so one it couldn't read again was left empty.
+
+• Files that failed to import, or that your plan has no room for, wait in the import panel until you decide.
 
 • A file you opened from another app is offered again if the app closed before you answered.
 
 • If your iPhone or iPad isn't set to English, recordings in your language are transcribed in it.  5.9 took them for English.
 
-• A scanned PDF page turned sideways is read whole, PowerPoint slides come in the order you see them, and a Word table with merged cells keeps its columns.  Documents you already imported keep the old reading until you delete them and add the files again.
+• A scanned PDF page turned sideways is read whole, PowerPoint slides come in the order you see them, and a Word table with merged cells keeps its columns.  Documents you already imported keep the old reading until you delete and add them again.
 
 
 ANSWERS
 
 • Keyword search finds words in Japanese, Chinese and Thai.  I asked 20 questions in each about a license text, with keyword search alone, on a Mac.  The right passage came first for 18, 17 and 17 of them, where 5.9 got 0, 0 and 3.
 
-• Standard says so when your documents have nothing on a question.  It answered from what the model knows, and only a No Sources label told you.
+• Searching for CO2 finds CO₂, and the other way round.
+
+• Standard says so when your documents have nothing on a question.  5.9 answered from what the model knows, with a No Sources label.
 
 • A range is given whole.  Where the document says "30-35 psi", Deep Think or Maximum could answer "35 psi".
 
@@ -326,6 +344,8 @@ ANSWERS
 
 
 PRIVATE CLOUD COMPUTE
+
+• Just Once only covers the question you gave it for.  With two windows open on an iPad and a question running in each, it could also send the other question there without asking.  I found that in the code and haven't seen it happen.
 
 • On-Device covers every question.  Go Deeper, Siri, Shortcuts and questions about an image could still use Private Cloud Compute if you'd allowed it.
 
@@ -338,14 +358,18 @@ CHAT
 
 • With two windows open on an iPad, Stop or New Chat in one no longer ends the Deep Think or Maximum answer the other is writing.
 
-• A long conversation keeps all its messages.  The oldest ones were dropped once it got long.
+• A long conversation keeps all its messages.  5.9 dropped the oldest ones.
+
+• An answer you stopped, or that an error cut off, says it's partial.
 
 
 ICLOUD SYNC
 
-• Turning on iCloud Sync no longer removes a library or its documents.  If another device had deleted the library from iCloud, turning on sync for the Local Only copy on this one deleted that too.
+• Turning on iCloud Sync no longer removes a library that another device had deleted from iCloud.
 
-• Deleting a document in a Local Only library deletes it on this device only.
+• If another device deletes a conversation with messages only this one has, this one keeps it and tells you.
+
+• A deletion in a Local Only library stays on this device.
 
 
 ALSO

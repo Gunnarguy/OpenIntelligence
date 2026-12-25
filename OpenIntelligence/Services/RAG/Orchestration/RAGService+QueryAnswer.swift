@@ -425,7 +425,7 @@ extension RAGService {
                     category: .llm
                 )
             }
-            lastSourceOnlyUnsupportedClaims = nil
+            Self.questionInProgress?.sourceOnlyUnsupportedClaims = nil
             if #available(iOS 26.0, *),
                 sourceOnlyApplies,
                 !standardGatesPassed,
@@ -454,7 +454,7 @@ extension RAGService {
                     sourceOnlyOutcome.shouldAbstain
                     ? min(confidenceScore, 0.35)
                     : min(confidenceScore, max(sourceOnlyOutcome.fidelityScore, 0.75))
-            } else if let unsupported = lastSourceOnlyUnsupportedClaims {
+            } else if let unsupported = Self.questionInProgress?.sourceOnlyUnsupportedClaims {
                 // The check supported none of the claims and kept the answer: labelled as in Deep Think and Maximum
                 // (`queryAgentic`). Standard dropped this until 2026-12-24.
                 gatingSummary = appendedGatingDecision(gatingSummary, "source_only_unsupported")

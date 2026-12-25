@@ -198,7 +198,6 @@ extension RAGService {
     func refreshCloudConsentFromDefaults() {
         for (provider, state) in loadPersistedConsentStates() where (cloudConsent[provider] ?? .notDetermined) != state {
             cloudConsent[provider] = state
-            transientConsentGrants.remove(provider)
         }
     }
 
@@ -209,7 +208,6 @@ extension RAGService {
         propagateToSettings: Bool = true
     ) {
         cloudConsent[provider] = state
-        transientConsentGrants.remove(provider)
         persistConsentState(state, for: provider)
         if propagateToSettings {
             settingsStore?.setCloudConsent(state, for: provider, propagateToRAG: false)
@@ -266,7 +264,7 @@ extension RAGService {
         let continuation = pendingConsentContinuation
         pendingConsentContinuation = nil
         pendingCloudConsent = nil
-        consentRequestWentUnseen = true
+        Self.unseenConsentRequests.insert(id)
         VerificationJournal.record(
             "consent.refused", ["reason": "unseen", "relay": "\(asksThroughRelay)", "background": "\(Self.appIsInBackground)"])
         CloudConsentRelay.shared.withdraw(id)
@@ -276,11 +274,8 @@ extension RAGService {
     // MARK: A sheet no window shows
 
     /// How long a request of the chat's own engine may wait for a window to show its sheet, the same time
-    /// `CloudConsentRelay.deadline` gives an action's.
+    /// `CloudConsentRelay.deadline` gives an action's. It counts from the request's turn in the line (`consentLine`).
     @MainActor static var consentSheetLimit: Duration = .seconds(15)
-    /// The engine whose sheet went unseen. The rest of that question goes on without Private Cloud Compute, where each
-    /// of a long run's steps would wait for a sheet again. The next question asks again.
-    @MainActor static weak var unseenConsentEngine: RAGService?
 
     /// Lets a request go when no window has its sheet open after `consentSheetLimit` (5.9.1). An open sheet waits for the
     /// person, however long that takes. Through 5.9 only an action's request had a limit. The chat's waited for good
@@ -342,7 +337,8 @@ extension RAGService {
             contextHashes: hashes,
             estimatedBytes: estimatedBytes,
             planID: modelExecutionPlan?.id,
-            routeReason: modelExecutionPlan?.stages.first(where: { $0.role == .synthesize })?.reason
+            routeReason: modelExecutionPlan?.stages.first(where: { $0.role == .synthesize })?.reason,
+            window: Self.questionInProgress?.window
         )
     }
 

@@ -71,9 +71,7 @@ extension ChatScreen {
         flushStreamingBufferToVisibleText()
         let written = sanitizeFinalResponse(streamingText.trimmingCharacters(in: .whitespacesAndNewlines))
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        // Always with the reason. `partialResponseMessageContent` drops the footer from a long
-        // partial, which suits a Stop the person chose, not an answer iOS cut off. An answer whose
-        // text was complete is not partial; what it lacks is the check and its sources.
+        // An answer whose text was complete is not partial; what it lacks is the check and its sources.
         let content: String
         if written.isEmpty {
             content = reason
@@ -82,11 +80,13 @@ extension ChatScreen {
                 written
                 + "\n\n*(Saved without its sources: iOS ended the app's background time while they were being checked.)*"
         } else {
-            content = written + "\n\n*(Partial answer. \(reason))*"
+            content = Self.partialAnswer(written, because: reason) ?? reason
         }
         var notice = ChatMessage(role: .assistant, content: content)
         notice.containerId = containerId
-        appendAndPersistMessage(notice, for: containerId)
+        let asked = PendingAnswerStore.records.last { questionsBeingAnswered.isAnswered($0.messageId, in: windowId) }
+        appendAndPersistMessage(
+            notice, for: containerId, askedIn: asked?.threadId, under: asked?.deepens ?? asked?.messageId)
         VerificationJournal.record(
             "answer.keptAfterExpiry",
             ["kept": written.isEmpty ? "empty" : textWasComplete ? "complete" : "partial",
@@ -280,29 +280,18 @@ extension ChatScreen {
         return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Returns the text to persist for an interrupted response.
-    /// Strong partial answers are kept as-is; weak fragments stay visibly marked as partial.
-    func partialResponseMessageContent(
-        sanitizedPartial: String,
-        failureMessage: String? = nil,
-        userInitiatedStop: Bool = false
-    ) -> String? {
-        let cleaned = sanitizedPartial.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { return nil }
-
-        if userInitiatedStop || shouldKeepPartialResponseAsAnswer(cleaned) {
-            return cleaned
-        }
-
-        guard let failureMessage, !failureMessage.isEmpty else {
-            return cleaned + "\n\n*(Partial answer)*"
-        }
-
-        return cleaned + "\n\n*(Partial answer. \(failureMessage))*"
+    /// What the conversation keeps of an answer that was stopped, or that `reason` cut off. It always says it's partial, in
+    /// its own text, so the bubble, a relaunch, Copy and an export all do: through 5.9 a stopped answer never said so, and
+    /// neither did one an error cut off when it was long enough to pass for whole. nil when nothing was written. The next
+    /// question is not given a partial answer at all (`ConversationContextRules.isErrorMessage`).
+    nonisolated static func partialAnswer(_ written: String, because reason: String = "") -> String? {
+        let written = written.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !written.isEmpty else { return nil }
+        return written + "\n\n*(Partial answer" + (reason.isEmpty ? "" : ". " + reason) + ")*"
     }
 
     /// Heuristic for deciding whether an interrupted response is already useful enough
-    /// to keep without an inline failure footer.
+    /// for the message over the chat to say it was saved, not that it failed.
     func shouldKeepPartialResponseAsAnswer(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 180 else { return false }

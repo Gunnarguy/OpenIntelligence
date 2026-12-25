@@ -260,7 +260,9 @@ extension RAGService {
         }
 
         // Extract discriminative query keywords
-        let queryLower = query.lowercased()
+        // Small digits count as plain ones, in the question and in each line, so CO2 finds a line with "CO_2" or "CO₂"
+        // (5.9.1). A text without any is compared as it is, and the lines come out as they are stored.
+        let queryLower = KeywordText.plainDigits(query, footnotes: false).lowercased()
         let queryKeywords =
             queryLower
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
@@ -280,8 +282,8 @@ extension RAGService {
             chunkIndex: Int,
             isExtractiveFirst: Bool
         ) -> Double? {
-            let lineLower = line.lowercased()
-            let headingLower = headingContext.lowercased()
+            let lineLower = KeywordText.plainDigits(line, footnotes: false).lowercased()
+            let headingLower = KeywordText.plainDigits(headingContext, footnotes: false).lowercased()
             let lineWords = meaningfulSentenceTokens(from: lineLower)
 
             if !lineWords.isEmpty && !queryWordSet.isEmpty {

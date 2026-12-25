@@ -752,11 +752,11 @@ extension SettingsView {
 
     private var sharedWorkspaceSummary: String {
         if !hasICloudSyncAccess {
-            return "iCloud Sync is part of Pro and Lifetime. A library set to Local Only stays on this device."
+            return "iCloud Sync is part of Pro and Lifetime. A library set to Local Only doesn't sync. If it synced before, iCloud can still have a copy, and Library Settings says so."
         }
 
         if hasConfiguredICloudLibraries {
-            return "\(iCloudLibraryCount) iCloud • \(localOnlyLibraryCount) local. Libraries marked iCloud Sync use iCloud as the shared copy. Local Only libraries stay on just this device."
+            return "\(iCloudLibraryCount) iCloud • \(localOnlyLibraryCount) local. Libraries marked iCloud Sync use iCloud as the shared copy. Local Only libraries don't sync."
         }
 
         return "All libraries are Local Only right now. Turn iCloud Sync on per library when you want it on another device."

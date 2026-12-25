@@ -444,6 +444,11 @@ struct IngestionQueueOverlay: View {
         !pausedItems.isEmpty
     }
 
+    /// The paused files are ones that weren't imported, each with its reason (`RAGService.isKeptFailure`).
+    private var offersAnotherTry: Bool {
+        hasPausedItems && pausedItems.allSatisfy { $0.errorMessage != nil }
+    }
+
     // MARK: - Aggregated Totals
 
     private var totalMetrics: AggregatedMetrics {
@@ -845,7 +850,9 @@ struct IngestionQueueOverlay: View {
 
                 VStack(alignment: .leading, spacing: DSSpacing.xxs) {
                     Text(
-                        pausedByPerson
+                        offersAnotherTry
+                            ? (pausedItems.count == 1 ? "1 file wasn't imported" : "\(pausedItems.count) files weren't imported")
+                            : pausedByPerson
                             ? (pausedItems.count == 1 ? "Import paused" : "\(pausedItems.count) imports paused")
                             : (pausedItems.count == 1 ? "Interrupted import paused" : "\(pausedItems.count) interrupted imports paused"))
                         .scaledFont(size: 13, weight: .bold)
@@ -854,7 +861,9 @@ struct IngestionQueueOverlay: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     Text(
-                        pausedByPerson
+                        offersAnotherTry
+                            ? "Continue tries again. Discard removes the app's copy."
+                            : pausedByPerson
                             ? "Continue picks up where it stopped. A file that isn't saved in pieces starts over."
                             : "Continue the import, or discard the files still waiting.")
                         .scaledFont(size: 11, weight: .medium)
@@ -947,6 +956,7 @@ struct IngestionQueueOverlay: View {
 
     var headerTitle: String {
         if hasPausedItems, runningItems.isEmpty {
+            if offersAnotherTry { return "Try the import again?" }
             return pausedByPerson ? "Imports paused" : "Resume interrupted import?"
         }
 
@@ -1142,7 +1152,7 @@ private struct IngestionQueueRow: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
 
-            if let errorMessage = item.errorMessage, item.stage == .failed {
+            if let errorMessage = item.errorMessage, item.stage == .failed || item.stage == .paused {
                 Text(errorMessage)
                     .scaledFont(size: 10)
                     .foregroundStyle(DSColors.readable(.red))

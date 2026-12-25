@@ -51,6 +51,10 @@ enum WorkspaceSyncError: LocalizedError {
     case listUnavailable(String)
     /// A store's files don't belong together, as when a new list of passages arrived before its vectors. It loads empty.
     case searchIndexIncomplete
+    /// Another device moved a library off iCloud while this pass was at work on it, and the pass would put it back.
+    case movedOffMeanwhile
+    /// One of iCloud's lists is damaged, or a newer version of the app wrote what this one can't read.
+    case listUnreadable
 
     var errorDescription: String? {
         switch self {
@@ -60,6 +64,10 @@ enum WorkspaceSyncError: LocalizedError {
             return "iCloud hasn't finished downloading its \(list), so sync waited. It will try again."
         case .searchIndexIncomplete:
             return "Part of a search index hasn't arrived yet, so it was left as it is."
+        case .movedOffMeanwhile:
+            return "Another device moved a library off iCloud during this sync, so it stopped. It will try again."
+        case .listUnreadable:
+            return "One of iCloud's lists can't be read here, so sync stopped before changing anything. If another device has a newer version of OpenIntelligence, update this one. If they have the same version, use Send Feedback in Settings."
         case let .sharedVectorStoreUnavailable(containerIDs):
             return "iCloud has not finished downloading the search index for \(containerIDs.count) library(s). Sync was stopped so the existing index is not overwritten."
         }
@@ -165,6 +173,12 @@ nonisolated struct SyncNotice: Codable, Equatable, Sendable {
         case paused
         case resumed
         case leftInICloud
+        /// Another device deleted these and this one keeps them, by the document's or the conversation's own id.
+        case keptLibraries
+        case keptDocuments
+        case keptConversations
+        /// Deleted on one device and gone on with on another. It has a new id.
+        case continuedConversations
     }
     let kind: Kind
     var libraries: [ICloudLibrary]
@@ -181,6 +195,12 @@ nonisolated struct SyncPassFindings: Sendable {
     var indexesWaiting: [String] = []
     /// Libraries left in iCloud because sync doesn't take the kind of search index they have.
     var unsupportedInICloud: [String] = []
+    /// What another device deleted and this one keeps (`MirroredItems`).
+    var keptLibraries: [ICloudLibrary] = []
+    var keptDocuments: [ICloudLibrary] = []
+    var keptConversations: [ICloudLibrary] = []
+    /// What this device or another deleted, and iCloud's copy had newer messages of.
+    var continuedConversations: [ICloudLibrary] = []
 }
 
 struct PersistedIngestionContextRecord: Codable, Sendable {
@@ -386,8 +406,10 @@ final class WorkspaceSyncService: ObservableObject {
     nonisolated static let pausedLibraryIdsDefaultsKey = "openIntelligence.workspaceSync.pausedLibraryIds"
     /// The libraries a person set to iCloud Sync on this device that no finished pass has synced yet (5.9.1).
     nonisolated static let chosenForICloudDefaultsKey = "openIntelligence.workspaceSync.chosenForICloud"
-    /// The libraries set to Local Only here whose copy stayed in iCloud, or part of it (5.9.1).
+    /// The libraries that are Local Only here and can still have a copy in iCloud, or part of one (5.9.1).
     nonisolated static let copiesLeftInICloudDefaultsKey = "openIntelligence.workspaceSync.copiesLeftInICloud"
+    /// The libraries being moved off iCloud, so one the app's end cut short goes on at the next launch (5.9.1).
+    nonisolated static let unfinishedMovesDefaultsKey = "openIntelligence.workspaceSync.unfinishedMoves"
     /// The libraries found in iCloud that a person answered Not Now to (5.9.1).
     nonisolated static let declinedICloudLibraryIdsDefaultsKey = "openIntelligence.workspaceSync.declinedICloudLibraryIds"
     /// The sync mode a pass gave a library, until the app's own list has it too (5.9.1).
@@ -452,6 +474,8 @@ final class WorkspaceSyncService: ObservableObject {
     @Published var libraryMovingOffICloud: ICloudLibrary?
     /// This device's folder and iCloud's, set by a test to two folders of its own.
     var foldersForTesting: (local: URL, shared: URL)?
+    /// Stands for the lists iCloud says it has, which a temporary folder can't. Nil from it is no answer.
+    var knownListsForTesting: (() -> Set<String>?)?
     var localWorkspaceRoot: URL { foldersForTesting?.local ?? OpenIntelligenceRuntimePaths.applicationSupportRoot() }
     var iCloudLook: Task<Void, Never>?
     var lastICloudLookAt: Date?

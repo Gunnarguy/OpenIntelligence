@@ -1316,9 +1316,7 @@ extension RAGService {
             // is watching.
             let isForegroundInteractive = false
         #endif
-        let transientConsentGranted = await MainActor.run {
-            transientConsentGrants.contains(.applePCC)
-        }
+        let transientConsentGranted = Self.questionInProgress?.allows(.applePCC) ?? false
         // An action's question that can bring the app forward counts as one a person can be asked
         // about: the consent gate brings the app forward and shows the sheet before anything is sent
         // (`bringAppForwardForConsent`, 5.7). Without it, a question from Siri or Shortcuts with the

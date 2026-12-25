@@ -77,8 +77,9 @@ final class RoundTwoStorageReviewTests: XCTestCase {
     /// The other device opens the conversation, asks its question again, and its copy arrives here half a minute later.
     private func askAgainElsewhere(_ id: UUID, in library: UUID, with messages: [ChatMessage]) throws {
         let other = RAGService()
-        XCTAssertEqual(other.loadThread(id, for: library).count, 2)
-        other.persistChatHistory(messages, for: library, threadId: id)
+        let replaced = other.loadThread(id, for: library)
+        XCTAssertEqual(replaced.count, 2)
+        other.persistChatHistory(messages, for: library, threadId: id, removing: Set(replaced.map(\.id)))
         var file = try engine.threadStore.getThread(id: id, containerId: library)
         let arrives = Date(timeIntervalSinceNow: 30)
         file.updatedAt = arrives
@@ -115,7 +116,8 @@ final class RoundTwoStorageReviewTests: XCTestCase {
         let library = conversationLibrary()
         let first = turn("Question", "First answer", in: -60)
         let id = engine.persistChatHistory(first, for: library)
-        engine.persistChatHistory(turn("Question", "Second answer", in: -20), for: library, threadId: id)
+        engine.persistChatHistory(
+            turn("Question", "Second answer", in: -20), for: library, threadId: id, removing: Set(first.map(\.id)))
         let arrives = Date(timeIntervalSinceNow: 30)
         try engine.threadStore.saveThread(
             EvidenceThread(
@@ -136,7 +138,7 @@ final class RoundTwoStorageReviewTests: XCTestCase {
         let first = turn("Question", "First answer", in: -60)
         let second = turn("Another", "Its answer", in: -30)
         let id = engine.persistChatHistory(first + second, for: library)
-        engine.persistChatHistory(first, for: library, threadId: id)
+        engine.persistChatHistory(first, for: library, threadId: id, removing: Set(second.map(\.id)))
         XCTAssertNotNil(
             try engine.threadStore.getThread(id: id, containerId: library)
                 .metadata[ConversationJoin.removedMessagesKey])

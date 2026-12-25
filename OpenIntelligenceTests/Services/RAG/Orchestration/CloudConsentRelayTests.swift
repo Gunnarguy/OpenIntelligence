@@ -6,16 +6,13 @@
 //  action builds for its question, reaches the app's root view through `CloudConsentRelay` (5.7).
 //  Through the first 5.7 builds such a request waited on a sheet that nothing showed, so a question
 //  from Siri or Shortcuts asked while the app was in front waited for good. These tests hold the
-//  relay's rules (one window shows a request, a request nobody sees is given up, a newer one replaces
-//  an older one, a sheet on screen is never taken away) and the engine's side: an action's engine asks
-//  through the relay and the chat's own engine does not, and a request given up is not remembered as
-//  Don't Allow. A refuting review on 2026-10-14 found that no window could claim a request, because
-//  `@Published` announces a value before storing it and the claim read the stored one; the first test
-//  claims from inside the announcement, as `ContentView` does. Not covered: an action bringing the app
-//  forward, which needs the system's context and a device where Private Cloud Compute runs.
+//  relay's rules (a request nobody sees is given up, a newer one replaces an older one, a sheet on screen
+//  is never taken away) and the engine's side: an action's engine asks through the relay and the chat's own
+//  engine does not, and a request given up is not remembered as Don't Allow. Which window shows a request is
+//  in `Night591ConsentWindowTests`. Not covered: an action bringing the app forward, which needs the
+//  system's context and a device where Private Cloud Compute runs.
 //
 
-import Combine
 import XCTest
 
 @testable import OpenIntelligence
@@ -33,25 +30,12 @@ final class CloudConsentRelayTests: XCTestCase {
             estimatedBytes: 2_000)
     }
 
-    func testAWindowCanClaimARequestFromInsideItsAnnouncement() {
-        let relay = CloudConsentRelay()
-        let window = UUID()
-        var claimed = false
-        let subscription = relay.$request.dropFirst().sink { request in
-            if let request { claimed = relay.claim(request.id, for: window) }
-        }
-        relay.post(Self.record(), resolve: { _ in }, abandon: {})
-        XCTAssertTrue(claimed, "the window is told before the value is stored, and has to be able to claim it then")
-        subscription.cancel()
-    }
-
     func testASheetOnScreenIsNotTakenAwayByANewerRequest() {
         let relay = CloudConsentRelay()
         let first = Self.record()
         var abandonedFirst = 0
         var abandonedSecond = 0
         relay.post(first, resolve: { _ in }, abandon: { abandonedFirst += 1 })
-        XCTAssertTrue(relay.claim(first.id, for: UUID()))
         let window = CloudConsentTurn()
         window.opened(first.id)
 
@@ -93,7 +77,7 @@ final class CloudConsentRelayTests: XCTestCase {
         XCTAssertNil(relay.request)
     }
 
-    func testOneWindowShowsTheRequestAndItWaitsForThePerson() async throws {
+    func testASheetThatIsOpenWaitsForThePerson() async throws {
         let relay = CloudConsentRelay()
         relay.deadline = .milliseconds(50)
         var abandoned = 0
@@ -101,10 +85,6 @@ final class CloudConsentRelayTests: XCTestCase {
         let record = Self.record()
         relay.post(record, resolve: { decided = $0 }, abandon: { abandoned += 1 })
 
-        let first = UUID()
-        XCTAssertTrue(relay.claim(record.id, for: first))
-        XCTAssertFalse(relay.claim(record.id, for: UUID()), "a second window would show it twice")
-        XCTAssertTrue(relay.claim(record.id, for: first))
         let window = CloudConsentTurn()
         window.opened(record.id)
 

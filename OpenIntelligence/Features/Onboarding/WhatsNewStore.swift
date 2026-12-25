@@ -120,6 +120,12 @@ final class WhatsNewStore: ObservableObject {
                 "5.9.1 is mostly bug fixes. Files added right after you opened 5.9 need to be deleted and added again, and 14 Siri and Shortcuts actions now need your device unlocked.",
             items: [
                 .init(
+                    symbol: "icloud",
+                    title: "If you use iCloud Sync, update every device",
+                    detail:
+                        "In 5.9, a device that hadn't received iCloud's list of documents or libraries yet could delete files from iCloud that the others still needed. A device that stays on 5.9 can still do that."
+                ),
+                .init(
                     symbol: "scissors",
                     title: "Files added right after you open the app",
                     detail:
@@ -136,6 +142,12 @@ final class WhatsNewStore: ObservableObject {
                     title: "Siri and Shortcuts actions that need an unlock",
                     detail:
                         "Actions that show what's in your library or delete from it, like Ask My Documents and Export Conversation, now need your device unlocked. An automation that runs one while it's locked asks you first, so one that worked in 5.9 can stop there."
+                ),
+                .init(
+                    symbol: "hand.raised",
+                    title: "Just Once covers one question",
+                    detail:
+                        "In 5.9, with two windows open and a question running in each, Just Once in one could also let the other's question go to Private Cloud Compute without asking. Now it covers only the question you gave it for."
                 ),
                 .init(
                     symbol: "character.magnify",

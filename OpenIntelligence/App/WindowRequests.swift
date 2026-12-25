@@ -32,9 +32,22 @@
         let posted = PassthroughSubject<AppDestination, Never>()
 
         /// A closed window can stay in memory for a while.
-        private var isOpen: Bool {
+        var isOpen: Bool {
             guard let scene else { return !hasHadAScene }
             return scene.activationState != .unattached
+        }
+
+        /// Whether the person can see this window. One in the background is open and not on screen.
+        var isOnScreen: Bool {
+            guard let scene else { return !hasHadAScene }
+            return scene.activationState == .foregroundActive || scene.activationState == .foregroundInactive
+        }
+
+        /// Whether this is the window in use among those on screen.
+        var isInFrontOnScreen: Bool {
+            Self.frontmost(
+                of: Self.all.compactMap { $0.window }, isOpen: { $0.isOnScreen }, hasFocus: { $0.hasFocus }
+            ).map { $0 === self } ?? isOnScreen
         }
 
         /// `activeAppearance` says which of several windows on screen is in use; both of them are `.foregroundActive`.

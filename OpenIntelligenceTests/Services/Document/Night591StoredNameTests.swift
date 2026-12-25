@@ -113,6 +113,13 @@ final class Night591StoredNameTests: XCTestCase {
         }
     }
 
+    /// The numbered name was given out as long as no file had it.
+    func testANumberTheUnreadableListHoldsIsPassedOver() throws {
+        let list = "{\"documents\": [{\"storageRelativePath\": \"ImportedDocuments\\/\(stem.uppercased())-2.txt\"}]}"
+        XCTAssertEqual(
+            try names(for: "The rent is 900 dollars.", savedList: Data(list.utf8)), ["\(stem)-3.txt", "\(stem)-3.txt"])
+    }
+
     /// Nothing holds a name between the choice and the copy. The second file failed, and saved text replaced the first.
     func testFilesOfOneNameAddedAtOnceAllArrive() async throws {
         for round in 0..<20 {

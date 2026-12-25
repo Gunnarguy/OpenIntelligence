@@ -21,7 +21,7 @@ extension ContainerSettingsSheet {
             // Here since 2026-11-18. It sat in `embeddingResolutionSection`, which no screen placed, so a rebuild
             // started from this sheet showed no progress at all.
             if isReembedding, let progress = reembedProgress {
-                ReembedStatusBanner(progress: progress)
+                ReembedStatusBanner(progress: progress, isWaiting: rebuildIsWaiting)
             }
 
             Text("How this library finds the passages an answer is written from.")

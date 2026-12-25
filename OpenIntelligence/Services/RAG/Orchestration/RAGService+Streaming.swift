@@ -58,10 +58,17 @@ extension RAGService {
         let checkpointDir = documentProcessor.checkpointDirectoryURL(for: fingerprint)
         let stateURL = checkpointDir.appendingPathComponent(StreamingIngestionState.fileName)
         
-        // A rebuild's id (5.8, `addDocument(documentId:)`). A rebuild starts from the first page: its passages were just
-        // cleared, so a saved session for that id would skip pages that are no longer stored (review, 2026-11-03).
+        // A rebuild's id (5.8, `addDocument(documentId:)`). A rebuild starts from the first page, and what it reads waits
+        // here until the last one: the document keeps its passages, its text and its pages until all that replaces them
+        // is ready. They were cleared before the first page was read, so a file that couldn't be read, or a rebuild cut
+        // short, left the document with less than it had (2026-12-25). Memory is held for the text and the vectors only.
         var documentId = requestedDocumentId ?? UUID()
-        if requestedDocumentId != nil { try? FileManager.default.removeItem(at: stateURL) }
+        let isRebuild = requestedDocumentId != nil
+        var newPassages: [DocumentChunk] = []
+        var newRows: [SQLiteFullTextService.ChunkRow] = []
+        var newText: [String] = []
+        var newPages: [(pageNumber: Int, content: String)] = []
+        if isRebuild { try? FileManager.default.removeItem(at: stateURL) }
         var lastCompletedPage: Int? = nil
         var totalChunks = 0
         var totalWords = 0
@@ -86,7 +93,7 @@ extension RAGService {
                 await SQLiteFullTextService.shared.delete(for: documentId)
             }
             Log.info("[RAGService] Restored streaming ingestion session for \(filename): documentId=\(documentId), lastCompletedPage=\(state.lastCompletedPage), chunks=\(totalChunks)", category: .ingestion)
-        } else {
+        } else if !isRebuild {
             let initialState = StreamingIngestionState(
                 documentId: documentId,
                 lastCompletedPage: -1,
@@ -145,7 +152,12 @@ extension RAGService {
                 chunkOverride: chunkOverride,
                 containerId: activeContainerId,
                 pageRange: pageRange,
-                documentId: documentId
+                documentId: documentId,
+                keepsText: isRebuild
+                    ? { text, pages in
+                        newText.append(text)
+                        newPages += pages
+                    } : nil
             )
             
             guard !processedChunks.isEmpty else { continue }
@@ -232,7 +244,7 @@ extension RAGService {
                 ))
             }
             
-            try await db.storeBatch(chunks: dbChunks)
+            if !isRebuild { try await db.storeBatch(chunks: dbChunks) }
             
             // 4. Store Chunks in FTS5 Index
             let fts5ChunkData = zip(processedChunks, batchMetadata).map { chunk, numbered -> (
@@ -268,6 +280,11 @@ extension RAGService {
                 )
             }
             
+            if isRebuild {
+                newPassages += dbChunks
+                newRows += fts5ChunkData
+                continue
+            }
             let rowsStored = await SQLiteFullTextService.shared.storeChunks(
                 documentId: documentId,
                 containerId: activeContainerId,
@@ -301,9 +318,20 @@ extension RAGService {
         // was listed as Complete here with nothing in it, and through round two so was a rebuilt one that had had words
         // (2026-12-24).
         if needsText, totalChunks == 0 {
-            await SQLiteFullTextService.shared.delete(for: documentId)
+            if !isRebuild { await SQLiteFullTextService.shared.delete(for: documentId) }
             try? FileManager.default.removeItem(at: stateURL)
             throw totalPages == 0 ? DocumentProcessingError.emptyDocument : DocumentProcessingError.imageOnlyPDF
+        }
+
+        if isRebuild {
+            try Task.checkCancellation()
+            try await clearForItsReplacement(documentId)
+            try await db.storeBatch(chunks: newPassages)
+            try await db.persist()
+            let rowsStored = await SQLiteFullTextService.shared.replaceDocument(
+                documentId, containerId: activeContainerId, text: newText.filter { !$0.isEmpty }.joined(separator: "\n\n"),
+                pages: newPages, chunks: newRows)
+            if !rowsStored { Self.oweKeywordRows(of: documentId) }
         }
 
         let extractionTime = Date().timeIntervalSince(extractionStartTime)
@@ -385,11 +413,15 @@ extension RAGService {
         let sameLibrary = state.containerId == nil || state.containerId == containerId
         // No pages are counted yet when the first ones were cut short, and passages of theirs would be stored twice.
         let expected = state.lastCompletedPage < 0 ? 0 : state.storedPassages
-        if sameLibrary, expected.map({ $0 == stored }) ?? (stored > 0 || state.totalChunks == 0) { return true }
+        // Its text can have lost its end where its passages have not, and the pages before the position are not read again.
+        let textBytes = await SQLiteFullTextService.shared.storedTextBytes(for: state.documentId) ?? 0
+        let textIsThere = textBytes >= state.storedTextBytes ?? 0
+        if sameLibrary, textIsThere, expected.map({ $0 == stored }) ?? (stored > 0 || state.totalChunks == 0) { return true }
 
         Log.warning(
             "[RAGService] \(filename): \(state.totalChunks) passage(s) of its first \(state.lastCompletedPage + 1) pages were "
-                + "stored and this library holds \(stored); starting from the first page",
+                + "stored and this library holds \(stored), with \(textBytes) of \(state.storedTextBytes ?? 0) bytes of their "
+                + "text; starting from the first page",
             category: .ingestion)
         // A stopped rebuild's position names the listed document, whose passages stay (`purgeStreamedImport`).
         guard !documents.contains(where: { $0.id == state.documentId }) else { return false }

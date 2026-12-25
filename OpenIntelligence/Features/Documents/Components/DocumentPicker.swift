@@ -129,12 +129,13 @@ nonisolated enum ImportedFileStaging {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             let holder = viewingFolder().appendingPathComponent(thisRun + UUID().uuidString, isDirectory: true)
-            let name = url.lastPathComponent.replacingOccurrences(of: "/", with: "-")
-            let destination = holder.appendingPathComponent(name.isEmpty ? "Document" : name)
             do {
+                let picked = try AppSupportPaths.pickedFile(at: url)
+                let name = picked.name.replacingOccurrences(of: "/", with: "-")
+                let destination = holder.appendingPathComponent(name.isEmpty ? "Document" : name)
                 try FileManager.default.createDirectory(at: holder, withIntermediateDirectories: true)
                 let unfinished = holder.appendingPathComponent(unfinishedCopyName)
-                try AppSupportPaths.copyPickedFile(at: url, to: unfinished)
+                try FileManager.default.copyItem(at: picked.file, to: unfinished)
                 try FileManager.default.moveItem(at: unfinished, to: destination)
                 copied.append(destination)
             } catch {
@@ -405,9 +406,7 @@ nonisolated enum ImportedFileStaging {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
 
             do {
-                let destinationURL = try AppSupportPaths.storeImportedFile(
-                    named: url.lastPathComponent, digest: { AppSupportPaths.sha256(of: url) }, listed: listed,
-                    put: { try AppSupportPaths.copyPickedFile(at: url, to: $0) })
+                let destinationURL = try AppSupportPaths.storePickedFile(at: url, listed: listed)
                 // Refresh the modification date so the workspace sync sweep does
                 // not treat a just-imported file as stale.
                 hold([destinationURL])

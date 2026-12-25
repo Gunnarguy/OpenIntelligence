@@ -76,7 +76,12 @@ extension ChatScreen {
                 onVisionCapture: visionCaptureAction,
                 isCheckingAnswer: isCheckingFinishedAnswer && questionAfterCheck == nil,
                 draft: composerDraft,
-                onProblem: { pushToast($0, icon: "exclamationmark.triangle", tint: .orange) }
+                // As long as it takes to read.
+                onProblem: {
+                    toastManager.show(
+                        ToastItem(title: $0, icon: "exclamationmark.triangle", tint: .orange),
+                        duration: max(2, Double($0.count) / 15))
+                }
             )
         }
     }
@@ -220,9 +225,7 @@ extension ChatScreen {
                 Spacer(minLength: 0)
                 Button {
                     DSHaptics.selection()
-                    let conversation = messages
-                    messages.removeAll { $0.id == question.id }
-                    if !sendMessage(question.content) { messages = conversation }
+                    askAgain(question.content, inPlaceOf: [question.id])
                 } label: {
                     HStack(spacing: DSSpacing.xxs) {
                         Image(systemName: "arrow.clockwise")

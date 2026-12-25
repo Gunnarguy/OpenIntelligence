@@ -4,6 +4,7 @@ import Foundation
 enum PlanUpgradeEntryPoint: String, CaseIterable {
     case documents
     case documentLimit
+    case filesWaitingForRoom // the same, for files the app keeps meanwhile
     case libraryCreation
     case iCloudSync
     case watchedFolder
@@ -19,7 +20,7 @@ enum PlanUpgradeEntryPoint: String, CaseIterable {
         switch self {
         case .documents:
             return "More documents and libraries"
-        case .documentLimit:
+        case .documentLimit, .filesWaitingForRoom:
             return "You've reached your plan's document limit"
         case .libraryCreation:
             return "You've reached your plan's library limit"
@@ -49,6 +50,8 @@ enum PlanUpgradeEntryPoint: String, CaseIterable {
             return "Pro and Lifetime raise the number of documents and libraries you can keep."
         case .documentLimit:
             return "Remove a document to add another, or choose a plan that holds more."
+        case .filesWaitingForRoom:
+            return "Remove a document or choose a plan that holds more. What you just added waits in the import panel, where Continue imports it."
         case .libraryCreation:
             return "Pro has \(QuotaPolicy.proLibraryLimit) libraries and Lifetime has \(QuotaPolicy.lifetimeLibraryLimit), so each subject can have its own."
         case .iCloudSync:

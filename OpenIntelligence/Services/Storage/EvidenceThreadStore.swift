@@ -15,7 +15,8 @@ import os.log
 /// Through the first 5.7 builds threads were saved one level up, in `<Application Support>/EvidenceThreads/`,
 /// a folder sync never read, so a conversation stayed on the device it was had on. Threads found there, or in
 /// the older `<Application Support>/LocalCache/EvidenceThreads/`, are moved here when a store is made, with
-/// their modification dates, which sync compares; when a thread is in both places the newer copy is kept.
+/// their modification dates, which sync compares; when a thread is in both places the newer copy is kept, joined with
+/// the messages only the older one has.
 ///
 /// A deleted conversation is recorded in `deleted_threads.json` beside the threads folder, and sync removes
 /// it on every device instead of copying it back from iCloud (`WorkspaceSyncService.synchronizeEvidenceThreads`).
@@ -74,10 +75,21 @@ final class EvidenceThreadStore: Sendable {
                         let destination = target.appendingPathComponent(file.lastPathComponent)
                         if !fileManager.fileExists(atPath: destination.path) {
                             try fileManager.moveItem(at: file, to: destination)
-                        } else if Self.modified(file) > Self.modified(destination) {
-                            _ = try fileManager.replaceItemAt(destination, withItemAt: file)
                         } else {
-                            try fileManager.removeItem(at: file)
+                            // Each can have messages the other doesn't. One that can't be read stays where it is.
+                            guard let old = (try? Data(contentsOf: file)).flatMap(ConversationJoin.Copy.init),
+                                let here = (try? Data(contentsOf: destination)).flatMap(ConversationJoin.Copy.init)
+                            else { continue }
+                            let isOldLater = Self.modified(file) > Self.modified(destination)
+                            let (newer, older) = isOldLater ? (old, here) : (here, old)
+                            if !ConversationJoin.holds(newer, everythingIn: older) {
+                                try ConversationJoin.joined(newer, older).data.write(to: destination, options: .atomic)
+                                try fileManager.removeItem(at: file)
+                            } else if isOldLater {
+                                _ = try fileManager.replaceItemAt(destination, withItemAt: file)
+                            } else {
+                                try fileManager.removeItem(at: file)
+                            }
                         }
                         moved += 1
                     }
@@ -197,9 +209,17 @@ final class EvidenceThreadStore: Sendable {
     }
 
     /// Deletes a thread by ID and container ID, and records the deletion for iCloud sync, even when the
-    /// file was already gone, so a copy in iCloud is removed too.
+    /// file was already gone, so a copy in iCloud is removed too. Its questions still being answered are forgotten, with
+    /// the text kept for them (5.9.1).
     func deleteThread(id: UUID, containerId: UUID) throws {
         let fileURL = getThreadFileURL(id: id, containerId: containerId)
+        PendingAnswerStore.forget { $0.threadId == id }
+        // 5.9 kept a question without its conversation.
+        if PendingAnswerStore.records.contains(where: { $0.threadId == nil }),
+            let messages = try? getThread(id: id, containerId: containerId).messages
+        {
+            PendingAnswerStore.clear { question in messages.contains { $0.id == question } }
+        }
         if FileManager.default.fileExists(atPath: fileURL.path) {
             try WorkspaceSyncService.coordinatedRemoveItem(at: fileURL)
             logger.debug("Successfully deleted EvidenceThread \(id).")
@@ -212,6 +232,7 @@ final class EvidenceThreadStore: Sendable {
     /// Removes every conversation of a deleted library. No screen can open them once the library is gone, and through 5.9
     /// they stayed on the device, questions, answers and quoted passages included.
     func deleteThreads(ofDeletedLibrary containerId: UUID) {
+        PendingAnswerStore.forget { $0.containerId == containerId }
         let folder = getContainerDirectoryURL(for: containerId)
         guard FileManager.default.fileExists(atPath: folder.path) else { return }
         do {
@@ -256,11 +277,11 @@ final class EvidenceThreadStore: Sendable {
             $0.lastPathComponent != containerId.uuidString
                 && FileManager.default.fileExists(atPath: $0.appendingPathComponent("\(id.uuidString).json").path)
         }
-        var ids = deletedThreadIDs()
         let entry = isShared ? "\(containerId.uuidString)/\(id.uuidString)" : id.uuidString
-        guard ids.insert(entry).inserted, let data = try? JSONEncoder().encode(ids.sorted()) else { return }
         do {
-            try WorkspaceSyncService.coordinatedWriteData(data, to: deletedThreadsURL)
+            // Added to the list as it is at that moment. One that can't be read in full is kept aside first: read as
+            // empty, it was written over, and what it named came back.
+            try WorkspaceSyncService.changeIds(at: deletedThreadsURL, inICloud: false) { _ = $0.insert(entry) }
         } catch {
             logger.error("Could not record the deleted thread \(id): \(error.localizedDescription)")
         }

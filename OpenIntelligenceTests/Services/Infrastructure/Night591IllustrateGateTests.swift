@@ -97,19 +97,25 @@ final class Night591IllustrateGateTests: XCTestCase {
     /// cover the next question.
     func testJustOnceIsAskedForEachPicture() async throws {
         let engine = makeEngine(permission: .notDetermined)
-        engine.transientConsentGrants.insert(.applePCC)
-        let record = IllustrateGate.record(for: "A red barn.")
-        let asking = Task { await engine.allowsPrivateCloudCompute(for: record) }
-        for _ in 0..<100 where engine.pendingCloudConsent?.id != record.id {
-            try await Task.sleep(for: .milliseconds(20))
+        for hadJustOnce in [true, false] {
+            let question = QuestionInProgress()
+            if hadJustOnce { question.allowOnce(.applePCC) }
+            let record = IllustrateGate.record(for: "A red barn.")
+            let asking = Task {
+                await RAGService.$questionInProgress.withValue(question) {
+                    await engine.allowsPrivateCloudCompute(for: record)
+                }
+            }
+            for _ in 0..<100 where engine.pendingCloudConsent?.id != record.id {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(engine.pendingCloudConsent?.id, record.id, "the question's Just Once was used for the picture")
+            openConsentSheet(for: record)
+            await engine.resolveCloudConsent(record.id, decision: .allowOnce)
+            let allowed = try await within { await asking.value }
+            XCTAssertTrue(allowed)
+            XCTAssertEqual(question.allows(.applePCC), hadJustOnce, "the picture's Just Once was kept for the question")
         }
-        XCTAssertEqual(engine.pendingCloudConsent?.id, record.id, "the question's Just Once was used for the picture")
-        openConsentSheet(for: record)
-        engine.transientConsentGrants.removeAll()
-        await engine.resolveCloudConsent(record.id, decision: .allowOnce)
-        let allowed = try await within { await asking.value }
-        XCTAssertTrue(allowed)
-        XCTAssertTrue(engine.transientConsentGrants.isEmpty)
         XCTAssertEqual(engine.cloudConsent[.applePCC] ?? .notDetermined, .notDetermined)
     }
 
@@ -206,7 +212,8 @@ final class Night591IllustrateGateTests: XCTestCase {
         let drawn = try await within { await drawing.value }
         XCTAssertFalse(drawn)
         XCTAssertEqual(engine.cloudConsent[.applePCC] ?? .notDetermined, .notDetermined, "a choice was saved")
-        XCTAssertFalse(engine.consentRequestWentUnseen, "the next answer's Deny would read as a sheet nobody saw")
+        XCTAssertFalse(
+            RAGService.unseenConsentRequests.contains(picture.id), "nothing takes a picture's out, and it would pile up")
         try await waitForSheet(answer, on: engine)
         await engine.resolveCloudConsent(answer.id, decision: .allowOnce)
         let decision = try await within { await asking.value }

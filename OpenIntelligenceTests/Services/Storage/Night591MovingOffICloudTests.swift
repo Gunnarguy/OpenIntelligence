@@ -129,15 +129,18 @@ final class Night591MovingOffICloudTests: Night591SyncTestCase {
         XCTAssertEqual(names(on: iPad.root), ["Mine", "Other"])
     }
 
-    /// The app ends after each number of steps. This device has everything, what iCloud lists can be had from it, and the
-    /// Mac keeps its own copy, however many passes follow.
-    func testEndingBetweenAnyTwoStepsLosesNothing() async throws {
+    /// The app ends after each number of steps, and the Mac syncs before it's opened again. What iCloud lists can be had
+    /// from it meanwhile. The move then goes on by itself and ends as one that ran through: this device has everything,
+    /// the Mac keeps its own copy, and iCloud has none. Before, a library whose check was cut short stayed in sync, and
+    /// what a later step had left in iCloud stayed there.
+    func testAMoveCutShortAfterAnyStepGoesOnAtTheNextLaunch() async throws {
         for steps in 0...5 {
             try? FileManager.default.removeItem(at: root)
             try setUpWithError()
             try await makeSyncedDevices()
             let service = phone.service
             let copy = try await confirm(on: phone)
+            service.changeSavedIds(WorkspaceSyncService.unfinishedMovesDefaultsKey) { _ = $0.insert(papers.id.uuidString) }
             if steps > 0 { try service.makeLocalOnlyOnDisk(papers.id, localRoot: phone.root) }
             if steps > 1 { try service.markMovedOffICloud(papers.id, sharedRoot: iCloud) }
             if steps > 2 { try service.removeDocumentsFromICloudsList(copy, sharedRoot: iCloud) }
@@ -150,18 +153,105 @@ final class Night591MovingOffICloudTests: Night591SyncTestCase {
             }
 
             assertWhatICloudListsIsThere("after \(steps) steps")
+            try await sync(mac)
+            assertWhatICloudListsIsThere("after \(steps) steps and the Mac's pass")
+            try await assertComplete(on: phone.root, "the phone after \(steps) steps")
+
+            let opened = phone.service
+            let wentOn = await opened.goOnWithUnfinishedMoves { _ in }
+
+            XCTAssertTrue(wentOn)
+            XCTAssertEqual(
+                opened.syncNotice, WorkspaceSyncService.movedOffMessage("Papers", problem: nil), "after \(steps) steps")
+            XCTAssertEqual(opened.savedIds(WorkspaceSyncService.unfinishedMovesDefaultsKey), [])
+            XCTAssertFalse(opened.hasCopyLeftInICloud(papers.id), "after \(steps) steps")
             for _ in 0..<2 {
                 try await sync(phone)
                 try await sync(mac)
             }
-
-            assertWhatICloudListsIsThere("after \(steps) steps and the passes")
             try await assertComplete(on: phone.root, "the phone after \(steps) steps")
             try await assertComplete(on: mac.root, "the Mac after \(steps) steps")
-            XCTAssertEqual(library("Papers", on: phone.root)?.syncMode, steps == 0 ? .iCloudShared : .localOnly)
-            XCTAssertEqual(library("Papers", on: mac.root)?.syncMode, steps < 2 ? .iCloudShared : .localOnly)
-            XCTAssertEqual(names(on: iCloud).contains("Papers"), steps < 4, "after \(steps) steps")
+            XCTAssertEqual(library("Papers", on: phone.root)?.syncMode, .localOnly, "after \(steps) steps")
+            XCTAssertEqual(library("Papers", on: mac.root)?.syncMode, .localOnly, "after \(steps) steps")
+            XCTAssertEqual(names(on: iCloud), ["Other"], "after \(steps) steps")
+            XCTAssertEqual(originals(on: iCloud), ["other.txt"], "after \(steps) steps")
+            let left = try FileManager.default.contentsOfDirectory(atPath: iCloud.path)
+            XCTAssertEqual(left.filter { $0.contains(papers.id.uuidString) }, [], "after \(steps) steps")
         }
+    }
+
+    /// No other library syncs, so the launch has no pass that finds iCloud's folder.
+    func testAMoveOfTheOnlyLibraryThatSyncedGoesOn() async throws {
+        try await makeSyncedDevices()
+        try set(.localOnly, for: other.id, on: phone)
+        try phone.service.makeLocalOnlyOnDisk(papers.id, localRoot: phone.root)
+        phone.service.changeSavedIds(WorkspaceSyncService.unfinishedMovesDefaultsKey) { _ = $0.insert(papers.id.uuidString) }
+
+        let service = phone.service
+        await service.goOnWithUnfinishedMoves { _ in }
+
+        XCTAssertEqual(service.syncNotice, WorkspaceSyncService.movedOffMessage("Papers", problem: nil))
+        XCTAssertEqual(names(on: iCloud), ["Other"])
+        XCTAssertEqual(originals(on: iCloud), ["other.txt"])
+        try await assertComplete(on: phone.root, "the phone")
+    }
+
+    /// Setting it back to iCloud Sync takes the move back, and one that can't go on ends as a move that failed.
+    func testAMoveTakenBackDoesNotGoOnAndOneThatCantIsSaid() async throws {
+        try await makeSyncedDevices()
+        let service = phone.service
+        let key = WorkspaceSyncService.unfinishedMovesDefaultsKey
+        service.changeSavedIds(key) { _ = $0.insert(papers.id.uuidString) }
+        service.noteSyncModeChosen(.iCloudShared, for: papers.id)
+        let wentOn = await service.goOnWithUnfinishedMoves { _ in XCTFail("it went on") }
+        XCTAssertFalse(wentOn)
+
+        service.changeSavedIds(key) { _ = $0.insert(papers.id.uuidString) }
+        try cutVectorsShort(of: papers.id, on: iCloud)
+        await service.goOnWithUnfinishedMoves { _ in }
+
+        XCTAssertEqual(service.syncNotice, WorkspaceSyncService.movedOffMessage("Papers", problem: .stillDownloading))
+        XCTAssertEqual(library("Papers", on: phone.root)?.syncMode, .localOnly)
+        XCTAssertTrue(service.hasCopyLeftInICloud(papers.id))
+        XCTAssertEqual(service.savedIds(key), [])
+        XCTAssertEqual(names(on: iCloud), ["Other", "Papers"])
+    }
+
+    /// The Mac's pass read iCloud's lists before the phone moved the library off, and wrote them after. The library went
+    /// back in iCloud, and the phone went on saying its copy was removed.
+    func testAPassThatBeganBeforeTheMoveDoesNotPutTheLibraryBack() async throws {
+        try await makeSyncedDevices()
+        let copy = try await confirm(on: phone)
+        try phone.service.makeLocalOnlyOnDisk(papers.id, localRoot: phone.root)
+        // The Mac's pass waits for its own list, which it writes between the two.
+        let list = mac.root.appendingPathComponent("containers.json")
+        let isHeld = DispatchSemaphore(value: 0)
+        let letGo = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            var error: NSError?
+            NSFileCoordinator(filePresenter: nil).coordinate(writingItemAt: list, options: [], error: &error) { _ in
+                isHeld.signal()
+                _ = letGo.wait(timeout: .now() + 20)
+            }
+        }
+        // In a function of its own: an async one can't call `wait`.
+        func untilHeld() { isHeld.wait() }
+        untilHeld()
+        let pass = Task { () -> Bool in (try? await sync(mac)) != nil }
+        try await Task.sleep(for: .seconds(1))
+        _ = try await phone.service.removeFromICloud(copy, sharedRoot: iCloud)
+        letGo.signal()
+        _ = await pass.value
+
+        XCTAssertEqual(names(on: iCloud), ["Other"])
+        for _ in 0..<2 {
+            try await sync(mac)
+            try await sync(phone)
+        }
+        XCTAssertEqual(names(on: iCloud), ["Other"])
+        XCTAssertEqual(library("Papers", on: mac.root)?.syncMode, .localOnly)
+        try await assertComplete(on: mac.root, "the Mac")
+        XCTAssertFalse(phone.service.hasCopyLeftInICloud(papers.id))
     }
 
     // MARK: - What stops it
@@ -289,6 +379,17 @@ final class Night591MovingOffICloudTests: Night591SyncTestCase {
         XCTAssertEqual(library("Papers", on: mac.root)?.syncMode, .localOnly)
         try await assertComplete(on: phone.root, "the phone")
         try await assertComplete(on: mac.root, "the Mac")
+        // Library Settings said nothing of it.
+        XCTAssertTrue(phone.service.hasCopyLeftInICloud(papers.id))
+        XCTAssertTrue(mac.service.hasCopyLeftInICloud(papers.id))
+
+        // A device where nothing syncs has no passes, and finds it when it looks for libraries.
+        let iPad = try device("ipad")
+        var here = papers!
+        here.syncMode = .localOnly
+        try write([here], "containers.json", to: iPad.root)
+        _ = await iPad.service.librariesOnlyInICloud(localRoot: iPad.root, sharedRoot: iCloud)
+        XCTAssertTrue(iPad.service.hasCopyLeftInICloud(papers.id))
     }
 
     func testChoosingICloudSyncAgainPublishesItAndTheOldModeAloneDoesNot() async throws {

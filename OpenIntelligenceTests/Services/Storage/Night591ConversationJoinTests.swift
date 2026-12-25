@@ -301,7 +301,7 @@ final class Night591ConversationJoinTests: Night591SyncTestCase {
         let answer = ChatMessage(role: .assistant, content: "Answer", timestamp: Date(timeIntervalSinceNow: -59))
         let thread = engine.persistChatHistory([question, answer], for: library)
 
-        engine.persistChatHistory([question], for: library, threadId: thread)
+        engine.persistChatHistory([question], for: library, threadId: thread, removing: [answer.id])
         var saved = try engine.threadStore.getThread(id: thread, containerId: library)
         XCTAssertEqual(saved.metadata[ConversationJoin.removedMessagesKey], answer.id.uuidString)
 

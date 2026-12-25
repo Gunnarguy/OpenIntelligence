@@ -27,7 +27,7 @@ struct ContentView: View {
     /// Answers that finished while another tab was showing; badges the Chat tab.
     @ObservedObject private var chatAnswerNotice = ChatAnswerNotice.shared
     /// A Private Cloud Compute consent request from an engine the chat does not show, such as the one
-    /// an action builds for its question (5.7). The first window to claim it shows it.
+    /// an action builds for its question (5.7). The window in front shows it (`CloudConsentTurn`).
     @ObservedObject private var consentRelay = CloudConsentRelay.shared
     @StateObject private var relayedConsent = CloudConsentTurn()
     #if DEBUG
@@ -65,6 +65,15 @@ struct ContentView: View {
         @State private var windowRequests = WindowRequests()
     #endif
     private let screenshotMode: ScreenshotMode
+
+    /// This window, for the sheet of an action's request.
+    private var consentWindow: ConsentWindow {
+        #if os(macOS)
+            return ConsentWindow(id: windowID, of: macCommands)
+        #else
+            return ConsentWindow(id: windowID, of: windowRequests)
+        #endif
+    }
 
     init() {
         // One engine and one sync for the app, whatever the number of windows (5.8, `AppServices`).
@@ -168,7 +177,7 @@ struct ContentView: View {
             // The first check of a launch, once the library list has had a moment to load. No scene change fires
             // at launch.
             try? await Task.sleep(for: .seconds(3))
-            WatchedFolderService.shared.appCameForward(engine: ragService, entitlements: entitlementStore)
+            Task { await checkWatchedFolders() }
             // The overviews and tags still waiting when the app closed, and those of files 5.9 read in pieces. Nothing
             // starts before the documents are read.
             while !ragService.hasLoadedDocumentsFromDisk, !Task.isCancelled { try? await Task.sleep(for: .seconds(1)) }
@@ -197,6 +206,7 @@ struct ContentView: View {
             VerificationJournal.record(
                 "spotlight.open", ["kind": identifier.split(separator: "-").first.map(String.init) ?? "?"])
             wasHandedSomething()
+            Self.openedFromSpotlight = Date()
             AppNavigationRequest.post(AppLink.destination(forSpotlightIdentifier: identifier) ?? .documents)
         }
         // Handoff: what another of the person's devices had open (5.7).
@@ -362,26 +372,7 @@ struct ContentView: View {
         }
         .crashReportMail($crashReportMail)
         .modifier(SharedItemsAlert(message: $sharedItemsMessage))
-        .onReceive(consentRelay.$request) { request in
-            guard let request else {
-                relayedConsent.request(nil)
-                return
-            }
-            if consentRelay.claim(request.id, for: windowID) { relayedConsent.request(request.record) }
-        }
-        .sheet(item: $relayedConsent.shown, onDismiss: { relayedConsent.closed() }) { record in
-            CloudConsentPromptView(record: record) { decision in
-                Task { await consentRelay.decide(record.id, decision) }
-            }
-            .interactiveDismissDisabled(true)
-            .onAppear { relayedConsent.opened(record.id) }
-            #if os(iOS)
-                .presentationDetents([.height(580), .large])
-                .presentationDragIndicator(.hidden)
-                .presentationCornerRadius(24)
-                .presentationBackground(.ultraThinMaterial)
-            #endif
-        }
+        .relayedConsentSheet(for: consentRelay.request?.record, turn: relayedConsent, in: consentWindow)
         .task {
             // Screenshot runs wipe their defaults suite on launch, which would read as
             // a fresh install and stay silent anyway; skipping keeps captures clean.
@@ -962,7 +953,7 @@ struct ContentView: View {
             // Apple's model, if it became ready while the app was away (5.8, `reconnectAppleModelIfNowAvailable`).
             Task { await ragService.reconnectAppleModelIfNowAvailable() }
             // What arrived in a watched folder while the app was away (5.8).
-            WatchedFolderService.shared.appCameForward(engine: ragService, entitlements: entitlementStore)
+            Task { await checkWatchedFolders() }
             // The overview, tags and suggested questions of documents imported in the background (5.7).
             ragService.runDeferredEnrichmentsIfNeeded()
             // Web pages and text shared from another app's share sheet while the app was away (5.7).
@@ -1097,8 +1088,10 @@ struct ContentView: View {
     @MainActor
     private func refreshSharedWorkspaceIfNeeded(forceReload: Bool = false) async {
         let didChangeWorkspaceRoots = await workspaceSyncService.reconfigureIfNeeded()
+        // A library that was being moved off iCloud when the app ended (5.9.1).
+        let didMoveLibrary = await workspaceSyncService.goOnWithUnfinishedMoves { containerService.setLocalOnly($0) }
         guard
-            didChangeWorkspaceRoots || forceReload
+            didChangeWorkspaceRoots || didMoveLibrary || forceReload
                 || (hasICloudSyncAccess && workspaceSyncService.isUsingSharedWorkspace)
         else {
             return
@@ -1305,6 +1298,29 @@ struct ContentView: View {
                     + "upgrade, and OpenIntelligence shows \(waiting == 1 ? "it" : "them") to you again."
             ],
             customTitle: "Waiting for Room in Your Plan")
+    }
+
+    /// When a Spotlight result last opened the app.
+    @MainActor private static var openedFromSpotlight: Date?
+
+    /// Looks for new files in the watched folders, now that the app is in front. They're imported with the import card
+    /// up, and right after a tap on a Spotlight result that looks like the tap started it, so the look waits then
+    /// (5.9.1).
+    private func checkWatchedFolders() async {
+        // The tap can reach this window just after the app is in front.
+        try? await Task.sleep(for: .seconds(1))
+        if let wait = Self.watchedFoldersWait(afterSpotlightTap: Self.openedFromSpotlight) {
+            try? await Task.sleep(for: wait)
+            // They're looked at when the app is next in front.
+            guard !RAGService.appIsInBackground else { return }
+        }
+        WatchedFolderService.shared.appCameForward(engine: ragService, entitlements: entitlementStore)
+    }
+
+    /// A minute when the app was opened from Spotlight in the last 15 seconds, or nil for no wait.
+    static func watchedFoldersWait(afterSpotlightTap tap: Date?, now: Date = Date()) -> Duration? {
+        guard let tap, now.timeIntervalSince(tap) < 15 else { return nil }
+        return .seconds(60)
     }
 
     /// The tab and the library a request is for, as it is posted (`AppNavigationRequest.onPost`).

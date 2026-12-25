@@ -206,8 +206,8 @@ extension RAGService {
         // A `.json` file this large is read as text already, and a piece of it is not JSON.
         let pieceName = holdsRecords || documentType != .json ? url.lastPathComponent : url.lastPathComponent + ".txt"
         let pieceURL = pieceDir.appendingPathComponent(pieceName)
-        // A rebuild starts from the first piece (5.8): its passages were just cleared, and a saved state for that id
-        // would skip pieces that are no longer stored (review, 2026-11-03).
+        // A rebuild starts from the first piece (5.8). The document keeps its passages until that piece is read and
+        // embedded, and its text until the last one is in (`importTextPieces`).
         if requestedDocumentId != nil { try? FileManager.default.removeItem(at: stateURL) }
 
         let db = try await dbForContainer(activeContainerId)
@@ -325,11 +325,11 @@ extension RAGService {
                 reader: reader, state: &state, stateURL: stateURL, keptTextURL: keptTextURL, pieceURL: pieceURL,
                 trackingId: trackingId, filename: filename, activeContainerId: activeContainerId,
                 chunkOverride: chunkOverride, providerId: providerId,
-                containerEmbeddingService: containerEmbeddingService, db: db)
+                containerEmbeddingService: containerEmbeddingService, db: db, isRebuild: requestedDocumentId != nil)
         } catch {
             // Once the task is cancelled, whatever comes back is the cancellation.
             let wasCancelled = error is CancellationError || Task.isCancelled
-            if wasCancelled, isIngestionCancellationRequested(trackingId) {
+            if wasCancelled, requestedDocumentId == nil, isIngestionCancellationRequested(trackingId) {
                 // The person cancelled. Nothing of the document is kept, and the same file
                 // imported later starts from its first line.
                 try? await removeStreamedTextChunks(documentId: state.documentId, from: db)
@@ -427,7 +427,8 @@ extension RAGService {
         chunkOverride: DocumentProcessor.ChunkingOverride?,
         providerId: String,
         containerEmbeddingService: EmbeddingService,
-        db: VectorDatabase
+        db: VectorDatabase,
+        isRebuild: Bool
     ) async throws {
         // The processor's own progress reports are per piece and would move the bar back to the
         // start of "extracting" for each one. The bar here is the share of the file that is in.
@@ -641,14 +642,22 @@ extension RAGService {
                 // task back) cannot land between them. The app being ended can, and the restart
                 // then finishes the index from the stored chunks (`Recovery.finishIndex`).
                 let documentId = state.documentId
+                let replacesPassages = isRebuild && chunkBase == 0
                 try await Task { [vectorChunks] in
+                    if replacesPassages {
+                        // From here on it's part of a document until the last piece is in, and the count can't always say
+                        // so: smaller passages make more of them. The banner stays, and its Rebuild reads the file again,
+                        // until the rebuild takes this back.
+                        Self.documentsOwedNewSettings[activeContainerId, default: []].insert(documentId)
+                        try await self.clearForItsReplacement(documentId)
+                    }
                     try await db.storeBatch(chunks: vectorChunks)
                     try await db.persist()
                     let rowsStored = await SQLiteFullTextService.shared.storeChunks(
                         documentId: documentId,
                         containerId: activeContainerId,
                         chunks: indexChunks,
-                        append: true
+                        append: !replacesPassages
                     )
                     if !rowsStored { Self.oweKeywordRows(of: documentId) }
                 }.value

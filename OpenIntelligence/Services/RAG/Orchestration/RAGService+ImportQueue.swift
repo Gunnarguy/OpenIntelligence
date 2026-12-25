@@ -322,6 +322,7 @@ extension RAGService {
 
         guard !activeIds.isEmpty else { return }
         recordIngestionQueueTombstones(for: activeItems)
+        stopWaitingRebuilds(of: activeItems)
         suppressSelfHealing(
             for: Set(
                 activeItems.compactMap { item in
@@ -358,6 +359,89 @@ extension RAGService {
         }
     }
 
+    // MARK: Imports that failed
+
+    /// Whether an import that failed keeps its row, across launches too, until the person goes on with it or closes it.
+    /// Its file is the app's own copy, and a scan has no other. Through 5.9 the row left the saved queue 15 minutes later,
+    /// and iCloud sync sets aside a file nothing names and deletes it after 30 days (found 2026-12-25). Not a rebuild's,
+    /// whose document is listed, nor a guide's, which comes with the app, nor `importsWithAnotherCopy`.
+    @MainActor
+    func isKeptFailure(_ item: IngestionItem) -> Bool {
+        ingestionContexts[item.id] != .onboarding && !Self.importsWithAnotherCopy.contains(item.id)
+            && Self.isKeptFailure(item)
+    }
+
+    /// Paused with a reason, it's one the app offers again: after a relaunch, or for a plan with no room.
+    private nonisolated static func isKeptFailure(_ item: IngestionItem) -> Bool {
+        (item.stage == .failed || item.stage == .paused && item.errorMessage != nil) && !item.metrics.isRebuild
+            && AppSupportPaths.isImportedCopy(item.url)
+    }
+
+    /// The failed imports whose panel was closed since the app opened. Each save of the queue holds them, and they come
+    /// back at the next launch.
+    @MainActor static var failuresPutAway: [(item: IngestionItem, context: IngestionContext)] = []
+
+    /// The imports whose file is somewhere else too, which has its own way to offer it again: a watched folder, or the
+    /// copy the app shows of a file opened with it.
+    @MainActor static var importsWithAnotherCopy: Set<UUID> = []
+
+    /// Whether a row of the saved queue is one `savedFailure` made.
+    nonisolated static func isSavedFailure(_ item: IngestionItem) -> Bool {
+        item.stage == .failed && item.finishedAt == nil && isKeptFailure(item)
+    }
+
+    /// Its row in the saved queue. Failed, since a waiting import there keeps iCloud sync from the library's search index.
+    /// With no time it ended, since sync drops rows that ended over 15 minutes ago. With this device's name, whose file it is.
+    @MainActor
+    static func savedFailure(_ item: IngestionItem) -> IngestionItem {
+        var saved = item
+        saved.stage = .failed
+        saved.finishedAt = nil
+        saved.clearLease()
+        saved.leaseOwnerDeviceId = WorkspaceSyncService.currentDeviceID()
+        return saved
+    }
+
+    nonisolated static let failedLastTimeDetail = "Wasn't imported last time"
+    nonisolated static let waitingForRoomDetail = "Waiting for room in your plan"
+
+    /// Another try at one, as a new row: sync takes a failed row and a waiting one of the same id for one import that has
+    /// ended, and goes by the failed one.
+    @MainActor
+    private func anotherTry(of failed: IngestionItem) -> IngestionItem {
+        let item = IngestionItem(
+            url: failed.url, containerId: failed.containerId, documentHash: failed.documentHash, stage: .paused,
+            metrics: Self.metricsKeptForResume(failed.metrics), events: failed.events)
+        recordIngestionQueueTombstones(for: [failed])
+        ingestionContexts[item.id] = ingestionContexts.removeValue(forKey: failed.id) ?? .userInitiated
+        liveActivityTrackedIngestionIds.remove(failed.id)
+        liveActivityTrackedIngestionIds.insert(item.id)
+        return item
+    }
+
+    /// Puts files the plan has no room for in the import panel, paused, where Continue adds them once there is room and
+    /// Discard removes them. Through 5.9 they were deleted, a scan among them (found 2026-12-25).
+    @MainActor
+    func keepUntilThereIsRoom(_ copies: [URL], containerId: UUID? = nil) {
+        guard !copies.isEmpty else { return }
+        let device = WorkspaceSyncService.currentDeviceID()
+        let limit = entitlementStore?.documentLimit ?? EntitlementStore.savedDocumentAllowance().limit
+        // The guide library takes the app's guides only (`enqueueDocuments`).
+        let requested = containerId ?? containerService.activeContainerId
+        let library = containerService.libraryForOwnFiles(requested: requested) ?? requested
+        let items = copies.map { copy in
+            IngestionItem(
+                url: copy, containerId: library, leaseOwnerDeviceId: device,
+                stage: .paused, detail: Self.waitingForRoomDetail,
+                errorMessage: DocumentQuotaError(limit: limit).localizedDescription)
+        }
+        for item in items { ingestionContexts[item.id] = .userInitiated }
+        ingestionItems.append(contentsOf: items)
+        savePersistedIngestionQueueState()
+        // The panel may have been closed over a finished import.
+        NotificationCenter.default.post(name: NSNotification.Name("com.openintelligence.showIngestionQueue"), object: nil)
+    }
+
     @MainActor
     func continuePausedIngestionQueue() {
         let continuedFromPause = ingestionPausedByPerson
@@ -373,6 +457,8 @@ extension RAGService {
 
         for index in pausedIndices {
             var item = ingestionItems[index]
+            let failedBefore = isKeptFailure(item)
+            if failedBefore { item = anotherTry(of: item) }
             if let containerId = item.containerId {
                 clearSelfHealingSuppression(for: containerId)
             }
@@ -387,7 +473,8 @@ extension RAGService {
             item.events.append(
                 IngestionEvent(
                     stage: .queued, title: "Queued",
-                    detail: continuedFromPause ? "Continued after a pause" : "Resumed after app restart"))
+                    detail: failedBefore
+                        ? "Trying again" : continuedFromPause ? "Continued after a pause" : "Resumed after app restart"))
             ingestionItems[index] = item
         }
 
@@ -407,6 +494,7 @@ extension RAGService {
         guard !pausedIds.isEmpty else { return }
 
         recordIngestionQueueTombstones(for: pausedItems)
+        stopWaitingRebuilds(of: pausedItems)
         suppressSelfHealing(
             for: Set(
                 pausedItems.compactMap { item in
@@ -438,6 +526,10 @@ extension RAGService {
         // next reload does not bring it back.
         Self.otherDevicesImportsPutAway.formUnion(
             ingestionItems.filter { Self.isAnotherDevicesItem($0) }.map(\.id))
+        // Closing the panel doesn't answer for a file that failed: nothing there says it would be given up. The next launch
+        // asks about it.
+        Self.failuresPutAway += ingestionItems.filter { $0.stage == .failed && isKeptFailure($0) }
+            .map { (Self.savedFailure($0), ingestionContexts[$0.id] ?? .userInitiated) }
         let activeItems = ingestionItems.filter { !$0.stage.isTerminal && !Self.isAnotherDevicesItem($0) }
         guard !activeItems.isEmpty else {
             clearRuntimeIngestionQueueState()
@@ -451,6 +543,7 @@ extension RAGService {
                 Self.isAutomaticSelfHealingItem(item) ? item.containerId : nil
             })
         recordIngestionQueueTombstones(for: activeItems)
+        stopWaitingRebuilds(of: activeItems)
         suppressSelfHealing(for: selfHealingContainerIds)
         if ingestionTask != nil {
             requestedIngestionCancellationIds.formUnion(activeIds)
@@ -797,34 +890,70 @@ extension RAGService {
         guard pendingReembedTask == nil else { return }
         guard !pendingReembedContainerIds.isEmpty else { return }
 
-        // Noted before the task starts: until then a health check finds the library on no list and with no rows. One that
-        // another rebuild has comes last, when this one holds nothing that rebuild could be waiting for.
-        let rebuild = UUID()
-        var containerIds: [UUID] = []
-        for id in pendingReembedContainerIds {
-            containerIds.insert(id, at: Self.beginRebuild(rebuild, of: id) ? 0 : containerIds.count)
-        }
-        pendingReembedContainerIds.removeAll()
+        // The first is noted before the task starts: until then a health check finds the library on no list and with no
+        // rows. The others stay on the list until their turn. Noted all at once, one whose turn hadn't come held up the
+        // person's own Rebuild, which then ran after it as a second one (found 2026-12-25).
+        let libraries = pendingReembedContainerIds
+        let first = nextPendingReembed(among: libraries)
 
         pendingReembedTask = Task(priority: .utility) { [weak self] in
-            defer { RAGService.endRebuild(rebuild) }  // Also when the engine is gone.
+            defer { if let first { RAGService.endRebuild(first.rebuild) } }  // Also when the engine is gone.
             guard let self else { return }
-            for id in containerIds {
-                do {
-                    try await self.reembedDocuments(in: id, rebuild: rebuild)
-                } catch {
-                    Log.error(
-                        "[RAGService] Deferred re-embed failed for container \(id): \(error)", category: .embedding)
-                    // An import that holds the library's files stops it before it has a row, and nothing else offers it.
-                    if !(error is CancellationError) { self.librariesNeedingIndexRebuild.insert(id) }
+            var left = libraries
+            var turn = first
+            while !Task.isCancelled {
+                if let (id, rebuild, askedByPerson) = turn {
+                    left.remove(id)
+                    defer { RAGService.endRebuild(rebuild) }
+                    do {
+                        try await self.reembedDocuments(in: id, askedByPerson: askedByPerson, rebuild: rebuild)
+                    } catch {
+                        Log.error(
+                            "[RAGService] Deferred re-embed failed for container \(id): \(error)", category: .embedding)
+                        // An import that holds the library's files stops it before it has a row, and nothing else offers it.
+                        if !(error is CancellationError) { self.librariesNeedingIndexRebuild.insert(id) }
+                    }
                 }
+                left.formIntersection(self.pendingReembedContainerIds)
+                // Not once cancelled: a library noted as being rebuilt here would never be let go.
+                guard !left.isEmpty, !Task.isCancelled else { break }
+                turn = self.nextPendingReembed(among: left)
+                if turn == nil { try? await Task.sleep(for: .milliseconds(250)) }
             }
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.pendingReembedTask = nil
-                // If anything queued up while we were running, kick again.
-                self.kickPendingReembedIfNeeded()
+            // Cancelled, it isn't the task on record any more.
+            guard !Task.isCancelled else { return }
+            self.pendingReembedTask = nil
+            // If anything queued up while we were running, kick again.
+            self.kickPendingReembedIfNeeded()
+        }
+    }
+
+    /// Takes a library off the list and notes that it's being rebuilt. Nil while each of them is being rebuilt already. A
+    /// Rebuild waiting for the same library is done by this one, which covers every document with its settings of now.
+    @MainActor
+    private func nextPendingReembed(among libraries: Set<UUID>) -> (library: UUID, rebuild: UUID, askedByPerson: Bool)? {
+        guard
+            let library = libraries.first(where: { pendingReembedContainerIds.contains($0) && !Self.isBeingRebuilt($0) })
+        else { return nil }
+        let rebuild = UUID()
+        _ = Self.beginRebuild(rebuild, of: library)
+        pendingReembedContainerIds.remove(library)
+        return (library, rebuild, takeOffWaitingRebuilds(library))
+    }
+
+    /// Stops the rebuilds still to come of the libraries whose rebuild was stopped, whoever asked for them. The banner
+    /// offers each. Only the app's own repairs were taken off, so a Rebuild the person had asked for began right after
+    /// their Stop (found 2026-12-25).
+    @MainActor
+    private func stopWaitingRebuilds(of stopped: [IngestionItem]) {
+        for library in Set(stopped.filter(\.metrics.isRebuild).compactMap(\.containerId)) {
+            if pendingReembedContainerIds.remove(library) != nil {
+                oweNewSettings(in: library)
+            } else if !pendingSelfHealingContainerIds.contains(library) {
+                continue
             }
+            takeOffWaitingRebuilds(library)
+            librariesNeedingIndexRebuild.insert(library)
         }
     }
 

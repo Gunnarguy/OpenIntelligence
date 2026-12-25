@@ -76,15 +76,10 @@ struct ThreadSidebarView: View {
                         let containerId = ragService.containerService.activeContainerId
                         for index in indexSet {
                             let thread = threads[index]
-                            // Its unanswered question goes with it, not kept to be asked again.
-                            if let pending = PendingAnswerStore.current?.messageId,
-                                thread.messages.contains(where: { $0.id == pending })
-                            {
-                                PendingAnswerStore.clear()
-                            }
-                            try? ragService.threadStore.deleteThread(id: thread.id, containerId: containerId)
+                            let wasOpen = ragService.activeThreadId == thread.id
+                            ragService.deleteConversation(thread.id, in: containerId)
                             // Either window's: a deleted one must leave this screen and the engine, which saves by it.
-                            if openThreadId == thread.id || ragService.activeThreadId == thread.id {
+                            if openThreadId == thread.id || wasOpen {
                                 try? ragService.createNewThread(for: containerId)
                                 if let openThreadId, openThreadId != thread.id,
                                     (try? ragService.threadStore.getThread(id: openThreadId, containerId: containerId)) != nil

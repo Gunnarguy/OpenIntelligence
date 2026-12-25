@@ -61,23 +61,14 @@ struct EventToastView: View {
     @State private var isVisible: Bool = false
     
     var body: some View {
-        HStack(spacing: DSSpacing.xs) {
-            // Animated icon
-            Image(systemName: toast.icon)
-                .scaledFont(size: 11, weight: .semibold)
-                .foregroundStyle(toast.tint)
-                .symbolEffect(.bounce, options: .nonRepeating, value: isVisible)
-            
-            Text(toast.title)
-                .scaledFont(size: 11, weight: .medium)
-                .foregroundStyle(DSColors.primaryText)
-                .lineLimit(1)
+        // One line in the capsule it has always had. A notice too long for one line, a file's name with the reason it wasn't
+        // added, was cut after its first words through 5.9, so it wraps, and a capsule that tall would cut its corners.
+        ViewThatFits(in: .horizontal) {
+            // Floats over the conversation, so Liquid Glass (5.8, 2026-11-16; was `.ultraThinMaterial` with a tinted edge
+            // and a drawn shadow, which the glass brings itself).
+            label(lines: 1).glassEffect(.regular, in: Capsule())
+            label(lines: 5).glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
-        .padding(.horizontal, DSSpacing.sm)
-        .padding(.vertical, DSSpacing.sm)
-        // Floats over the conversation, so Liquid Glass (5.8, 2026-11-16; was `.ultraThinMaterial` with a tinted edge and
-        // a drawn shadow, which the glass brings itself).
-        .glassEffect(.regular, in: Capsule())
         .scaleEffect(isVisible ? 1.0 : 0.9)
         .opacity(isVisible ? 1.0 : 0.0)
         .onAppear {
@@ -88,6 +79,23 @@ struct EventToastView: View {
                 isVisible = true
             }
         }
+    }
+
+    private func label(lines: Int) -> some View {
+        HStack(spacing: DSSpacing.xs) {
+            // Animated icon
+            Image(systemName: toast.icon)
+                .scaledFont(size: 11, weight: .semibold)
+                .foregroundStyle(toast.tint)
+                .symbolEffect(.bounce, options: .nonRepeating, value: isVisible)
+            
+            Text(toast.title)
+                .scaledFont(size: 11, weight: .medium)
+                .foregroundStyle(DSColors.primaryText)
+                .lineLimit(lines)
+        }
+        .padding(.horizontal, DSSpacing.sm)
+        .padding(.vertical, DSSpacing.sm)
     }
 }
 

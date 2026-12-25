@@ -50,6 +50,8 @@ struct CloudTransmissionRecord: Identifiable, Equatable, Sendable {
     let estimatedBytes: Int
     let planID: UUID?
     let routeReason: ModelRouteReason?
+    /// The chat window whose question this is, where its consent sheet opens (5.9.1). Nil for a picture's and an action's.
+    let window: UUID?
 
     init(
         id: UUID = UUID(),
@@ -63,7 +65,8 @@ struct CloudTransmissionRecord: Identifiable, Equatable, Sendable {
         contextHashes: [String],
         estimatedBytes: Int,
         planID: UUID? = nil,
-        routeReason: ModelRouteReason? = nil
+        routeReason: ModelRouteReason? = nil,
+        window: UUID? = nil
     ) {
         self.id = id
         self.provider = provider
@@ -77,5 +80,6 @@ struct CloudTransmissionRecord: Identifiable, Equatable, Sendable {
         self.estimatedBytes = estimatedBytes
         self.planID = planID
         self.routeReason = routeReason
+        self.window = window
     }
 }

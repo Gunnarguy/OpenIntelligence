@@ -267,7 +267,19 @@ final class VectorStoreRouter {
         }
     }
 
-    /// Whether files a Rebuild couldn't read are still kept beside a library's store.
+    /// Invalidate the cache and move a library's vector files out of the way, for an embedder with another vector size.
+    /// The files hold every passage's text, so they stay until the library's documents are whole again
+    /// (`RAGService.removeOwedPassages`). Through 5.9 they were deleted (2026-12-25).
+    /// - Returns: false when there were none, or they could not be moved.
+    func invalidateAndSetFilesAside(containerId: UUID) -> Bool {
+        // As in `invalidateAndClearStorage`.
+        stores.removeValue(forKey: containerId)
+        liveStores.removeValue(forKey: containerId)
+        lastSeenDiskSignature.removeValue(forKey: containerId)
+        return ((try? BNNSVectorDatabase.moveAside(filesAt: AppSupportPaths.vectorsFileURL(containerId: containerId))) ?? 0) > 0
+    }
+
+    /// Whether files a Rebuild couldn't read, or of another vector size, are still kept beside a library's store.
     nonisolated static func hasFilesSetAside(for containerId: UUID) -> Bool {
         setAsideFiles(of: containerId).contains { FileManager.default.fileExists(atPath: $0.path) }
     }

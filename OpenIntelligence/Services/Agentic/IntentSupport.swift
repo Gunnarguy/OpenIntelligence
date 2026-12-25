@@ -175,9 +175,7 @@ enum IntentSupport {
     nonisolated static func copyIntoImports(_ source: URL, preferredFileName: String? = nil) throws -> URL {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-        let destination = try AppSupportPaths.storeImportedFile(
-            named: preferredFileName ?? source.lastPathComponent, digest: { AppSupportPaths.sha256(of: source) },
-            put: { try AppSupportPaths.copyPickedFile(at: source, to: $0) })
+        let destination = try AppSupportPaths.storePickedFile(at: source, named: preferredFileName)
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: destination.path)
         return destination
     }

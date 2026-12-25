@@ -47,7 +47,38 @@ final class SyncPassOffMainThreadTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let service = WorkspaceSyncService(defaults: defaults)
 
-        // Another writer holds the file until the main actor has run five times, or for 20 s.
+        let empty = WorkspaceInventory(containers: [], documents: [])
+        try await assertTheMainActorRuns(whileWaitingFor: held) {
+            try await service.synchronizeConfiguredLibraries(
+                localRoot: localRoot,
+                sharedRoot: sharedRoot,
+                localInventory: empty,
+                sharedInventory: empty,
+                strategy: .mergeLibraries
+            )
+        }
+    }
+
+    /// Which of iCloud's libraries this device can take is asked in each pass before the pass itself, and waited for
+    /// iCloud's list of deleted libraries on the main thread (found 2026-12-25).
+    func testAskingWhichLibrariesToTakeLeavesTheMainThreadFree() async throws {
+        let sharedRoot = root.appendingPathComponent("shared")
+        let held = sharedRoot.appendingPathComponent(WorkspaceSyncService.deletedLibrariesFileName)
+        try Data("[]".utf8).write(to: held)
+
+        let suite = "SyncPassOffMainThreadTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = WorkspaceSyncService(defaults: defaults)
+
+        let empty = WorkspaceInventory(containers: [], documents: [])
+        try await assertTheMainActorRuns(whileWaitingFor: held) {
+            _ = try await service.librariesToTake(from: empty, localInventory: empty, sharedRoot: sharedRoot)
+        }
+    }
+
+    /// Runs `work` while another writer holds the file, until the main actor has run five times or for 20 s.
+    private func assertTheMainActorRuns(whileWaitingFor held: URL, _ work: () async throws -> Void) async throws {
         let acquired = DispatchSemaphore(value: 0)
         let ranFiveTimes = DispatchSemaphore(value: 0)
         let letGo = OSAllocatedUnfairLock<(byTheMainActor: Bool, at: Date)?>(initialState: nil)
@@ -66,14 +97,7 @@ final class SyncPassOffMainThreadTests: XCTestCase {
             ranFiveTimes.signal()
         }
 
-        let empty = WorkspaceInventory(containers: [], documents: [])
-        try await service.synchronizeConfiguredLibraries(
-            localRoot: localRoot,
-            sharedRoot: sharedRoot,
-            localInventory: empty,
-            sharedInventory: empty,
-            strategy: .mergeLibraries
-        )
+        try await work()
         let finished = Date()
         ticker.cancel()
 

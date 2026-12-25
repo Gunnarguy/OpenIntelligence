@@ -265,8 +265,9 @@ extension RAGService {
 
     /// Remove a document from the knowledge base
     ///
-    /// `forRebuild` is a rebuild's (5.8): the document's passages and index entries go, and its record, its file and
-    /// its id stay, because it comes straight back under the same id (`addDocument(documentId:)`). Through 5.7 a
+    /// `forRebuild` is a rebuild's (5.8, `clearForItsReplacement`): the document's passages and index entries go, and its
+    /// record, its file, its text and its id stay, because it comes straight back under the same id
+    /// (`addDocument(documentId:)`), and its text and keyword rows are replaced where they are. Through 5.7 a
     /// rebuild removed the document like a deletion: its id was recorded as deleted and it came back under a new one, so
     /// another device wiped its passages, found the library empty, rebuilt it the same way and sent the deletions back
     /// (the owner's iPhone and Mac, 2026-11-03: 5,165, 1,888 and 403 passages in one pass). And with the record gone a
@@ -298,8 +299,10 @@ extension RAGService {
         }
 
         // Delete full text storage for ZERO data orphans (both FTS5 and legacy file storage)
-        await SQLiteFullTextService.shared.delete(for: document.id)
-        await SQLiteFullTextService.shared.deleteChunks(for: document.id)
+        if !forRebuild {
+            await SQLiteFullTextService.shared.delete(for: document.id)
+            await SQLiteFullTextService.shared.deleteChunks(for: document.id)
+        }
         await FullTextStorageService.shared.delete(for: document.id)
 
         // Remove from Spotlight index, with the document's passages (5.7)
@@ -326,7 +329,7 @@ extension RAGService {
         await SuggestedQuestionsService.shared.removeQuestions(for: document.id, in: targetContainerId)
 
         if forRebuild {
-            Log.info(" Cleared the index of \(document.filename) to rebuild it", category: .ingestion)
+            Log.info(" Cleared the earlier passages of \(document.filename) for its new ones", category: .ingestion)
             return
         }
 
@@ -349,19 +352,24 @@ extension RAGService {
     }
 
     /// Removes the app's own copies at these places, each unless something else uses it: a document listed in any
-    /// library, one whose deletion can still be undone, or a file waiting to be imported. `removed` are the documents
-    /// that go with them.
+    /// library, here or in the saved list, one whose deletion can still be undone, an import that waits, runs or failed
+    /// (`isKeptFailure`), or a review of what is about to be imported. `removed` are the documents that go with them.
     ///
     /// Two documents can have one file. A synced library lists a document before its file is here, and the same file added
     /// to another library then gets that name (`AppSupportPaths.nextAvailableImportedDocumentURL`). Through 5.9 the first
-    /// of the two to be deleted took the other's file (found 2026-12-24). Until the saved list has been read nothing says
-    /// who uses a file, so every file stays.
+    /// of the two to be deleted took the other's file (found 2026-12-24). While a saved list hasn't been read, or can't be
+    /// read in full, nothing says who uses a file, so every file stays.
     @MainActor
     func removeUnusedCopies(at files: [URL], of removed: [Document] = []) {
         let copies = files.filter(AppSupportPaths.isImportedCopy)
         guard !copies.isEmpty else { return }
-        guard hasAppliedLoadedDocuments else {
-            Log.info("[RAGService] Kept \(copies.count) stored file(s): the documents are not loaded yet", category: .ingestion)
+        let saved = AppSupportPaths.ImportedFileList.saved()
+        guard hasAppliedLoadedDocuments, !saved.isUnreadable, !saved.leavesAFileOut,
+            !UnreadableList.isKept(documentsStorageURL), let savedImports = savedImportsNotShown()
+        else {
+            Log.info(
+                "[RAGService] Kept \(copies.count) stored file(s): a saved list has not been read, or not in full",
+                category: .ingestion)
             return
         }
         // iCloud and a Mac's disk don't tell "lease.pdf" from "Lease.pdf".
@@ -374,17 +382,16 @@ extension RAGService {
             let own = document.storageRelativePath.map { ($0 as NSString).lastPathComponent.lowercased() }
             return names.contains(own ?? name(document.fileURL))
         }
-        // A deleted document's own row isn't another use: a rebuild's, or its import's, which still writes the overview
-        // after the document is listed.
-        let added = Dictionary(removed.map { (name($0.fileURL), $0.addedAt) }, uniquingKeysWith: max)
-        let waiting = ingestionItems.filter { item in
-            guard !item.stage.isTerminal else { return false }
-            guard let added = added[name(item.url)] else { return true }
-            return !item.metrics.isRebuild && item.startedAt.map { $0 > added } ?? true
-        }
-        let used = Dictionary(grouping: listed.map(\.fileURL) + waiting.map(\.url), by: name)
+        // A rebuild's document is listed, or is the one being deleted.
+        let imports = (ingestionItems.filter { !$0.stage.isTerminal || isKeptFailure($0) } + savedImports)
+            .filter { item in !item.metrics.isRebuild && !removed.contains { isImport(item, of: $0) } }
+        let used = Dictionary(grouping: listed.map(\.fileURL) + imports.map(\.url), by: name)
         for copy in copies {
-            guard used[name(copy)]?.contains(where: { Self.isOneFile($0, copy) }) != true else {
+            let savedUses = saved.documents(ofFileNamed: copy.lastPathComponent)
+                .filter { $0.id.map(gone.contains) != true }
+                .map { AppSupportPaths.documentURL(forRelativePath: $0.path) }
+            let isUsed = (savedUses + (used[name(copy)] ?? [])).contains { Self.isOneFile($0, copy) }
+            guard !isUsed, !Self.isHeldForReview(copy) else {
                 Log.info("[RAGService] Kept \(copy.lastPathComponent): something else uses it", category: .ingestion)
                 continue
             }
@@ -397,6 +404,25 @@ extension RAGService {
                     category: .ingestion)
             }
         }
+    }
+
+    /// Whether a row is the import that made a document, which isn't another use of its file: it still writes the
+    /// overview after the document is listed. The same contents in the same library say so, and it began before the
+    /// document was there. The time alone took another library's import of the file for the document's own.
+    @MainActor
+    private func isImport(_ item: IngestionItem, of document: Document) -> Bool {
+        guard let hash = item.documentHash, hash == document.fileHash,
+            let started = item.startedAt, started <= document.addedAt
+        else { return false }
+        let first = containerService.containers.first?.id
+        return (item.containerId ?? first) == (document.containerId ?? first)
+    }
+
+    /// Whether a copy waits for the import review, which no list says: it's dated ahead until it's queued
+    /// (`ImportedFileStaging.hold`).
+    private nonisolated static func isHeldForReview(_ copy: URL) -> Bool {
+        let date = (try? FileManager.default.attributesOfItem(atPath: copy.path))?[.modificationDate] as? Date
+        return date.map { $0 > Date(timeIntervalSinceNow: 60) } ?? false
     }
 
     /// Whether a place names the same file as one of the app's copies, when their names differ in case at most. They are
@@ -562,6 +588,12 @@ extension RAGService {
         set { saveDocumentIds(newValue, as: "passagesOwedRemoval") }
     }
 
+    /// Has `removeOwedPassages` take away the files set aside for a library once all of its documents are whole. The
+    /// library's own id stands for them, since no document has it.
+    @MainActor static func oweRemovalOfFilesSetAside(in libraryId: UUID) {
+        passagesOwedRemoval[libraryId, default: []].insert(libraryId)
+    }
+
     @MainActor private static func savedDocumentIds(_ key: String) -> [UUID: Set<UUID>] {
         let saved = UserDefaults.standard.dictionary(forKey: key) as? [String: [String]] ?? [:]
         return Dictionary(
@@ -614,11 +646,18 @@ extension RAGService {
         progressHandler: (@MainActor (ReembedProgress) -> Void)? = nil
     ) async throws {
         let libraryId = containerId ?? containerService.activeContainerId
-        while !Self.beginRebuild(rebuild, of: libraryId) { try await Task.sleep(for: .milliseconds(250)) }
+        do {
+            while !Self.beginRebuild(rebuild, of: libraryId) { try await Task.sleep(for: .milliseconds(250)) }
+        } catch {
+            // The settings screen saved its settings and was closed before its turn, so the banner offers the rebuild.
+            if progressHandler != nil { oweNewSettings(in: libraryId) }
+            throw error
+        }
         defer { Self.endRebuild(rebuild, of: libraryId) }
         var rows: [(item: IngestionItem, document: UUID)] = []
+        let everyDocumentDone: Bool
         do {
-            try await rebuildDocuments(
+            everyDocumentDone = try await rebuildDocuments(
                 in: libraryId, reason: reason, onlyDocumentIds: onlyDocumentIds,
                 setsUnreadableFilesAside: (askedByPerson || progressHandler != nil) && onlyDocumentIds == nil,
                 progressHandler: progressHandler, rowsAdded: { rows = $0 })
@@ -627,46 +666,90 @@ extension RAGService {
             throw error
         }
         if Task.isCancelled { endRebuildRows(rows, after: CancellationError(), reason: reason) }
+        // A check during the rebuild can have put the banner up. Through 5.9 it stayed after every rebuild but the app's
+        // own repair (found 2026-12-25).
+        if everyDocumentDone, onlyDocumentIds == nil {
+            settleRebuildBanner(for: libraryId)
+            // Every document has the live model's vectors now. After a relaunch the set that clears this note is empty.
+            UserDefaults.standard.removeObject(forKey: Self.olderVectorsKey(libraryId))
+        }
         await removeOwedPassages(in: libraryId)
     }
 
-    /// What a rebuild does with a document whose passages are only in the keyword index.
+    /// Notes that a rebuild for new settings never began, as `endRebuildRows` does for one that stopped.
+    @MainActor
+    func oweNewSettings(in libraryId: UUID) {
+        librariesNeedingIndexRebuild.insert(libraryId)
+        guard !modelChangeRebuildContainerIds.contains(libraryId) else { return }
+        Self.documentsOwedNewSettings[libraryId, default: []].formUnion(documentsForContainer(libraryId).map(\.id))
+    }
+
+    /// Takes a listed document's passages out of its library's index, for the ones that replace them. The caller has those
+    /// ready and stores them next: a rebuild that can't get that far leaves the document as it was (5.9.1).
+    func clearForItsReplacement(_ documentId: UUID) async throws {
+        guard let document = documents.first(where: { $0.id == documentId }) else { return }
+        try await removeDocument(document, keepPhysicalFile: true, forRebuild: true)
+    }
+
+    /// Gives a document's passages that have no row in the keyword index one, before a rebuild writes the store without them.
+    /// The next pass writes the document's rows anew.
+    private func keepInTheKeywordIndex(_ passages: [DocumentChunk], of documentId: UUID, in libraryId: UUID) async {
+        let there = Set(await SQLiteFullTextService.shared.retrieveChunks(for: documentId).map(\.chunkIndex))
+        let rows: [SearchIndexRow] = passages.filter {
+            $0.metadata.chunkIndex >= 0 && !there.contains($0.metadata.chunkIndex)
+        }.map { passage in
+            let meta = passage.metadata
+            return (
+                chunkIndex: meta.chunkIndex, pageNumber: meta.pageNumber, sectionTitle: meta.sectionTitle,
+                sectionPath: meta.sectionPath?.joined(separator: " > "), structureType: meta.structureType,
+                chunkType: meta.chunkType?.rawValue, tableTitle: meta.tableTitle, content: passage.content,
+                structuredMetadata: nil
+            )
+        }
+        guard !rows.isEmpty else { return }
+        _ = await SQLiteFullTextService.shared.storeChunks(
+            documentId: documentId, containerId: libraryId, chunks: rows, append: true)
+        Self.oweKeywordRows(of: documentId)
+    }
+
+    /// What a rebuild does with the passages it has of a document.
     nonisolated enum KeywordRowsUse: Equatable, Sendable {
         /// Its passages are all there.
         case whole
-        /// Some are missing, or were never written, and its file is here: the file is read again.
+        /// Some are missing and its file is here: the file is read again.
         case readFileAgain
         /// Some are missing and so is its file: it gets the passages there are, and its row says so.
         case partOfTheDocument
     }
 
     /// - Parameters:
-    ///   - rows: How many of the document's own passages the keyword index has.
-    ///   - listed: How many it was imported with.
-    ///   - areOwed: Whether its rows are waiting to be written again (`keywordIndexOwed`).
-    nonisolated static func useOfKeywordRows(_ rows: Int, listed: Int, areOwed: Bool, fileExists: Bool) -> KeywordRowsUse {
-        if fileExists, rows < listed || areOwed { return .readFileAgain }
-        return rows < listed ? .partOfTheDocument : .whole
+    ///   - rows: How many of the document's own passages there are, in the search index or the keyword index.
+    ///   - listed: How many it was imported with. Its overview is not one of them.
+    nonisolated static func useOfKeywordRows(_ rows: Int, listed: Int, fileExists: Bool) -> KeywordRowsUse {
+        if rows >= listed { return .whole }
+        return fileExists ? .readFileAgain : .partOfTheDocument
     }
 
-    /// Puts a document's keyword rows back after its file could not be read again, when nothing took their place. They can
-    /// be all that is left of its text.
-    private func putKeywordRowsBack(_ rows: [SQLiteFullTextService.SQLiteChunk], of document: Document, in libraryId: UUID) async {
-        let index = SQLiteFullTextService.shared
-        guard !rows.isEmpty, await index.retrieveChunks(for: document.id).isEmpty else { return }
-        Self.oweKeywordRows(of: document.id)
-        let stored = await index.storeChunks(
-            documentId: document.id, containerId: libraryId,
-            chunks: rows.map {
-                (
-                    chunkIndex: $0.chunkIndex, pageNumber: $0.pageNumber, sectionTitle: $0.sectionTitle,
-                    sectionPath: $0.sectionPath, structureType: $0.structureType, chunkType: nil, tableTitle: nil,
-                    content: $0.content, structuredMetadata: nil
-                )
-            })
-        Log.warning(
-            "[Reembed] \(document.filename): its \(rows.count) keyword rows \(stored ? "were put back" : "could not be put back")",
-            category: .ingestion)
+    /// How many of these passages are the document's own. Counted one by one: through 5.6 each batch of a large PDF
+    /// numbered its passages from zero.
+    nonisolated static func ownPassageCount(_ passages: [DocumentChunk]) -> Int {
+        passages.count { $0.metadata.chunkIndex >= 0 }
+    }
+
+    /// Whether an import stopped because the file itself couldn't be read, so the passages there are have to do.
+    nonisolated static func saysTheFileCannotBeRead(_ error: Error) -> Bool {
+        switch error {
+        case TranscriptionError.cancelled, SpeechAnalysisError.cancelled: return false
+        case is DocumentProcessingError, is StructuredParsingError, is TranscriptionError, is SpeechAnalysisError: return true
+        default: break
+        }
+        let error = error as NSError
+        switch error.domain {
+        // Reading, and a file iCloud couldn't bring. The codes from 512 on are for writing.
+        case NSCocoaErrorDomain: return error.code < 512 || (4352..<4608).contains(error.code)
+        case NSPOSIXErrorDomain: return error.code != Int(ENOSPC)
+        default: return false
+        }
     }
 
     /// Ends the rows of a rebuild that stopped before their turn came.
@@ -687,6 +770,7 @@ extension RAGService {
         }
     }
 
+    /// - Returns: whether every document it was asked for is rebuilt.
     private func rebuildDocuments(
         in containerId: UUID?,
         reason: String?,
@@ -694,7 +778,7 @@ extension RAGService {
         setsUnreadableFilesAside: Bool,
         progressHandler: (@MainActor (ReembedProgress) -> Void)?,
         rowsAdded: ([(item: IngestionItem, document: UUID)]) -> Void
-    ) async throws {
+    ) async throws -> Bool {
         #if os(macOS)
             // Keep the Mac from idle-sleeping or App Nap slowing a rebuild (5.8). iPhone and iPad keep a rebuild going
             // with a continued-processing task; the Mac had nothing, and 5.8's new embedding model rebuilds every
@@ -727,7 +811,7 @@ extension RAGService {
                 "[RAGService] Skipping user-suppressed self-healing rebuild for container \(targetContainerId)",
                 category: .ingestion
             )
-            return
+            return false
         }
         // Only *active* queue items may veto a rebuild.
         //
@@ -778,7 +862,7 @@ extension RAGService {
                 )
                 throw RAGServiceError.rebuildBlockedByQueue(blocked: blocked)
             case .libraryEmpty, .rebuild:
-                return
+                return true
             }
         }
 
@@ -1008,13 +1092,19 @@ extension RAGService {
             }
             var chunksToReembed = try await db.chunks(forDocument: document.id)
 
-            // If empty in vector DB, try to retrieve from FTS5
-            var ftsChunks: [SQLiteFullTextService.SQLiteChunk] = []
+            // If empty in vector DB, or short of the passages it was imported with, try to retrieve from FTS5. Short, it
+            // was taken for the whole document: one rebuilt with 2 of its 9 while its file was away stayed at 2 when the
+            // file was back (2026-12-25).
+            let inTheStore = Self.ownPassageCount(chunksToReembed)
+            var inHand = inTheStore
             var isPartOfTheDocument = false
             var fileIsGone = false
-            if chunksToReembed.isEmpty {
-                ftsChunks = await SQLiteFullTextService.shared.retrieveChunks(for: document.id)
-                if !ftsChunks.isEmpty {
+            var fileCouldNotBeRead = false
+            if chunksToReembed.isEmpty || inTheStore < document.totalChunks {
+                let ftsChunks = await SQLiteFullTextService.shared.retrieveChunks(for: document.id)
+                let inTheKeywordIndex = Set(ftsChunks.map(\.chunkIndex).filter { $0 >= 0 }).count
+                if chunksToReembed.isEmpty || inTheKeywordIndex > inTheStore {
+                    inHand = inTheKeywordIndex
                     chunksToReembed = ftsChunks.map { ftsChunk in
                         let pathComponents = ftsChunk.sectionPath?.components(separatedBy: " > ")
                         let metadata = ChunkMetadata(
@@ -1042,29 +1132,161 @@ extension RAGService {
                             metadata: metadata
                         )
                     }
+                }
+                if !chunksToReembed.isEmpty {
                     // Through 5.9 these rows were taken for the whole document, also when the app knew that some had
                     // never been written, and the row said "Vectors rebuilt" (2026-12-24).
                     fileIsGone = !FileManager.default.fileExists(atPath: document.fileURL.path)
                     // With no file to read with other settings, the passages there are go in as they are.
                     if fileIsGone { chunkingConfigHasNotChanged = true }
-                    switch Self.useOfKeywordRows(
-                        Set(ftsChunks.map(\.chunkIndex).filter { $0 >= 0 }).count, listed: document.totalChunks,
-                        areOwed: await MainActor.run { Self.keywordIndexOwed.contains(document.id.uuidString) },
-                        fileExists: !fileIsGone)
-                    {
+                    switch Self.useOfKeywordRows(inHand, listed: document.totalChunks, fileExists: !fileIsGone) {
                     case .whole: break
                     case .readFileAgain: chunkingConfigHasNotChanged = false
                     case .partOfTheDocument:
                         isPartOfTheDocument = true
                         Log.warning(
-                            "[Reembed] \(document.filename): the keyword index has \(ftsChunks.count) of its \(document.totalChunks) passages, and its file is gone",
+                            "[Reembed] \(document.filename): the index has \(inHand) of its \(document.totalChunks) passages, and its file is gone",
                             category: .ingestion)
                     }
                 }
             }
 
-            let canOptimize = chunkingConfigHasNotChanged && !chunksToReembed.isEmpty
+            var canOptimize = chunkingConfigHasNotChanged && !chunksToReembed.isEmpty
 
+            // Reading the file goes first: when it can't be read, the passages there are get their vectors after all.
+            if !canOptimize {
+                // Guard: Skip documents whose source files no longer exist (e.g. temp sample files)
+                guard FileManager.default.fileExists(atPath: document.fileURL.path) else {
+                    Log.warning(
+                        "[RAGService] Skipping rebuild for '\(document.filename)' - source file no longer exists at \(document.fileURL.path)"
+                    )
+                    await MainActor.run {
+                        updateIngestionItem(
+                            id: trackingId,
+                            filename: document.filename,
+                            stage: .complete,
+                            detail: "Skipped (source file missing)",
+                            progress: 1.0
+                        )
+                        Self.documentsOwedNewSettings[targetContainerId]?.remove(document.id)
+                    }
+                    notReached.remove(document.id)
+                    continue
+                }
+
+                await MainActor.run {
+                    self.processingStatus = "Rebuilding \(document.filename) (\(index + 1)/\(documentsToRebuild.count))"
+                    self.libraryRebuildProgress = LibraryRebuildProgress(
+                        libraryId: targetContainerId, done: index, total: documentsToRebuild.count,
+                        filename: document.filename)
+                    self.isProcessing = true
+                    progressHandler?(
+                        ReembedProgress(
+                            completed: index,
+                            total: documentsToRebuild.count,
+                            currentFilename: document.filename
+                        ))
+
+                    // Mark as reindexing in the queue
+                    updateIngestionItem(
+                        id: trackingId,
+                        filename: document.filename,
+                        stage: .reindexing,
+                        detail: "Reading the file again..."
+                    ) { metrics in
+                        metrics.isRebuild = true
+                        metrics.rebuildReason = rebuildReason
+                    }
+                }
+
+                if isAutomaticSelfHealing,
+                    await MainActor.run(body: { self.isSelfHealingSuppressed(for: targetContainerId) })
+                {
+                    wasStoppedByUser = true
+                    break
+                }
+
+                // Checked again (5.8): the library can go while this document's turn starts, and a re-add into a library
+                // that is gone is refused.
+                if await MainActor.run(body: { !self.containerService.containers.contains { $0.id == targetContainerId } }) {
+                    libraryGoneAt = index
+                    break
+                }
+
+                // Cancelled or stopped by now, it keeps the passages it had. From here on it finishes.
+                if await MainActor.run(body: { self.rebuildRowsWereDismissed(trackingId, in: rebuildItems) }) {
+                    wasStoppedByUser = true
+                    break
+                }
+                if await MainActor.run(body: { self.takeCancel(of: trackingId, filename: document.filename) }) {
+                    everyDocumentDone = false
+                    someWereCancelled = true
+                    continue
+                }
+                Self.rebuildsInHand[trackingId]?.passagesCleared = true
+
+                // Re-add with autoRebuild context (prevents recursive self-tuning), under the document's own id and into
+                // its own library (5.8): see `removeDocument(_:keepPhysicalFile:forRebuild:)`. The passages it has go
+                // when the ones that replace them are ready (`clearForItsReplacement`): one that can't be read, a rebuild
+                // that is stopped and the app closing leave it as it was. Through 5.9 they went first.
+                do {
+                    try await addDocument(
+                        at: document.fileURL, context: .autoRebuild, trackingId: trackingId,
+                        containerId: targetContainerId, documentId: document.id,
+                        replacesReadableText: Self.anyHasWords(chunksToReembed))
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch RAGServiceError.importLibraryGone {
+                    // The library was deleted between the check above and this re-add (5.8). The rebuild stops here, so
+                    // no other document's passages are cleared; the open library gets none of them.
+                    await MainActor.run {
+                        updateIngestionItem(
+                            id: trackingId, filename: document.filename, stage: .failed, detail: "Library deleted",
+                            progress: 1.0, errorMessage: RAGServiceError.importLibraryGone.localizedDescription)
+                    }
+                    libraryGoneAt = index + 1
+                    break
+                } catch {
+                    Log.error(
+                        "[Reembed] Could not rebuild \(document.filename) (it keeps the passages it had, unless its file is read in pieces): \(error.localizedDescription)",
+                        category: .ingestion)
+                    if inHand < document.totalChunks || inTheStore == 0, !chunksToReembed.isEmpty,
+                        Self.saysTheFileCannotBeRead(error)
+                    {
+                        // Its file is no help, so it gets vectors for the passages there are.
+                        fileCouldNotBeRead = true
+                        isPartOfTheDocument = inHand < document.totalChunks
+                        canOptimize = true
+                    }
+                    if !canOptimize {
+                        everyDocumentDone = false
+                        await MainActor.run {
+                            updateIngestionItem(
+                                id: trackingId, filename: document.filename, stage: .failed,
+                                detail: "Couldn't be rebuilt", progress: 1.0, errorMessage: error.localizedDescription)
+                            self.librariesNeedingIndexRebuild.insert(targetContainerId)
+                        }
+                        continue
+                    }
+                }
+
+                if !canOptimize {
+                    await MainActor.run {
+                        updateIngestionItem(
+                            id: trackingId,
+                            filename: document.filename,
+                            stage: .complete,
+                            detail: "Rebuilt",
+                            progress: 1.0
+                        )
+                        // Keep overlay visible between documents
+                        self.isProcessing = true
+                        Self.documentsOwedNewSettings[targetContainerId]?.remove(document.id)
+                        self.notePassagesReadInFull(of: document.id)
+                    }
+                    notReached.remove(document.id)
+                }
+            }
             if canOptimize {
                 Log.info(
                     "[Reembed] Running optimized re-embedding path for '\(document.filename)' (\(chunksToReembed.count) chunks)...",
@@ -1199,156 +1421,35 @@ extension RAGService {
                     libraryGoneAt = index
                     break
                 }
+                // With no file to read again, the store can be the only place that holds some of these passages, and the
+                // delete writes it without them. An app closed right there lost them (5.9 too).
+                if fileCouldNotBeRead || !FileManager.default.fileExists(atPath: document.fileURL.path) {
+                    await keepInTheKeywordIndex(finalChunks, of: document.id, in: targetContainerId)
+                }
                 try await db.deleteChunks(forDocument: document.id)
                 try await db.storeBatch(chunks: finalChunks)
                 try await db.persist()
 
                 await MainActor.run {
+                    if fileCouldNotBeRead { Self.noteFileCouldNotBeRead(of: document) }
                     updateIngestionItem(
                         id: trackingId,
                         filename: document.filename,
                         stage: .complete,
                         detail: isPartOfTheDocument
-                            ? "Rebuilt with \(Set(finalChunks.map(\.metadata.chunkIndex).filter { $0 >= 0 }).count) of \(document.totalChunks) passages (source file missing)"
-                            : "Vectors rebuilt",
+                            ? "Rebuilt with \(inHand) of \(document.totalChunks) passages (source file \(fileCouldNotBeRead ? "couldn't be read" : "missing"))"
+                            : fileCouldNotBeRead ? "Vectors rebuilt (source file couldn't be read)" : "Vectors rebuilt",
                         progress: 1.0
                     )
                     self.isProcessing = true
-                    if settingsAreTheDocuments || fileIsGone {
+                    // Settings saved while this ran are another rebuild's (`oweNewSettings`).
+                    let now = self.containerService.containers.first { $0.id == targetContainerId }
+                    let settingsAreTheSame =
+                        now?.chunkingDirective == container?.chunkingDirective
+                        && now?.preferredTranslationLanguage == container?.preferredTranslationLanguage
+                    if settingsAreTheDocuments && settingsAreTheSame || fileIsGone {
                         Self.documentsOwedNewSettings[targetContainerId]?.remove(document.id)
                     }
-                }
-                notReached.remove(document.id)
-            } else {
-                // Guard: Skip documents whose source files no longer exist (e.g. temp sample files)
-                guard FileManager.default.fileExists(atPath: document.fileURL.path) else {
-                    Log.warning(
-                        "[RAGService] Skipping rebuild for '\(document.filename)' - source file no longer exists at \(document.fileURL.path)"
-                    )
-                    await MainActor.run {
-                        updateIngestionItem(
-                            id: trackingId,
-                            filename: document.filename,
-                            stage: .complete,
-                            detail: "Skipped (source file missing)",
-                            progress: 1.0
-                        )
-                        Self.documentsOwedNewSettings[targetContainerId]?.remove(document.id)
-                    }
-                    notReached.remove(document.id)
-                    continue
-                }
-
-                await MainActor.run {
-                    self.processingStatus = "Rebuilding \(document.filename) (\(index + 1)/\(documentsToRebuild.count))"
-                    self.libraryRebuildProgress = LibraryRebuildProgress(
-                        libraryId: targetContainerId, done: index, total: documentsToRebuild.count,
-                        filename: document.filename)
-                    self.isProcessing = true
-                    progressHandler?(
-                        ReembedProgress(
-                            completed: index,
-                            total: documentsToRebuild.count,
-                            currentFilename: document.filename
-                        ))
-
-                    // Mark as reindexing in the queue
-                    updateIngestionItem(
-                        id: trackingId,
-                        filename: document.filename,
-                        stage: .reindexing,
-                        detail: "Removing old index..."
-                    ) { metrics in
-                        metrics.isRebuild = true
-                        metrics.rebuildReason = rebuildReason
-                    }
-                }
-
-                if isAutomaticSelfHealing,
-                    await MainActor.run(body: { self.isSelfHealingSuppressed(for: targetContainerId) })
-                {
-                    wasStoppedByUser = true
-                    break
-                }
-
-                // Checked again just before the passages are cleared (5.8): the library can go while this document's
-                // turn starts, and a re-add into a library that is gone is refused, leaving the document with none.
-                if await MainActor.run(body: { !self.containerService.containers.contains { $0.id == targetContainerId } }) {
-                    libraryGoneAt = index
-                    break
-                }
-
-                // Cancelled or stopped by now, it keeps the passages it had. From here on it finishes.
-                if await MainActor.run(body: { self.rebuildRowsWereDismissed(trackingId, in: rebuildItems) }) {
-                    wasStoppedByUser = true
-                    break
-                }
-                if await MainActor.run(body: { self.takeCancel(of: trackingId, filename: document.filename) }) {
-                    everyDocumentDone = false
-                    someWereCancelled = true
-                    continue
-                }
-                Self.rebuildsInHand[trackingId]?.passagesCleared = true
-
-                // Once the index is cleared, the matching re-add is intentionally atomic from the cancellation
-                // policy's perspective. The record stays listed throughout (5.8), so a re-add that fails leaves the
-                // document listed without passages, which the banner offers to rebuild, and the rest go on.
-                try await removeDocument(document, keepPhysicalFile: true, forRebuild: true)
-
-                await MainActor.run {
-                    updateIngestionItem(
-                        id: trackingId,
-                        filename: document.filename,
-                        stage: .reindexing,
-                        detail: "Reading the file again..."
-                    )
-                }
-
-                // Re-add with autoRebuild context (prevents recursive self-tuning), under the document's own id and into
-                // its own library (5.8): see `removeDocument(_:keepPhysicalFile:forRebuild:)`.
-                do {
-                    try await addDocument(
-                        at: document.fileURL, context: .autoRebuild, trackingId: trackingId,
-                        containerId: targetContainerId, documentId: document.id,
-                        replacesReadableText: Self.anyHasWords(chunksToReembed))
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch RAGServiceError.importLibraryGone {
-                    // The library was deleted between the check above and this re-add (5.8). The rebuild stops here, so
-                    // no other document's passages are cleared; the open library gets none of them.
-                    await MainActor.run {
-                        updateIngestionItem(
-                            id: trackingId, filename: document.filename, stage: .failed, detail: "Library deleted",
-                            progress: 1.0, errorMessage: RAGServiceError.importLibraryGone.localizedDescription)
-                    }
-                    libraryGoneAt = index + 1
-                    break
-                } catch {
-                    Log.error(
-                        "[Reembed] Could not rebuild \(document.filename); it stays listed without passages: \(error.localizedDescription)",
-                        category: .ingestion)
-                    everyDocumentDone = false
-                    await putKeywordRowsBack(ftsChunks, of: document, in: targetContainerId)
-                    await MainActor.run {
-                        updateIngestionItem(
-                            id: trackingId, filename: document.filename, stage: .failed,
-                            detail: "Couldn't be rebuilt", progress: 1.0, errorMessage: error.localizedDescription)
-                        self.librariesNeedingIndexRebuild.insert(targetContainerId)
-                    }
-                    continue
-                }
-
-                await MainActor.run {
-                    updateIngestionItem(
-                        id: trackingId,
-                        filename: document.filename,
-                        stage: .complete,
-                        detail: "Rebuilt",
-                        progress: 1.0
-                    )
-                    // Keep overlay visible between documents
-                    self.isProcessing = true
-                    Self.documentsOwedNewSettings[targetContainerId]?.remove(document.id)
                 }
                 notReached.remove(document.id)
             }
@@ -1379,7 +1480,7 @@ extension RAGService {
             Log.warning(
                 "[Reembed] Stopped the rebuild of \(targetContainerId): the library is gone; \(documentsToRebuild.count - goneAt) document(s) left as they were",
                 category: .ingestion)
-            return
+            return false
         }
 
         if wasStoppedByUser {
@@ -1410,7 +1511,7 @@ extension RAGService {
                     "reason": "userDismissedAutomaticSelfHealing",
                 ]
             )
-            return
+            return false
         }
 
         let modelChangeIsDone = everyDocumentDone
@@ -1456,6 +1557,7 @@ extension RAGService {
                 "documents": "\(documentsToRebuild.count)",
             ]
         )
+        return everyDocumentDone
     }
 
 }

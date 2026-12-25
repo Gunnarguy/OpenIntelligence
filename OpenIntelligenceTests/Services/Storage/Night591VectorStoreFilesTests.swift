@@ -182,6 +182,59 @@ final class Night591VectorStoreFilesTests: XCTestCase {
         }
     }
 
+    /// Another device's files are put in place one at a time, the list first. Cut off there, a shorter list stood beside
+    /// the vectors of the longer one before it. Through 5.9 that loaded as a save cut off, each passage with a vector of
+    /// another. The norms file still belongs to the vectors, which tells the two apart.
+    func testAShorterListBesideTheOldVectorsIsDamaged() async throws {
+        let old = openStore()
+        try await old.storeBatch(chunks: passages(0..<5))
+        try await old.persist()
+        let elsewhere = directory.appendingPathComponent("other.json")
+        let other = BNNSVectorDatabase(dimension: dimension, storageURL: elsewhere)
+        let shorter = passages(5..<8)
+        try await other.storeBatch(chunks: shorter)
+        try await other.persist()
+        let arrived = ["meta.json", "vectors.bin", "norms.bin"].map { directory.appendingPathComponent("other_\($0)") }
+
+        func replace(_ place: Int) throws { try Data(contentsOf: arrived[place]).write(to: files[place], options: .atomic) }
+        try replace(0)
+        do {
+            let count = try await openStore().count()
+            XCTFail("took \(count) passages with the vectors of others")
+        } catch VectorDatabaseError.filesUnreadable {}
+        try replace(1)
+        try replace(2)
+        try await assertHolds(openStore(), shorter)
+    }
+
+    /// Three vectors of 512 values take the room of four of 384. Read as a save cut off, the store of a library that
+    /// moved to the smaller model had three passages with parts of the old vectors. And a save of the smaller model
+    /// that was cut off is not the larger one's.
+    func testAnotherModelsVectorsAreNotTakenForASaveCutOff() async throws {
+        func stored(_ size: Int, _ numbers: Range<Int>) -> [DocumentChunk] {
+            numbers.map { number in
+                DocumentChunk(
+                    documentId: UUID(), content: "passage \(number)",
+                    embedding: (0..<size).map { sin(Float($0 * (number + 2))) }, metadata: ChunkMetadata(chunkIndex: number))
+            }
+        }
+        let larger = BNNSVectorDatabase(dimension: 512, storageURL: storageURL)
+        try await larger.storeBatch(chunks: stored(512, 0..<3))
+        try await larger.persist()
+        let count = try await BNNSVectorDatabase(dimension: 384, storageURL: storageURL).count()
+        XCTAssertEqual(count, 0, "the library's rebuild replaces them")
+
+        let smaller = BNNSVectorDatabase(dimension: 384, storageURL: storageURL)
+        let kept = stored(384, 0..<3)
+        try await smaller.storeBatch(chunks: kept)
+        try await smaller.persist()
+        let handle = try FileHandle(forWritingTo: files[1])
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(count: 384 * MemoryLayout<Float>.size))
+        try handle.close()
+        try await assertHolds(BNNSVectorDatabase(dimension: 384, storageURL: storageURL), kept)
+    }
+
     /// Sync or another save wrote whole files where damaged ones were.
     func testDamagedFilesAreReadAgainOnceSomethingWroteThem() async throws {
         let first = openStore()

@@ -154,14 +154,15 @@ final class SecondRoundFixesTests: XCTestCase {
         let engine = RAGService()
         let library = UUID()
         let question = message(.user, "Question", -10)
-        let thread = engine.persistChatHistory([question, message(.assistant, "Answer", -9)], for: library)
+        let answer = message(.assistant, "Answer", -9)
+        let thread = engine.persistChatHistory([question, answer], for: library)
         defer { engine.threadStore.deleteThreads(ofDeletedLibrary: library) }
         // Another device adds a turn to the file that still holds the answer removed here, so the two are joined.
         var file = try engine.threadStore.getThread(id: thread, containerId: library)
         file.messages.append(message(.user, "On the Mac", 10))
         file.updatedAt = Date(timeIntervalSinceNow: 12)
         try engine.threadStore.saveThread(file)
-        engine.persistChatHistory([question], for: library, threadId: thread)
+        engine.persistChatHistory([question], for: library, threadId: thread, removing: [answer.id])
         XCTAssertEqual(
             try engine.threadStore.getThread(id: thread, containerId: library).messages.map(\.content),
             ["Question", "On the Mac"])

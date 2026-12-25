@@ -132,8 +132,7 @@ extension SQLiteFullTextService {
         // Delete any existing chunks for this document first
         guard append || deleteChunkRows(for: documentId, using: db),
             insertChunkRows(chunks, documentId: documentId, containerId: containerId, using: db),
-            !hasTextForm || !textsNotStored.contains(documentId)
-                || setTextForm(Self.partOfTheText, of: documentId.uuidString),
+            !hasTextForm || !textsNotStored.contains(documentId) || notePartOfTheText(of: documentId, containerId: containerId),
             execute(sql: "COMMIT")
         else {
             Log.error(

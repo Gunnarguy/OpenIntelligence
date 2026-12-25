@@ -64,8 +64,9 @@ The limit is the same as before, three a day on Free. What changed for 5.9.1 is 
   of a library with nothing in it. A run that searched and found nothing is counted, because the model planned its
   searches.
 - **It counts for the day the question was asked**, in Chat and from Siri or Shortcuts. An answer that comes back after
-  midnight takes nothing from the new day. Setting the device's clock back gives no extra runs
-  (`MaximumModeQuotaStore`).
+  midnight takes nothing from the new day. The app keeps one day and one count, so any change of day starts at zero.
+  Changing the device's date by hand gives extra runs, and that's accepted: refusing them could leave someone whose clock
+  was wrong without runs once it's right (`MaximumModeQuotaStore`).
 - **Through 5.9** a run was counted when the question was sent, so one that failed or was stopped cost one of the three.
   Go Deeper with Maximum selected cost none.
 - With the three used, the app says so before it starts another, and offers the other modes and the plans
@@ -110,10 +111,11 @@ that check passes the app doesn't advertise sync any harder, and `testICloudSync
 day the bullet is added, as a reminder.
 
 **When a plan ends (from 5.9.1).** The libraries that synced stop syncing and are marked Local Only on each device. Their
-copies stay on the device and in iCloud, and they sync again by themselves when the plan is back. Sync stops only when the
-App Store shows a purchase that ran out or was refunded, or shows no plan in two launches. Through 5.9 one empty answer
+copies stay on the device and in iCloud, and they sync again by themselves when the plan is back. Sync stops at once only
+for a refund of the newest purchase, when the account has no other that is still good. For anything else, a subscription that ran out
+included, it stops when the App Store shows no plan in two launches on that device. Through 5.9 one empty answer
 switched every library to Local Only, and a plan that came back left them that way. Limits, prices and what each plan
-includes are the same as in 5.9. `[evidence_level: code_verified, confidence: high, evidence_source: WorkspaceSyncService+PausedLibraries.swift, EntitlementStore.swift; tests in Night591SyncPlanTests; not seen with a real lapse]`
+includes are the same as in 5.9. `[evidence_level: code_verified, confidence: high, evidence_source: WorkspaceSyncService+PausedLibraries.swift, EntitlementStore.swift planEndIsProven; tests in Night591SyncPlanTests and Night591SyncStepsTests; not seen with a real lapse]`
 
 `[evidence_level: code_verified, confidence: exact, evidence_source: PlanBenefits.swift; phone trace 2026-11-01 11:16]`
 

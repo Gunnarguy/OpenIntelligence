@@ -59,8 +59,6 @@ class RAGService: ObservableObject {
     /// for its question, when the system lets that action come forward (`AskActionRunner`, 5.7).
     /// Nil on the app's own engine.
     @MainActor var bringAppForwardForConsent: (@Sendable () async throws -> Void)?
-    /// Set when a consent sheet was given up because no window showed it (`CloudConsentRelay`).
-    @MainActor var consentRequestWentUnseen = false
     /// Set on an engine made for one action, in the step that makes it (`AskActionRunner`,
     /// `IntentSupport.engineForOneAction`). Its consent requests
     /// go to `CloudConsentRelay`, which the app's root view shows, because no chat shows this engine.
@@ -80,7 +78,6 @@ class RAGService: ObservableObject {
     /// Compute instead of bringing the app forward and waiting again. An action's engine serves one
     /// question, so this lasts for that question.
     @MainActor var consentUnavailableForThisEngine = false
-    @MainActor var transientConsentGrants: Set<CloudProvider> = []
 
     /// The routing preferences the user actually chose for the in-flight query.
     ///
@@ -703,9 +700,6 @@ class RAGService: ObservableObject {
 
     /// The last query text, for re-querying with forced agentic mode.
     @MainActor var lastQueryText: String? = nil
-
-    /// Forces the next query to use agentic mode regardless of complexity detection.
-    @MainActor var forceAgenticOnNextQuery: Bool = false
 
     /// Documents the plan's document limit counts (5.8): not those in the guide library, nor the app's own guides
     /// anywhere (`isAppGuide`, which the app sets), so the guides someone imported into General before 5.8 don't use
@@ -1430,16 +1424,6 @@ class RAGService: ObservableObject {
     // MARK: - MMR (Maximal Marginal Relevance) for Diversity
 
     // MARK: - Stored properties of the extension files (5.8 split: a property must stay in the class)
-    /// Set by `finishAnswerNow()`, cleared when the next query starts.
-    @MainActor var finishAnswerNowRequested = false
-    /// The source-only check in flight, held so `finishAnswerNow()` can cancel it.
-    @MainActor var activeSourceOnlyCheck: Task<SourceOnlyAnswerOutcome?, Never>?
-    /// The claims the last source-only check found unsupported when it supported none and was not allowed to replace
-    /// the answer (5.9): the answer stands as written and is labelled not supported. Nil when the check did not run,
-    /// supported a claim, or replaced the answer. Read right after `sourceOnlyOutcomeIfNeeded` returns.
-    @MainActor var lastSourceOnlyUnsupportedClaims: [String]?
-    /// Cancels the finishable stage in flight, and any it was started inside.
-    @MainActor var cancelFinishableStage: (() -> Void)?
     /// Removals that have started and not finished, each with its documents (5.7).
     @MainActor var removalsRunning: [UUID: (task: Task<Void, Never>, documentIds: Set<UUID>)] = [:]
     /// The collector in force for the current `queryWithAudit`, or nil. See that method for why

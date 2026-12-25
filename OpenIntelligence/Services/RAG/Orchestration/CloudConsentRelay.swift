@@ -12,9 +12,9 @@ import Foundation
 /// on a continuation that only the chat's sheet resolved, and the chat shows only its own engine's
 /// requests, so a question from Siri or Shortcuts asked while the app was in front waited for good.
 ///
-/// One request at a time: a new one gives up one no window has shown yet, and is itself given up
-/// while a sheet is on screen. The first window to claim a request shows it, so a second window on
-/// the Mac or iPad does not show it twice. A request that no window has shown within `deadline` is
+/// One request at a time: engines wait their turn before they post one (`RAGService.consentLine`, 5.9.1), and a new one
+/// that comes anyway gives up one no window has shown yet, and is itself given up while a sheet is on screen. The window
+/// in front shows it, and no other (`CloudConsentTurn`). A request that no window has shown within `deadline` is
 /// given up: the engine's question goes on without Private Cloud Compute, and nothing is
 /// remembered, unlike Don't Allow. A window says that its sheet is open through its `CloudConsentTurn`, so a request
 /// whose window went away with the sheet up has that limit again (5.9.1).
@@ -31,14 +31,12 @@ final class CloudConsentRelay: ObservableObject {
 
     /// The request waiting for a window to show it, or being shown, published for the windows.
     /// `current` holds the same request and is set first: `@Published` tells subscribers before it
-    /// stores a new value, and a window claims the request inside that call. Through the first 5.7
-    /// builds the claim read the published value, found nothing, and no window ever showed a request.
+    /// stores a new value.
     @Published private(set) var request: Request?
     private var current: Request?
     /// How long a request may wait for a window to show it.
     var deadline: Duration = .seconds(15)
 
-    private var claimedBy: UUID?
     private var watchdog: Task<Void, Never>?
 
     func post(
@@ -68,14 +66,6 @@ final class CloudConsentRelay: ObservableObject {
         }
     }
 
-    /// True for the first window that asks to show the request, false for any other.
-    func claim(_ id: UUID, for window: UUID) -> Bool {
-        guard current?.id == id else { return false }
-        if let claimedBy { return claimedBy == window }
-        claimedBy = window
-        return true
-    }
-
     /// The person's choice, passed to the engine that asked.
     func decide(_ id: UUID, _ decision: CloudConsentDecision) async {
         guard let asked = current, asked.id == id else { return }
@@ -100,6 +90,5 @@ final class CloudConsentRelay: ObservableObject {
         watchdog = nil
         current = nil
         request = nil
-        claimedBy = nil
     }
 }

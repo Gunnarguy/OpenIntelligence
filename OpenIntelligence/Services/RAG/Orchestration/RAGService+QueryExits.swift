@@ -819,12 +819,15 @@ extension RAGService {
     }
 
     /// `unfinishedSavedImports` without the rebuilds that are over: a row can stay in the queue after its document has its
-    /// passages, and the app drops it when it opens. An index that can't be read says neither, so its rows stay.
+    /// passages, and the app drops it when it opens. An index that can't be read says neither, so its rows stay. So do
+    /// those of a library with an older model's vectors: that rebuild keeps each document's passages while it waits.
     func savedImportsStillToFinish() async -> [UnfinishedSavedImport] {
         let saved = unfinishedSavedImports()
         var indexed: Set<UUID> = []
         for library in Set(saved.compactMap { $0.rebuiltDocument?.library }) {
-            guard let records = try? await dbFor(library).passageRecords() else { continue }
+            guard !UserDefaults.standard.bool(forKey: Self.olderVectorsKey(library)),
+                let records = try? await dbFor(library).passageRecords()
+            else { continue }
             indexed.formUnion(records.map(\.documentId))
         }
         return saved.filter { row in

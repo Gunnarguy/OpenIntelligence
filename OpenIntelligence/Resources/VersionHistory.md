@@ -6,7 +6,21 @@ What changed for people using OpenIntelligence in each version, newest first, th
 
 ## v5.9.1 - unreleased
 
-5.9.1 is mostly bug fixes, and two things are new.  Keyword search finds words in Japanese, Chinese and Thai, and a file you opened from another app and never answered for is offered again.  In 5.9, Discard and Undo could lose a document and turning on iCloud Sync could remove a library.  Two things need you: files added right after you opened 5.9 need to be deleted and added again, and 14 Siri and Shortcuts actions now need your device unlocked, which can stop an automation you've set up.
+5.9.1 is mostly bug fixes, and two things are new.  Keyword search finds words in Japanese, Chinese and Thai, and a file you opened from another app and never answered for is offered again.  In 5.9, Discard and Undo could lose a document and turning on iCloud Sync could remove a library.  Three things need you.  If you use iCloud Sync, update every device that shares your libraries, because one still on 5.9 could delete files from iCloud.  Files added right after you opened 5.9 need to be deleted and added again.  And 14 Siri and Shortcuts actions now need your device unlocked, which can stop an automation you've set up.
+
+### iCloud Sync
+
+- **A sync only deletes from iCloud what you deleted or moved off it.**  In 5.9, if iCloud hadn't yet sent a device the list of your documents or libraries, one sync there could delete from iCloud every original file and search index that the device's own list didn't name.  I found it by reading the code and don't know of anyone it happened to.  A device that's still on 5.9 or earlier can do it, so update every device that shares your libraries.
+- **Another device's deletion only takes what iCloud had from this one.**  A conversation you'd continued while its library was Local Only could be deleted once the library synced again.  It stays now, and so does a document whose library was Local Only here.  The app tells you once.
+- **Turning on iCloud Sync no longer removes a library or its documents.**  If another device had deleted the library from iCloud, turning on sync for the Local Only copy on this one deleted that too.  It now stays on this device as Local Only, and the app tells you why.
+- **Add iCloud Libraries Here and Use iCloud State Here keep this device's documents.**  In a library that was in both places, a document iCloud didn't have was left in the list with nothing to search, and its file was set aside to be deleted.
+- **Deleting a document or a conversation in a Local Only library deletes it on this device only.**  If your other devices synced the same library, it was deleted from iCloud and from them too.
+- **A conversation you continue on two devices keeps the messages from both.**  A copy left open on one could be saved over what you'd added on the other, and a sync kept only the copy saved last.  If the app can't read one of the copies, it keeps that file for 30 days.
+- **When your plan ends, sync pauses.**  5.9 set your synced libraries to Local Only and they stayed that way when the plan came back.  Now they stay on your device and in iCloud, and sync again with the plan.
+- **Setting a library to Local Only checks your files first.**  5.9 removed iCloud's copy without checking that this device had all of it.  Now it goes only when every file is here.  If the app closes in the middle, the move goes on the next time you open it.
+- **Two different files with the same name both stay.**  If two devices each added their own "Lease.pdf", iCloud kept one file for both documents, and deleting either one removed it.
+- **A new device shows the libraries you have in iCloud.**  Documents lists them with Add and Not Now, where 5.9 said all your libraries were Local Only.  If there are more than your plan has room for, the ones that fit come in, and the rest stay in iCloud.
+- **Changes from iCloud arrive while another device is importing.**  They waited until you opened the app again.
 
 ### Documents
 
@@ -16,26 +30,36 @@ What changed for people using OpenIntelligence in each version, newest first, th
 - **Undo brings a document back with its file.**  If you deleted a document during a library rebuild, closed the import panel and then tapped Undo, only the entry in the list came back.
 - **Canceling an import removes the app's copy of the file.**  The copy stayed behind, so the same file came in as "Report-2.pdf" when you added it again.
 - **A file that failed stays in the import panel until you close the panel.**  It keeps its reason too.  It used to disappear 4 seconds after the import ended.
+- **A failed import is offered again the next time you open the app.**  In 5.9 it was gone from the panel by then.  The app keeps its copy of the file until you tap Continue or Discard.
+- **Files your plan has no room for wait in the import panel.**  5.9 deleted its copy of them, and for a scan that can be the only one.
+- **Deleting a document keeps its file when another document uses it.**  If the same file was in two libraries, deleting one of them could delete the file for both.
 - **The files of an interrupted import aren't forgotten.**  Adding a file from Shortcuts with the app closed cleared the list of files still to import.  So did a single saved entry the app couldn't read.
 - **Pause, Cancel and the close button work on a library rebuild.**  The panel showed them and the rebuild ignored them.
-- **A new passage size or translation language no longer empties the library first.**  Each document keeps its passages until its turn comes, and one whose file is gone keeps them for good.
+- **A rebuild keeps each document as it was until the new version is ready.**  When a rebuild had to read a file again, 5.9 cleared the document first, so one whose file couldn't be read was left empty.  A new passage size or translation language cleared the whole library first.
+- **A library has one rebuild at a time.**  Two could run in it at once.  A second one waits now, and Library Settings says "Waiting to rebuild".
+- **A rebuild for a new search model is finished if it was cut short.**  In 5.9 some documents could keep the old model's index for good.
 - **Deleting a library removes more of what the app kept about it.**  The words learned from its documents, which can include names and phone numbers, its Atlas file and whatever its unfinished imports had stored all stayed on your device in 5.9.  The words and Atlas files left from libraries you deleted before are removed too.
 - **A file you opened from another app is offered again if you never answered.**  When the app closed before you tapped Add to Library or Don't Add, its copy of the file stayed in storage and nothing showed it.  Now the app asks you the next time you open it, and keeps its copy until the document is in your library.
-- **A different file with the same name gets added.**  If a document came from iCloud and its own file hadn't arrived yet, the app said "Already imported" about another file with that name and didn't add it.
+- **A different file with the same name gets added.**  If a document came from iCloud and its own file hadn't arrived yet, the app said "Already imported" about another file with that name and didn't add it.  Two files of one name added at the same moment both stay too.
+- **A link or an alias you pick is stored as the file it leads to.**  5.9 stored a link as it was, so the document was lost when the original moved.
 - **A large PDF or text file gets its overview and tags.**  A PDF over 10 MB came in without them.  Files already in your library get them while the app is open and not busy, and you don't need to add them again.
 
 ### Privacy, Siri and Shortcuts
 
+- **Just Once only covers the question you gave it for.**  In 5.9, with two windows open on a Mac or an iPad and a question running in each, Just Once in one could send the other window's question to Private Cloud Compute without asking you.  I found it by reading the code and haven't seen it happen.
 - **14 Siri and Shortcuts actions need your device unlocked.**  They're Ask My Documents, Ask About a Document, Ask a Library, Ask About an Image, Search with a Photo, Summarize a Document, Compare Two Documents, Check a Claim, Find Passages, List Documents, List Conversations, Check Import Status, Export Conversation and Delete Documents.  In 5.9 none of them asked for that.  An automation that runs one while your iPhone or iPad is locked now asks you for the unlock, and can't finish without it.  Actions that only add something or open the app don't ask.
 - **Shortcuts can't take a document's file from a locked iPhone or iPad.**  Find Documents and Find Conversations can still show names while it's locked.
 - **On-Device covers every question.**  It only covered the ones you sent in Chat.  Go Deeper, questions from Siri and Shortcuts and questions about an image could still have their answer written in Private Cloud Compute, if you'd allowed it.
 - **Illustrate asks before your answer's text leaves your device.**  On iOS, iPadOS and macOS 27, Apple makes the picture in Private Cloud Compute from the start of the answer, and 5.9 didn't ask.  It uses the same permission as an answer now, so On-Device and Never stop it.  Not Now is only about that one picture.  You pick from Apple's own styles, which are Animation, Illustration and Sketch.
 - **Translate runs on your device.**  It opened Apple's Translate sheet, and Apple says text can be sent to them from there unless both languages are downloaded.  The app has its own sheet now, and it asks before a language is downloaded.  Check numbers against the original answer, because a translation can get one wrong.
-- **A double tap on the permission sheet only answers that sheet.**  The second tap could answer the next request before you'd seen it.
+- **The permission sheet opens in the window that asked, one at a time.**  A second tap could answer the next request before you'd seen it, and a second request ended the first.  If no window can show the sheet, the app gives up after 15 seconds and answers without Private Cloud Compute.
+- **Siri and Shortcuts actions don't start an import or a rebuild.**  With the app closed, a question could start the ones that were left over.  An action also tells you when a library's search index isn't up to date, where it used to search it anyway.
+- **The app's Spotlight entries are written again once.**  The app does it when you open it or in the background.  After you tap a result, it waits a minute before it looks for new files in your watched folders.
 
 ### Search
 
 - **Keyword search finds words in Japanese, Chinese and Thai.**  They're written without spaces, so the app took a whole clause for one word.  I asked 20 questions in each language about one license text, with keyword search alone, on a Mac.  The right passage came first for 18 in Japanese, 17 in Chinese and 17 in Thai, where 5.9 got 0, 0 and 3.  The models that search by meaning are still made for English.  The app updates its index by itself, so you don't need to add anything again.
+- **Searching for CO2 finds CO₂, and the other way round.**  The same goes for m² and other formulas and units.  Since 5.8 the app stored them in a way keyword search missed.
 - **A search index the app can't read isn't treated as empty.**  Reading it can fail for a moment, when your device is short of memory for example, and 5.9 could then rebuild the whole library.  Now the app tries again, and if it still can't read the index, the library offers Rebuild.
 - **Deleting a document finishes even when its search index can't be read.**  It went from the list, but its text and file could stay on your device.
 
@@ -81,14 +105,9 @@ What changed for people using OpenIntelligence in each version, newest first, th
 - **A link that hides its address asks before it opens.**
 - **Dictation listens for your device's language.**  It always listened for English.
 - **A new chat doesn't start with the last answer of the old one.**  If you tapped New Chat right after an answer, the next question could still be read as a follow-up to it.
-
-### iCloud Sync
-
-- **Turning on iCloud Sync no longer removes a library or its documents.**  If another device had deleted the library from iCloud, turning on sync for the Local Only copy on this one deleted that too.  It now stays on this device as Local Only, and the app tells you why.
-- **Add iCloud Libraries Here and Use iCloud State Here keep this device's documents.**  In a library that was in both places, a document iCloud didn't have was left in the list with nothing to search, and its file was set aside to be deleted.
-- **Deleting a document in a Local Only library deletes it on this device only.**  If your other devices synced the same library, it was deleted from iCloud and from them too.
-- **A conversation you continue on two devices keeps the messages from both.**  A copy left open on one could be saved over what you'd added on the other.
-- **Changes from iCloud arrive while another device is importing.**  They waited until you opened the app again.
+- **An answer you stopped, or that an error cut off, says it's partial.**  It says so in its own text, so a copy or an export does too.  If you tap Stop right after the last word, you get the whole answer with its sources.
+- **An answer goes into the conversation you asked in.**  On iPhone and iPad, opening another conversation while an answer was being written put it there.  An answer the app couldn't finish saving comes back in its own conversation, without its sources, and it tells you that.
+- **A conversation you delete in one window stays deleted.**  A question in another window that had it open brought it back.
 
 ### On the Mac
 
@@ -106,7 +125,7 @@ What changed for people using OpenIntelligence in each version, newest first, th
 ### Plans
 
 - **The plans screen says first what your device can't do.**  On a device that can't run Apple Intelligence, no plan adds written answers, Deep Think or Maximum, and the screen didn't say so.
-- **A Maximum run that fails or that you stop isn't counted.**  The free plan has three a day, and one was used as soon as you sent the question.  Go Deeper uses one now when Maximum is selected, which it didn't before.  Prices and limits are the same.
+- **A Maximum run that fails or that you stop isn't counted.**  The free plan has three a day, and one was used as soon as you sent the question.  One you ask just before midnight counts for that day, not the next.  Go Deeper uses one now when Maximum is selected, which it didn't before.  Prices and limits are the same.
 - **The limit messages say conversations.**  They said threads, and suggested merging libraries, which the app can't do.
 
 ### Accessibility and Settings

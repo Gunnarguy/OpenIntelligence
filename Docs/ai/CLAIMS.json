@@ -11,6 +11,10 @@
       "reason": "An example message in 5.9.1's notes, not a figure about what the app does."
     },
     {
+      "pattern": "\\bCO2\\b",
+      "reason": "The name of a gas in 5.9.1's notes on keyword search; the 2 is part of the formula, not a figure about what the app does."
+    },
+    {
       "pattern": "\\b5\\.(?:9\\.1|[789])\\b",
       "reason": "The app's version number used as a name (5.7, 5.8, 5.9, 5.9.1), not a figure about what the app does. Add the next version here when the copy names it."
     },

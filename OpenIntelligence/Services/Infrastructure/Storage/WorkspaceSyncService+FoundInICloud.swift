@@ -11,10 +11,11 @@ import Combine
 
 extension WorkspaceSyncService {
     /// Looks once, beside the launch and not in its way, and at most once a minute. It reads three small lists, changes
-    /// nothing and downloads no document.
+    /// nothing in iCloud and downloads no document.
     func lookForICloudLibraries(now: Date = Date()) {
         guard iCloudLook == nil, lastICloudLookAt.map({ now.timeIntervalSince($0) >= 60 }) ?? true,
-            !OpenIntelligenceRuntimePaths.areOverridesPinned, fileManager.ubiquityIdentityToken != nil
+            !OpenIntelligenceRuntimePaths.areOverridesPinned, foldersForTesting == nil,
+            fileManager.ubiquityIdentityToken != nil
         else { return }
         lastICloudLookAt = now
         iCloudLook = Task { [weak self] in
@@ -46,6 +47,12 @@ extension WorkspaceSyncService {
             let here = try? Self.readJSONIfPresent([KnowledgeContainer].self, from: localRoot.appendingPathComponent(lists[0])) ?? [],
             let deletedThere = try? deletedLibraries(in: sharedRoot)
         else { return nil }
+        // One that is Local Only here and still listed there has a copy in iCloud, which Library Settings then says.
+        let listed = Set(there.map(\.id.uuidString)).subtracting(deletedThere)
+        let stillThere = here.filter { $0.syncMode == .localOnly && listed.contains($0.id.uuidString) }
+        if !stillThere.isEmpty {
+            changeSavedIds(Self.copiesLeftInICloudDefaultsKey) { $0.formUnion(stillThere.map(\.id.uuidString)) }
+        }
         let leftOut = Set(here.map(\.id))
             .union(deletedThere.compactMap(UUID.init(uuidString:)))
             .union(ContainerService.deletedContainerIds(defaults: defaults))
@@ -81,7 +88,7 @@ extension WorkspaceSyncService {
             lines.append(
                 "\(listed(unsupported)) \(unsupported.count == 1 ? "stays" : "stay") in iCloud, because only libraries with the Standard Vector Store can sync.")
         }
-        return lines.isEmpty ? "There was no library to add from iCloud." : lines.joined(separator: " ")
+        return lines.isEmpty ? "No library was added." : lines.joined(separator: " ")
     }
 
     nonisolated static func foundTitle(_ count: Int) -> String {
@@ -92,7 +99,7 @@ extension WorkspaceSyncService {
     nonisolated static func foundMessage(_ names: [String], room: Int) -> String {
         let what = names.count == 1 ? "\(listed(names)) isn't on this device." : "\(listed(names)) aren't on this device."
         if room >= names.count { return "\(what) Adding \(names.count == 1 ? "it" : "them") keeps \(names.count == 1 ? "it" : "them") in sync here." }
-        if room <= 0 { return "\(what) Your plan has no room for another library here." }
+        if room <= 0 { return "\(what) Your plan has no room for another library here. To make room, delete one you don't need." }
         return "\(what) Your plan has room for \(room) of them here. The oldest \(room == 1 ? "is" : "are") added, and the rest stay in iCloud."
     }
 }

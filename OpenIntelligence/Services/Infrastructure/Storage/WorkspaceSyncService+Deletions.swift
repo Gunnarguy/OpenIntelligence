@@ -20,6 +20,7 @@
 //
 
 @preconcurrency import Foundation
+import os
 
 /// The file a deleted document had in iCloud, noted while iCloud's list still says so: the id alone doesn't.
 nonisolated struct DeletedDocumentFile: Codable, Sendable, Equatable {
@@ -116,12 +117,52 @@ extension WorkspaceSyncService {
                 stopWaiting(for: name)
                 continue
             }
-            guard let sure = signOfALateList(name, in: sharedRoot, here: here) else { continue }
+            var sign = signOfALateList(name, in: sharedRoot, here: here)
+            // A new device can be looking at a folder iCloud hasn't filled yet. iCloud knows what's in it before that.
+            // Without this the pass wrote a list of its own at once (found 2026-12-25). The date of the last sync can't
+            // tell a new device: one restored from a backup has the old device's.
+            if sign == nil {
+                if let known = await listsKnownToICloud(in: sharedRoot) {
+                    if known.contains(name) { sign = true }
+                } else {
+                    sign = false
+                }
+            }
+            guard let sure = sign else { continue }
             guard timeWaited(for: name, now: now) >= (sure ? 7 : 1) * 86_400 else {
                 Log.warning("[WorkspaceSync] iCloud holds files and no \(name); the pass waits for it", category: .ingestion)
                 throw WorkspaceSyncError.listUnavailable(Self.listNoun(name))
             }
         }
+    }
+
+    /// The files iCloud knows of in the app's folder, here or not, once it has looked through what it has. Nil when it
+    /// hasn't finished within 30 seconds.
+    private func listsKnownToICloud(in sharedRoot: URL) async -> Set<String>? {
+        if let knownListsForTesting { return knownListsForTesting() }
+        // Only a folder of iCloud's has anything to wait for.
+        guard sharedRoot.path.contains("/Mobile Documents/") || fileManager.isUbiquitousItem(at: sharedRoot) else { return [] }
+        let query = NSMetadataQuery()
+        query.searchScopes = [NSMetadataQueryUbiquitousDocumentsScope]
+        query.predicate = NSPredicate(format: "%K ENDSWITH '.json'", NSMetadataItemFSNameKey)
+        let isFinished = OSAllocatedUnfairLock(initialState: false)
+        let observer = NotificationCenter.default.addObserver(
+            forName: .NSMetadataQueryDidFinishGathering, object: query, queue: .main
+        ) { _ in isFinished.withLock { $0 = true } }
+        defer {
+            query.stop()
+            NotificationCenter.default.removeObserver(observer)
+        }
+        guard query.start() else { return nil }
+        let deadline = Date().addingTimeInterval(30)
+        while !isFinished.withLock({ $0 }) {
+            guard Date() < deadline, (try? await Task.sleep(for: .milliseconds(200))) != nil else { return nil }
+        }
+        query.disableUpdates()
+        let files = query.results.compactMap { ($0 as? NSMetadataItem)?.value(forAttribute: NSMetadataItemURLKey) as? URL }
+        return Set(
+            files.filter { $0.deletingLastPathComponent().lastPathComponent == sharedRoot.lastPathComponent }
+                .map(\.lastPathComponent))
     }
 
     /// A first sync makes the two lists before it copies any file in. One cut short after that isn't taken for a
@@ -191,6 +232,8 @@ extension WorkspaceSyncService {
         return max(0, min(passed, 86_400))
     }
 
+    /// The deleted documents' files a pass found in iCloud and left for the next one to remove.
+    nonisolated static let deletedFilesSeenDefaultsKey = "openIntelligence.workspaceSync.deletedFilesSeen"
     nonisolated static let missingListsDefaultsKey = "openIntelligence.workspaceSync.missingLists"
 
     nonisolated private func timeWaited(for name: String, now: Date) -> TimeInterval {
@@ -296,8 +339,20 @@ extension WorkspaceSyncService {
 
     /// Removes the files the record of deleted documents names. One stays when a document or an import iCloud lists uses
     /// it, when it isn't the file the deleted document had, or when that can't be told.
+    ///
+    /// A record older than ten minutes removes its file at the second pass that finds it there, unchanged. The same file
+    /// added again on another device can arrive before the list that names it (found 2026-12-25).
     @concurrent nonisolated func removeFilesOfDeletedDocuments(in sharedRoot: URL, now: Date = Date()) async {
+        // An older version of the list doesn't name what was added since.
+        let list = sharedRoot.appendingPathComponent("documents_metadata.json")
+        if fileManager.isUbiquitousItem(at: list) {
+            let status = try? URL(fileURLWithPath: list.path).resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
+            guard status?.ubiquitousItemDownloadingStatus == .current else { return }
+        }
         guard let named = pathsNamedInICloud(sharedRoot) else { return }
+        let seenBefore = defaults.dictionary(forKey: Self.deletedFilesSeenDefaultsKey) as? [String: String] ?? [:]
+        var seen: [String: String] = [:]
+        defer { if seen != seenBefore { defaults.set(seen, forKey: Self.deletedFilesSeenDefaultsKey) } }
         let folder = sharedRoot.appendingPathComponent(Self.importedDocumentsFolderName, isDirectory: true)
         let record = (try? deletedDocumentFiles(in: sharedRoot)) ?? []
         func url(_ entry: DeletedDocumentFile) -> URL { sharedRoot.appendingPathComponent(entry.path) }
@@ -327,6 +382,11 @@ extension WorkspaceSyncService {
             guard await isTheFile(of: entry, at: file, size: size, modified: modified) else {
                 Log.info("[WorkspaceSync] A deleted document's file in iCloud was replaced by another; it stays", category: .ingestion)
                 settled.append(entry)
+                continue
+            }
+            let asItIs = "\(size) \(modified.timeIntervalSinceReferenceDate)"
+            guard now.timeIntervalSince(entry.deletedAt) < 600 || seenBefore[entry.path] == asItIs else {
+                seen[entry.path] = asItIs
                 continue
             }
             if Self.removeUnchanged([.init(url: file, size: size, modified: modified)]) {
@@ -360,8 +420,8 @@ extension WorkspaceSyncService {
         return size == sizeThen && abs(modified.timeIntervalSince(dateThen)) <= 2
     }
 
-    /// The files iCloud's documents and its unfinished imports name, in lowercase: some disks take two spellings for one
-    /// file. Nil when either list can't be read, or the documents' is missing.
+    /// The files iCloud's documents and its imports name, those that failed and can be tried again too, in lowercase: some
+    /// disks take two spellings for one file. Nil when either list can't be read, or the documents' is missing.
     nonisolated func pathsNamedInICloud(_ sharedRoot: URL) -> (byDocuments: Set<String>, byImports: Set<String>)? {
         let queue = sharedRoot.appendingPathComponent("ingestion_queue.json")
         guard !ubiquitousPlaceholderExists(for: queue),
@@ -371,11 +431,15 @@ extension WorkspaceSyncService {
         else { return nil }
         return (
             Set(documents.compactMap { $0.storageRelativePath?.lowercased() }),
-            Set(imports.filter { !$0.stage.isTerminal }.compactMap { $0.storageRelativePath?.lowercased() })
+            Set(
+                imports.filter { !$0.stage.isTerminal || RAGService.isSavedFailure($0) }
+                    .compactMap { $0.storageRelativePath?.lowercased() })
         )
     }
 
     /// Removes these files under one claim on all of them, or none when one changed since its size and date were read.
+    /// False too when one can't be removed: it and the ones after it stay, and the ones before it are gone. A search index
+    /// in part isn't read as whole (`listsPassages`).
     nonisolated static func removeUnchanged(_ files: [ConfirmedICloudCopy.File]) -> Bool {
         let coordinator = NSFileCoordinator(filePresenter: nil)
         var removed = false

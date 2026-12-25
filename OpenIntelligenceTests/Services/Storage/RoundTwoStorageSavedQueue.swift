@@ -25,6 +25,7 @@ extension XCTestCase {
             // What an engine read from the test's queue.
             RAGService.librariesImportedElsewhere = []
             RAGService.healthChecksPutOff = []
+            RAGService.rowsOfUnlistedLibraries = []
         }
     }
 }

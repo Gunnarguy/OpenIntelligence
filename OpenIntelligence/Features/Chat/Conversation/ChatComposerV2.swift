@@ -164,9 +164,7 @@ struct ChatComposerV2: View {
                                 Tour.used(.attach)
                                 #if os(macOS)
                                     // The open panel over the window, not a blank sheet holding it (5.8 Mac redesign).
-                                    ExtendedDocumentPicker.presentPanel { urls in
-                                        handlePickedFiles(urls, type: .document)
-                                    }
+                                    ExtendedDocumentPicker.presentPanel { handlePickedDocuments($0) }
                                 #else
                                     showDocumentPicker = true
                                 #endif
@@ -274,9 +272,7 @@ struct ChatComposerV2: View {
             }
         }
         .sheet(isPresented: $showDocumentPicker) {
-            ExtendedDocumentPicker { urls in
-                handlePickedFiles(urls, type: .document)
-            }
+            ExtendedDocumentPicker { handlePickedDocuments($0) }
         }
         .sheet(isPresented: $showPhotoPicker) {
             PhotoPicker { urls, missed in
@@ -314,6 +310,11 @@ struct ChatComposerV2: View {
         } else {
             return AnyShapeStyle(Color.secondary.opacity(0.3))
         }
+    }
+
+    private func handlePickedDocuments(_ picked: ImportedFileStaging.Staged) {
+        handlePickedFiles(picked.files, type: .document)
+        if !picked.failures.isEmpty { onProblem?(picked.shortfall(folderLimit: 500).joined(separator: "\n")) }
     }
 
     private func handlePickedFiles(_ urls: [URL], type: ChatAttachment.AttachmentType) {

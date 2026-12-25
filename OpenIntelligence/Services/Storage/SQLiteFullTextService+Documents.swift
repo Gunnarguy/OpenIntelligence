@@ -86,6 +86,23 @@ extension SQLiteFullTextService {
         return textsNotStored.contains(documentId) || textMeta(of: documentId.uuidString)?.form == Self.partOfTheText
     }
 
+    /// Notes that a part of a document's text could not be written, also when it was the first part and the document has
+    /// no row yet: forgotten with the app closed, the parts after it were taken for the whole text. The caller holds the
+    /// transaction.
+    func notePartOfTheText(of documentId: UUID, containerId: UUID) -> Bool {
+        run(
+            """
+            INSERT INTO document_meta (document_id, container_id, character_count, word_count, created_at, text_form)
+            VALUES (?, ?, 0, 0, ?, \(Self.partOfTheText))
+            ON CONFLICT(document_id) DO UPDATE SET text_form = excluded.text_form
+            """
+        ) {
+            sqlite3_bind_text($0, 1, documentId.uuidString, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_text($0, 2, containerId.uuidString, -1, SQLITE_TRANSIENT)
+            sqlite3_bind_double($0, 3, Date().timeIntervalSince1970)
+        }
+    }
+
     /// Runs one statement, which gives no rows.
     private func run(_ sql: String, _ bind: (OpaquePointer?) -> Void) -> Bool {
         var statement: OpaquePointer?

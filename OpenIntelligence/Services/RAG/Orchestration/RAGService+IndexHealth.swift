@@ -277,7 +277,9 @@ extension RAGService {
                     passages[record.documentId, default: 0] += 1
                 }
                 guard listsAllItHolds(libraryId),
-                    Self.documentsShortOfPassages(documentsForContainer(libraryId), passagesByDocument: passages).isEmpty
+                    Self.documentsShortOfPassages(
+                        documentsForContainer(libraryId), passagesByDocument: passages, readInFull: Self.passagesReadInFull
+                    ).isEmpty
                 else { return }
                 VectorStoreRouter.removeFilesSetAside(for: libraryId)
                 guard !VectorStoreRouter.hasFilesSetAside(for: libraryId) else { return }
@@ -349,7 +351,7 @@ extension RAGService {
         } catch {
             guard isStillUnreadable(containerId, after: error), holdsNothingToKeep(containerId) else { return }
             do {
-                _ = try await store.setAsideUnreadableFiles()
+                if try await store.setAsideUnreadableFiles() { Self.oweRemovalOfFilesSetAside(in: containerId) }
             } catch {
                 Log.warning(
                     "[RAGService] Library \(containerId) has no documents, and its unreadable files could not be moved: \(error.localizedDescription)",
@@ -526,8 +528,10 @@ extension RAGService {
             return
         }
         var passagesByDocument: [UUID: Int] = [:]
+        var ownPassages: [UUID: Int] = [:]
         for record in records {
             passagesByDocument[record.documentId, default: 0] += 1
+            if !record.abstractionLevel.isSummary { ownPassages[record.documentId, default: 0] += 1 }
         }
         let eligible = Self.documentsEligibleForRebuild(
             in: documents,
@@ -535,12 +539,22 @@ extension RAGService {
             blockingURLs: Self.blockingIngestionURLs(in: ingestionItems),
             fallbackContainerId: containerService.containers.first?.id)
         let recordsMs = Int(Date().timeIntervalSince(recordsStarted) * 1000)
-        let missing = Self.documentsMissingPassages(eligible, passagesByDocument: passagesByDocument)
+        // One with some of its passages is repaired the same way while its file is here (5.9.1). Nothing said that the
+        // rest were missing once its row had left the queue.
+        let short = Self.documentsShortOfPassages(
+            eligible, passagesByDocument: ownPassages, readInFull: Self.passagesReadInFull)
+        let withNone = Set(Self.documentsMissingPassages(eligible, passagesByDocument: passagesByDocument).map(\.id))
+        let missing = eligible.filter { document in
+            withNone.contains(document.id)
+                || short.contains { $0.id == document.id } && FileManager.default.fileExists(atPath: document.fileURL.path)
+                    && !Self.fileCouldNotBeRead(of: document)
+        }
         VerificationJournal.record(
             "index.health", missing.isEmpty ? .ok : .failed,
             durationMs: Date().timeIntervalSince(started) * 1000,
             ["library": VerificationJournal.anon(containerId), "result": missing.isEmpty ? "healthy" : "missingPassages",
                 "documents": "\(eligible.count)", "passages": "\(passageCount)", "missing": "\(missing.count)",
+                "short": "\(short.count)",
                 "sampleMs": "\(sampleMs)", "recordsMs": "\(recordsMs)"])
         guard !missing.isEmpty else {
             settleRebuildBanner(for: containerId)
@@ -548,8 +562,8 @@ extension RAGService {
         }
         guard !waitsForAnotherDevicesImport(into: containerId) else { return }
         Log.warning(
-            "[RAGService] Library \(containerId): \(missing.count) document(s) have no passages in the store, "
-                + "so search can't find them: \(missing.map(\.filename).joined(separator: ", ")). Rebuilding those.",
+            "[RAGService] Library \(containerId): \(missing.count) document(s) are missing all or some of their passages, "
+                + "so search can't find those: \(missing.map(\.filename).joined(separator: ", ")). Rebuilding the documents.",
             category: .ingestion)
         librariesNeedingIndexRebuild.insert(containerId)
         let untried = missing.filter { !indexRepairsTriedThisLaunch.contains("document:\($0.id.uuidString)") }
@@ -578,6 +592,13 @@ extension RAGService {
     /// called finished once those 64 passed and the rest kept the old model's vectors (found 2026-12-24). A library
     /// that translates before embedding is skipped: its vectors were made from the translation, which is not stored, so
     /// its passages' own text would read as another model's.
+    ///
+    /// A rebuild for a new model that was cut short leaves its note (`olderVectorsKey`), and then what can't be compared
+    /// counts as not done yet: every document of a library that translates, and one whose passages are all too short or
+    /// too long. Through 5.9 those kept the old model's vectors for good (found 2026-12-25).
+    ///
+    /// Only documents the library lists count (5.9.1). A rebuild reaches no others, and an iCloud library keeps the
+    /// passages of one it doesn't list (`removeTextOfUnfinishedImports`), so old vectors there failed every check.
     @MainActor
     @discardableResult
     func storedVectorsAreAnotherModels(
@@ -586,39 +607,25 @@ extension RAGService {
     ) async -> Bool {
         let key = "model:\(container.id.uuidString)"
         let revision = EmbeddingService.sharedCoreMLProvider.modelRevision
-        // A library of more than 64 documents that 5.9 or earlier called checked is checked once more, whole.
-        let wholeKey = Self.modelCheckedWholeKey(container.id)
-        let checkedInPart =
-            Set(records.map(\.documentId)).count > Self.modelCheckDocumentLimit
-            && defaults.string(forKey: wholeKey) != revision
+        let listed = Set(documentsForContainer(container.id).map(\.id))
+        let records = records.filter { listed.contains($0.documentId) }
+        let documents = Set(records.map(\.documentId)).count
+        let wasCutShort = UserDefaults.standard.bool(forKey: Self.olderVectorsKey(container.id))
+        let translates = translationTargetLanguage(for: container) != nil
         // A rebuild under way holds both models' vectors until it ends; the next launch checks again.
         guard !indexRepairsTriedThisLaunch.contains(key), !records.isEmpty, !isProcessing,
             !pendingReembedContainerIds.contains(container.id), !pendingSelfHealingContainerIds.contains(container.id),
             !Self.isBeingRebuilt(container.id),
             container.embeddingProviderId == EmbeddingProviderDefaults.coreML,
-            translationTargetLanguage(for: container) == nil,
-            checkedInPart
-                || StoredVectorModelCheck.checkIsDue(library: container.id, revision: revision, defaults: defaults)
+            !translates || wasCutShort,
+            !Self.modelCheckPassed(for: container.id, documents: documents, defaults: defaults)
         else { return false }
         indexRepairsTriedThisLaunch.insert(key)
 
-        let ids = Self.modelCheckCandidateIds(from: records)
-        guard let candidates = try? await db.chunks(withIDs: ids) else { return false }
         let service = await resolveEmbeddingContext(preferredContainerId: container.id).service
-        await service.waitForTokenizer()
-        // A large library has thousands of these, counted on the main thread, so the screen gets its turn between them.
-        var fitting: [DocumentChunk] = []
-        for (place, candidate) in candidates.enumerated() {
-            if place % 100 == 99 { await Task.yield() }
-            if service.countTokens(StoredVectorModelCheck.embeddedText(of: candidate)) <= service.maxSafeTokens {
-                fitting.append(candidate)
-            }
-        }
-        guard
-            let sample = StoredVectorModelCheck.sample(
-                of: fitting, documentIds: Set(fitting.map(\.documentId)), perDocument: 1, skippingUntestable: true),
-            !sample.isEmpty
-        else { return false }
+        let sample = translates ? [] : await modelCheckSample(from: records, db: db, service: service) ?? []
+        let notCompared = wasCutShort ? Self.documentsLeftOut(of: sample, from: records) : []
+        guard !sample.isEmpty || !notCompared.isEmpty else { return false }
         let stored = await db.getEmbeddings(forChunkIDs: sample.map(\.id))
         // In slices, so a question asked meanwhile does not wait for all of them.
         var fresh: [[Float]] = []
@@ -634,15 +641,23 @@ extension RAGService {
             indexRepairsTriedThisLaunch.remove(key)
             return true
         }
+        // With a sample and no verdict nothing compared, as when the embedder fails, and that says nothing about the rest.
+        let toRepair = sample.isEmpty ? notCompared : verdict.map { $0.failing.union(notCompared) }
         let action = StoredVectorModelCheck.repairAction(
-            failing: verdict?.failing, library: container.id, revision: revision,
+            failing: toRepair, library: container.id, revision: revision,
             repairsSuppressed: isSelfHealingSuppressed(for: container.id), defaults: defaults)
         if let verdict {
-            if verdict.failing.isEmpty {
-                librariesWithAnotherModelsVectors.remove(container.id)
-                if checkedInPart { defaults.set(revision, forKey: wholeKey) }
-            } else {
+            if !verdict.failing.isEmpty {
                 librariesWithAnotherModelsVectors.insert(container.id)
+            } else if notCompared.isEmpty {
+                librariesWithAnotherModelsVectors.remove(container.id)
+                if documents > Self.modelCheckDocumentLimit {
+                    defaults.set(revision, forKey: Self.modelCheckedWholeKey(container.id))
+                }
+                // A rebuild that went on after a relaunch ends without taking its note away.
+                if !Self.isBeingRebuilt(container.id) {
+                    UserDefaults.standard.removeObject(forKey: Self.olderVectorsKey(container.id))
+                }
             }
         }
         let result: String =
@@ -661,8 +676,9 @@ extension RAGService {
             return false
         case .rebuild(let documents):
             Log.warning(
-                "[RAGService] Library \(container.id): \(documents.count) of \(verdict?.compared ?? 0) sampled document(s) hold "
-                    + "vectors another model wrote (live model \(revision)); re-embedding those in place.",
+                "[RAGService] Library \(container.id): \(documents.count) document(s) hold vectors another model wrote, or were "
+                    + "left by a rebuild for this one (live model \(revision), \(verdict?.compared ?? 0) compared); "
+                    + "re-embedding those in place.",
                 category: .embedding)
             // In place: the passages are kept and only their vectors made again (`reembedDocuments`).
             modelChangeRebuildContainerIds.insert(container.id)
@@ -670,7 +686,7 @@ extension RAGService {
             return true
         case .showBanner:
             Log.warning(
-                "[RAGService] Library \(container.id): \(verdict?.failing.count ?? 0) document(s) still hold another model's "
+                "[RAGService] Library \(container.id): \(toRepair?.count ?? 0) document(s) still hold another model's "
                     + "vectors after a repair, or repairs are stopped; showing the rebuild banner.",
                 category: .embedding)
             librariesNeedingIndexRebuild.insert(container.id)
@@ -686,11 +702,91 @@ extension RAGService {
         "storedVectorModelCheck.whole.\(library.uuidString)"
     }
 
+    /// Whether a check under the live model found a library's vectors its own. One of more than 64 documents that 5.9 or
+    /// earlier called checked is checked once more, whole.
+    @MainActor
+    static func modelCheckPassed(for library: UUID, documents: Int, defaults: UserDefaults = .standard) -> Bool {
+        let revision = EmbeddingService.sharedCoreMLProvider.modelRevision
+        return !StoredVectorModelCheck.checkIsDue(library: library, revision: revision, defaults: defaults)
+            && (documents <= modelCheckDocumentLimit
+                || defaults.string(forKey: modelCheckedWholeKey(library)) == revision)
+    }
+
+    /// One passage of each document in `records` for the model check to compare, or nil when none can be: too short, too
+    /// long, or cut to fit the model.
+    @MainActor
+    private func modelCheckSample(
+        from records: [PassageRecord], db: VectorDatabase, service: EmbeddingService
+    ) async -> [DocumentChunk]? {
+        guard let candidates = try? await db.chunks(withIDs: Self.modelCheckCandidateIds(from: records)) else { return nil }
+        await service.waitForTokenizer()
+        // A large library has thousands of these, counted on the main thread, so the screen gets its turn between them.
+        var fitting: [DocumentChunk] = []
+        for (place, candidate) in candidates.enumerated() {
+            if place % 100 == 99 { await Task.yield() }
+            if service.countTokens(StoredVectorModelCheck.embeddedText(of: candidate)) <= service.maxSafeTokens {
+                fitting.append(candidate)
+            }
+        }
+        let sample = StoredVectorModelCheck.sample(
+            of: fitting, documentIds: Set(fitting.map(\.documentId)), perDocument: 1, skippingUntestable: true)
+        return sample?.isEmpty == false ? sample : nil
+    }
+
+    /// The documents with passages of their own that the model check's sample has none of.
+    nonisolated static func documentsLeftOut(of sample: [DocumentChunk], from records: [PassageRecord]) -> Set<UUID> {
+        Set(records.filter { $0.chunkIndex >= 0 }.map(\.documentId)).subtracting(sample.map(\.documentId))
+    }
+
+    /// Whether every listed document that can be compared has the live model's vectors, from one passage of each, or nil
+    /// when none can be: an action's check (5.9.1). It ends at the first that hasn't. A pass is remembered, so neither
+    /// the next action nor the app's own check (`storedVectorsAreAnotherModels`) makes it again. Not one that left a
+    /// document out after a rebuild was cut short: the app makes that one's vectors again.
+    @MainActor
+    func documentsMatchLiveModel(in container: KnowledgeContainer, service: EmbeddingService) async -> Bool? {
+        let listed = Set(documentsForContainer(container.id).map(\.id))
+        let db = vectorRouter.db(for: container)
+        guard let records = try? await db.passageRecords().filter({ listed.contains($0.documentId) }),
+            let sample = await modelCheckSample(from: records, db: db, service: service)
+        else { return nil }
+        var compared = 0
+        for start in stride(from: 0, to: sample.count, by: 16) {
+            let slice = Array(sample[start..<min(start + 16, sample.count)])
+            guard !Task.isCancelled,
+                let fresh = try? await service.generateEmbeddings(for: slice.map(StoredVectorModelCheck.embeddedText))
+            else { return nil }
+            let stored = await db.getEmbeddings(forChunkIDs: slice.map(\.id))
+            guard
+                let verdict = StoredVectorModelCheck.documentsWithAnotherModelsVectors(
+                    sample: slice, stored: stored, fresh: fresh)
+            else { continue }
+            guard verdict.failing.isEmpty else { return false }
+            compared += verdict.compared
+        }
+        guard compared > 0 else { return nil }
+        let leavesOneOut =
+            UserDefaults.standard.bool(forKey: Self.olderVectorsKey(container.id))
+            && !Self.documentsLeftOut(of: sample, from: records).isEmpty
+        // While a rebuild is under way, a document can still change after it was compared.
+        if container.embeddingProviderId == EmbeddingProviderDefaults.coreML, !Self.isBeingRebuilt(container.id),
+            !leavesOneOut
+        {
+            let revision = EmbeddingService.sharedCoreMLProvider.modelRevision
+            _ = StoredVectorModelCheck.repairAction(
+                failing: [], library: container.id, revision: revision, repairsSuppressed: false)
+            if listed.count > Self.modelCheckDocumentLimit {
+                UserDefaults.standard.set(revision, forKey: Self.modelCheckedWholeKey(container.id))
+            }
+            UserDefaults.standard.removeObject(forKey: Self.olderVectorsKey(container.id))
+        }
+        return true
+    }
+
     /// Up to three passages of each document, spread through it, for the model check to read and pick one testable
-    /// passage from (5.8).
+    /// passage from (5.8). An overview isn't one of them (`StoredVectorModelCheck.sample`).
     nonisolated static func modelCheckCandidateIds(from records: [PassageRecord], perDocument: Int = 3) -> [UUID] {
         var byDocument: [UUID: [PassageRecord]] = [:]
-        for record in records { byDocument[record.documentId, default: []].append(record) }
+        for record in records where record.chunkIndex >= 0 { byDocument[record.documentId, default: []].append(record) }
         let documents = byDocument.keys.sorted { $0.uuidString < $1.uuidString }
         return documents.flatMap { document -> [UUID] in
             let ordered = (byDocument[document] ?? []).sorted { $0.chunkIndex < $1.chunkIndex }
@@ -716,7 +812,7 @@ extension RAGService {
         let started = Date()
         let documentIds = Set(documentsForContainer(container.id).map(\.id))
         let db = vectorRouter.db(for: container)
-        guard let chunks = try? await db.readableChunks(),
+        guard !documentIds.isEmpty, let chunks = try? await db.readableChunks(),
             let sample = StoredVectorModelCheck.sample(of: chunks, documentIds: documentIds)
         else { return false }
         let texts = sample.map(StoredVectorModelCheck.embeddedText)
@@ -797,11 +893,61 @@ extension RAGService {
         documents.filter { $0.totalChunks > 0 && (passagesByDocument[$0.id] ?? 0) == 0 }
     }
 
-    /// Listed documents with fewer passages in the store than they were imported with. Summaries are not counted.
+    /// Listed documents with fewer passages in the store than they were imported with. Summaries are not counted, here or
+    /// in `Document.totalChunks`. One with as many as `readInFull` says, or more, is whole, whatever its record lists: two
+    /// devices can read one scan into different counts, and each took the other's for short and read the file again.
     nonisolated static func documentsShortOfPassages(
-        _ documents: [Document], passagesByDocument: [UUID: Int]
+        _ documents: [Document], passagesByDocument: [UUID: Int], readInFull: [String: Int] = [:]
     ) -> [Document] {
-        documents.filter { $0.totalChunks > (passagesByDocument[$0.id] ?? 0) }
+        documents.filter { document in
+            let stored = passagesByDocument[document.id] ?? 0
+            return document.totalChunks > stored
+                && (stored == 0 || stored < readInFull[document.id.uuidString, default: document.totalChunks])
+        }
+    }
+
+    /// How many passages a document got when a rebuild last read its whole file, by id. Its record can list more, as when
+    /// iCloud brings the count from before that rebuild, and without this its file would be read again at every launch.
+    @MainActor static var passagesReadInFull: [String: Int] {
+        get { UserDefaults.standard.dictionary(forKey: "passagesReadInFull") as? [String: Int] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: "passagesReadInFull") }
+    }
+
+    /// The files a rebuild couldn't read, by document id: what the file was then, and when. The health check leaves such a
+    /// document alone for a week, or until its file changes. Without this it was embedded again at every launch.
+    @MainActor private static var filesNotRead: [String: [String]] {
+        get { UserDefaults.standard.dictionary(forKey: "filesNotRead") as? [String: [String]] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: "filesNotRead") }
+    }
+
+    /// A file's size, date and whether it can be opened. An unlocked device or a changed permission makes it another.
+    nonisolated private static func fileState(_ file: URL) -> String {
+        let values = try? FileManager.default.attributesOfItem(atPath: file.path)
+        let date = (values?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        return "\(values?[.size] as? Int ?? 0)|\(Int(date))|\(FileManager.default.isReadableFile(atPath: file.path))"
+    }
+
+    @MainActor
+    static func noteFileCouldNotBeRead(of document: Document, now: Date = Date()) {
+        filesNotRead[document.id.uuidString] = [fileState(document.fileURL), "\(Int(now.timeIntervalSince1970))"]
+    }
+
+    @MainActor
+    static func fileCouldNotBeRead(of document: Document, now: Date = Date()) -> Bool {
+        guard let noted = filesNotRead[document.id.uuidString], noted.count == 2, let then = Double(noted[1]) else {
+            return false
+        }
+        return noted[0] == fileState(document.fileURL)
+            && (0..<7 * 86_400).contains(now.timeIntervalSince1970 - then)
+    }
+
+    @MainActor
+    func notePassagesReadInFull(of documentId: UUID) {
+        Self.filesNotRead[documentId.uuidString] = nil
+        guard let document = documents.first(where: { $0.id == documentId }) else { return }
+        let listed = Set(documents.map(\.id.uuidString))
+        Self.passagesReadInFull = Self.passagesReadInFull.filter { listed.contains($0.key) }
+            .merging([documentId.uuidString: document.totalChunks]) { _, new in new }
     }
 
     /// A readable snapshot of a library's index state, for the trace a user shares from a response.
@@ -966,6 +1112,17 @@ extension RAGService {
     /// The waiting rebuilds the person asked for (`reembedDocuments(askedByPerson:)`).
     @MainActor private static var rebuildsAskedFor: Set<UUID> = []
 
+    /// Takes a library off the rebuilds to come. Returns whether the person had asked for it.
+    @MainActor
+    @discardableResult
+    func takeOffWaitingRebuilds(_ library: UUID) -> Bool {
+        guard pendingSelfHealingContainerIds.contains(library) else { return false }
+        pendingSelfHealingContainerIds.removeAll { $0 == library }
+        selfHealingDocumentIds[library] = nil
+        Self.askedToFinishNewSettings.remove(library)
+        return Self.rebuildsAskedFor.remove(library) != nil
+    }
+
     /// - Parameter askedByPerson: their own Rebuild, which runs while another device imports too.
     @MainActor
     private func enqueueSelfHealingRebuild(
@@ -1011,9 +1168,11 @@ extension RAGService {
         // with its passages cleared until it is re-imported, so a sync pass meanwhile finds the store empty and asked
         // for a second rebuild of the same library (review, 2026-11-03). The person's own Rebuild waits for that one
         // instead: it can cover fewer documents, or fail. Through 5.9 it did nothing.
-        let alreadyQueued = Self.isBeingRebuilt(containerId) || ingestionItems.contains { item in
-            item.containerId == containerId && !item.stage.isTerminal && item.metrics.isRebuild
-        }
+        let alreadyQueued =
+            Self.isBeingRebuilt(containerId) || pendingReembedContainerIds.contains(containerId)
+            || ingestionItems.contains { item in
+                item.containerId == containerId && !item.stage.isTerminal && item.metrics.isRebuild
+            }
         guard askedByPerson || !alreadyQueued else { return }
 
         if askedByPerson { Self.rebuildsAskedFor.insert(containerId) }
@@ -1031,22 +1190,39 @@ extension RAGService {
         while !pendingSelfHealingContainerIds.isEmpty {
             // One that is being rebuilt stays on the list, where the screen shows it waiting and Stop takes it off.
             guard let next = pendingSelfHealingContainerIds.firstIndex(where: { !Self.isBeingRebuilt($0) }) else {
-                try? await Task.sleep(for: .milliseconds(250))
+                do {
+                    try await Task.sleep(for: .milliseconds(250))
+                } catch {
+                    // Cancelled. The wait would end at once each time round, so the banner offers these instead.
+                    for library in pendingSelfHealingContainerIds {
+                        takeOffWaitingRebuilds(library)
+                        librariesNeedingIndexRebuild.insert(library)
+                    }
+                    return
+                }
                 continue
             }
             let containerId = pendingSelfHealingContainerIds.remove(at: next)
             let rebuild = UUID()
             _ = Self.beginRebuild(rebuild, of: containerId)
             defer { Self.endRebuild(rebuild) }
-            let onlyDocuments = selfHealingDocumentIds.removeValue(forKey: containerId)
+            let waitingDocuments = selfHealingDocumentIds.removeValue(forKey: containerId)
             let askedByPerson = Self.rebuildsAskedFor.remove(containerId) != nil
             guard !isSelfHealingSuppressed(for: containerId) else { continue }
+            // One that waited for the app to be free (`kickPendingReembedIfNeeded`) is done here with this one: every
+            // document, with the library's settings of now.
+            let forNewSettings = pendingReembedContainerIds.remove(containerId) != nil
+            let onlyDocuments = forNewSettings ? nil : waitingDocuments
             do {
-                if onlyDocuments == nil, try await finishNewSettings(in: containerId, rebuild: rebuild) { continue }
+                if onlyDocuments == nil, !forNewSettings, try await finishNewSettings(in: containerId, rebuild: rebuild) {
+                    continue
+                }
                 try await reembedDocuments(
                     in: containerId,
-                    reason: onlyDocuments == nil
-                        ? "Self-healing: empty vector store" : "Self-healing: documents without passages",
+                    reason: forNewSettings
+                        ? nil
+                        : onlyDocuments == nil
+                            ? "Self-healing: empty vector store" : "Self-healing: documents without passages",
                     onlyDocumentIds: onlyDocuments,
                     askedByPerson: askedByPerson,
                     rebuild: rebuild

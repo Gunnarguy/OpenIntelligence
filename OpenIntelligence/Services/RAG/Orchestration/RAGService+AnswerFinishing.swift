@@ -373,7 +373,7 @@ extension RAGService {
         var finalizedMetadata = response.metadata.withReasoningTrace(fallbackReasoningTrace)
         // An answer the person finished before its later stages ran says so in its own record, so a
         // saved answer or an exported trace never reads as checked when the check was skipped.
-        if await MainActor.run(body: { self.finishAnswerNowRequested }) {
+        if Self.questionInProgress?.finishRequested == true {
             finalizedMetadata = finalizedMetadata.appendingGatingDecision("finished_early_by_person")
         }
         // A refusal in the model's own words, on every path, read on the text shown (5.8, 2026-11-16): the reliability
@@ -450,7 +450,8 @@ extension RAGService {
             isSourceLocked: Bool = false
         ) async -> SourceOnlyAnswerOutcome? {
             let trimmedAnswer = candidateAnswer.trimmingCharacters(in: .whitespacesAndNewlines)
-            lastSourceOnlyUnsupportedClaims = nil
+            let asked = Self.questionInProgress
+            asked?.sourceOnlyUnsupportedClaims = nil
 
             // Every exit from this gate now says why. Three device runs were spent trying to
             // reach this stage and all three missed it silently, because a `return nil` looks
@@ -473,7 +474,7 @@ extension RAGService {
                 return decline("intent is not extractive-first; only .lookup and .tableLookup are")
             }
             guard !isSourceLocked else { return decline("query is source-locked") }
-            guard !finishAnswerNowRequested else { return decline("the person finished the answer early") }
+            guard asked?.finishRequested != true else { return decline("the person finished the answer early") }
 
             let preserveAbstention = (Self.isStateLookupQuery(query) || isPrecisionValueQuery(query)) && !isSourceLocked
 
@@ -501,7 +502,7 @@ extension RAGService {
                 category: .llm
             )
 
-            // A task of its own so `finishAnswerNow()` can end it. Cancelling a model call returns
+            // A task of its own so the question's `finishAnswerNow()` can end it. Cancelling a model call returns
             // at once (measured 2026-09-23: a cancelled `respond(generating:)` threw
             // `CancellationError` 0.00 s after `cancel()`), and `verifyAndRender` answers nil for
             // any thrown error, so the generated answer stands. The cancellation handler keeps the
@@ -516,16 +517,16 @@ extension RAGService {
                     verificationResult: verificationResult
                 )
             }
-            activeSourceOnlyCheck = check
+            asked?.sourceOnlyCheck = check
             let checked = await withTaskCancellationHandler {
                 await check.value
             } onCancel: {
                 check.cancel()
             }
-            activeSourceOnlyCheck = nil
+            asked?.sourceOnlyCheck = nil
             let checkSeconds = String(format: "%.1f", Date().timeIntervalSince(checkStart))
 
-            if finishAnswerNowRequested {
+            if asked?.finishRequested == true {
                 return decline("the person finished the answer during the check, after \(checkSeconds)s")
             }
             guard let outcome = checked else {
@@ -573,7 +574,7 @@ extension RAGService {
                     shouldAbstain: outcome.shouldAbstain, supportedClaimCount: outcome.supportedClaims.count,
                     unsupportedClaimCount: outcome.unsupportedClaims.count, coverage: outcome.candidateCoverage)
                 {
-                    lastSourceOnlyUnsupportedClaims = outcome.unsupportedClaims.map(\.claimText)
+                    asked?.sourceOnlyUnsupportedClaims = outcome.unsupportedClaims.map(\.claimText)
                     Log.info(
                         "[SourceOnly] Kept the answer as written and labelled it not supported: "
                             + "0 of \(outcome.unsupportedClaims.count) claim(s) supported",

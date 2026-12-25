@@ -5,7 +5,7 @@
 //  The record of which libraries are being rebuilt (`RAGService.librariesBeingRebuilt`, 5.9.1). It is made as a library
 //  leaves its waiting list, holds for every engine, and goes however the rebuild ends: one that stayed would keep the
 //  library from being rebuilt until the app is opened again.
-//  Not covered: a Mac, where the suite runs in the person's own container.
+//  Not covered: a Mac, where the suite runs in the person's own container, and what the settings screen shows meanwhile.
 //
 
 import XCTest
@@ -99,7 +99,72 @@ final class Night591RebuildRecordTests: XCTestCase {
         try await assertTheRecordGoes()
     }
 
+    /// Every waiting library was noted at once, so the person's Rebuild of the second one waited for its turn to end and
+    /// then rebuilt it again.
+    func testThePersonsRebuildOfAWaitingLibraryIsItsOnlyOne() async throws {
+        try await makeLibrary(documents: 3)
+        let other = try night591LibraryWithoutItsIndex(documents: 3, in: engine)
+        EmbeddingModelRecord.record(EmbeddingService.sharedCoreMLProvider.modelRevision, for: other)
+        let otherRebuilds = Night591SeenRebuilds(of: other, in: engine)
+        engine.pendingReembedContainerIds.insert(other)
+        engine.enqueuePendingReembed(containerId: library)
+        let underWay = [library!, other].filter(RAGService.isBeingRebuilt)
+        XCTAssertEqual(underWay.count, 1, "one whose turn hasn't come is noted too")
+
+        engine.rebuildSemanticIndex(for: underWay == [other] ? library : other)
+        try await night591RebuildsEnd(in: engine)
+
+        XCTAssertEqual(rebuilds.ids.count, 3)
+        XCTAssertEqual(otherRebuilds.ids.count, 3)
+    }
+
+    /// The settings screen's Rebuild now, with the screen closed before its turn. The new settings are saved by then.
+    func testARebuildForNewSettingsThatNeverBeganIsOffered() async throws {
+        try await makeLibrary(documents: 2)
+        defer { RAGService.documentsOwedNewSettings[library] = nil }
+        let first = UUID()
+        XCTAssertTrue(RAGService.beginRebuild(first, of: library))
+        defer { RAGService.endRebuild(first) }
+        var began = false
+
+        let second = Task { @MainActor in try await engine.reembedDocuments(in: library) { _ in began = true } }
+        try await Task.sleep(for: .milliseconds(500))
+        second.cancel()
+        _ = await second.result
+
+        XCTAssertFalse(began, "it didn't wait")
+        XCTAssertTrue(engine.librariesNeedingIndexRebuild.contains(library), "nothing offers the rebuild")
+        XCTAssertEqual(
+            RAGService.documentsOwedNewSettings[library], Set(engine.documentsForContainer(library).map(\.id)),
+            "a rebuild the app starts later would keep the old settings")
+    }
+
     // MARK: - However it ends
+
+    /// Stop took only the app's own repairs off the list, so this one began right after it.
+    func testStopTakesThePersonsWaitingRebuildOffToo() async throws {
+        try await makeLibrary(documents: 5)
+        startRebuild()
+        for _ in 0..<5_000 where rebuilds.ids.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+        engine.rebuildSemanticIndex(for: library)
+        XCTAssertEqual(engine.librariesWaitingForRebuild, [library])
+
+        engine.stopAndDismissIngestionQueue()
+
+        XCTAssertEqual(engine.librariesWaitingForRebuild, [])
+        XCTAssertTrue(engine.librariesNeedingIndexRebuild.contains(library), "nothing offers the rebuild")
+        try await night591RebuildsEnd(in: engine)
+        XCTAssertEqual(rebuilds.ids.count, 5, "it was rebuilt again after Stop")
+    }
+
+    /// Only the app's own repair took it down.
+    func testAFinishedRebuildTakesTheBannerDown() async throws {
+        try await makeLibrary()
+        startRebuild()
+        engine.librariesNeedingIndexRebuild.insert(library)  // As a check during the rebuild does.
+        try await assertTheRecordGoes()
+        XCTAssertFalse(engine.librariesNeedingIndexRebuild.contains(library), "the library still asks for a rebuild")
+    }
 
     func testItGoesWhenTheRebuildFinishes() async throws {
         try await makeLibrary()

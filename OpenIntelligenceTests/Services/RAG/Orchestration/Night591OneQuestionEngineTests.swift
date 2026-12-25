@@ -192,11 +192,12 @@ final class Night591OneQuestionEngineTests: XCTestCase {
         let window = CloudConsentTurn()
         window.opened(other.id)
 
-        let decision = await engine.cloudConsentDecision(for: .applePCC, record: record())
+        let asked = record()
+        let decision = try await within { await engine.cloudConsentDecision(for: .applePCC, record: asked) }
         await relay.decide(other.id, .allowOnce)
         withExtendedLifetime(window) {}
         XCTAssertEqual(decision, .deny, "the question goes on without Private Cloud Compute")
-        XCTAssertTrue(engine.consentRequestWentUnseen, "it would be told the person said no")
+        XCTAssertNotNil(RAGService.unseenConsentRequests.remove(asked.id), "it would be told the person said no")
         XCTAssertNil(engine.pendingCloudConsent)
         XCTAssertEqual(engine.cloudConsent[.applePCC] ?? .notDetermined, .notDetermined, "a choice was saved")
     }
@@ -223,13 +224,27 @@ final class Night591OneQuestionEngineTests: XCTestCase {
             engine.documents.removeAll { $0.containerId == library }
             engine.containerService.deleteContainer(id: library)
             Self.forgetTheModel(of: library)
-            UserDefaults.standard.removeObject(forKey: RAGService.olderVectorsKey(library))
+            for key in [
+                RAGService.olderVectorsKey(library), RAGService.modelCheckedWholeKey(library), Self.checkKey(library),
+            ] {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
         }
         engine.documents.append(
             Document(
                 filename: "Lease.txt", fileURL: file, fileHash: "lease-hash", contentType: .text, totalChunks: 3,
                 containerId: library))
         return (engine, library)
+    }
+
+    private static func checkKey(_ library: UUID) -> String { "storedVectorModelCheck.\(library.uuidString)" }
+
+    /// Lists one more document in the library.
+    private func listAnother(in library: UUID, of engine: RAGService) -> UUID {
+        let document = Document(
+            filename: "Receipt.txt", fileURL: file, contentType: .text, totalChunks: 1, containerId: library)
+        engine.documents.append(document)
+        return document.id
     }
 
     private static func forgetTheModel(of library: UUID) {
@@ -293,7 +308,62 @@ final class Night591OneQuestionEngineTests: XCTestCase {
         XCTAssertEqual(engine.containerService.containers.first { $0.id == library }?.embeddingDim, used.dimension)
     }
 
+    /// The app's own engine, asked by an action before its document list is read. Every library looks empty then, so it
+    /// recorded the new model and queued nothing, and no later check found a rebuild to do.
+    func testTheAppRecordsNoNewModelBeforeItsListIsRead() async throws {
+        let (engine, library) = try await engineWithALibrary()
+        engine.asksThroughRelay = false
+        let documents = engine.documents
+        addTeardownBlock { @MainActor in engine.hasAppliedLoadedDocuments = true }
+        for stored in ["an-older-pipeline", nil] {
+            try setPipeline(stored, of: library, in: engine)
+            Self.forgetTheModel(of: library)
+            engine.pendingReembedContainerIds = []
+            engine.hasAppliedLoadedDocuments = false
+            engine.documents = []
+            _ = await engine.resolveEmbeddingContext(preferredContainerId: library)
+            let early = engine.containerService.containers.first { $0.id == library }
+            XCTAssertEqual(early?.embeddingFingerprint, stored, "it recorded the new pipeline")
+            XCTAssertNil(EmbeddingModelRecord.recorded(for: library), "it recorded the new model")
+
+            engine.documents = documents
+            engine.hasAppliedLoadedDocuments = true
+            _ = await engine.resolveEmbeddingContext(preferredContainerId: library)
+            XCTAssertTrue(engine.pendingReembedContainerIds.contains(library), "the rebuild never comes")
+        }
+    }
+
+    /// The same with vectors of another size, whose store the app clears for the rebuild that follows.
+    func testTheAppClearsNoIndexBeforeItsListIsRead() async throws {
+        let (engine, library) = try await engineWithALibrary(embeddingDim: 512)
+        try await add("The rent is due on the fifth.", vector: [Float](repeating: 0.1, count: 512), to: library, in: engine)
+        engine.asksThroughRelay = false
+        let documents = engine.documents
+        engine.hasAppliedLoadedDocuments = false
+        engine.documents = []
+        _ = await engine.resolveEmbeddingContext(preferredContainerId: library)
+        engine.documents = documents
+        engine.hasAppliedLoadedDocuments = true
+        XCTAssertEqual(engine.containerService.containers.first { $0.id == library }?.embeddingDim, 512)
+        let kept = try await engine.dbForContainer(library).count()
+        XCTAssertEqual(kept, 1, "the index was cleared with no rebuild to follow")
+    }
+
     // MARK: - An index another model made
+
+    private static let longPassage =
+        "The tenant pays the rent on the fifth day of each month, by bank transfer, and gets a receipt from the landlord "
+        + "within a week of the payment."
+
+    /// The vector the search model itself writes for `longPassage`. The library's record names that model from here on.
+    private func liveVector(for library: UUID, in engine: RAGService) async throws -> [Float] {
+        let service = await engine.resolveEmbeddingContext(preferredContainerId: library).service
+        EmbeddingModelRecord.record(service.modelRevision, for: library)
+        let vectors = try await service.generateEmbeddings(for: [Self.longPassage])
+        let live = try XCTUnwrap(vectors.first)
+        try XCTSkipIf(!EmbeddingVectorCheck.isUsable(live), "this Simulator's model writes zero vectors")
+        return live
+    }
 
     private static let notUpToDate =
         "This library's search index isn't up to date, so it can't be searched yet. Open the library in OpenIntelligence, "
@@ -391,18 +461,11 @@ final class Night591OneQuestionEngineTests: XCTestCase {
         try saveQueue([])
         let (engine, library) = try await engineWithALibrary()
         let key = RAGService.olderVectorsKey(library)
-        let checkKey = "storedVectorModelCheck.\(library.uuidString)"
-        addTeardownBlock { @MainActor in
-            UserDefaults.standard.removeObject(forKey: checkKey)
-            engine.clearSelfHealingSuppression(for: library)
-        }
-        let service = await engine.resolveEmbeddingContext(preferredContainerId: library).service
-        EmbeddingModelRecord.record(service.modelRevision, for: library)
-        let text =
-            "The tenant pays the rent on the fifth day of each month, by bank transfer, and gets a receipt from the "
-            + "landlord within a week of the payment."
-        let vectors = try await service.generateEmbeddings(for: [text])
-        let live = try XCTUnwrap(vectors.first)
+        let checkKey = Self.checkKey(library)
+        addTeardownBlock { @MainActor in engine.clearSelfHealingSuppression(for: library) }
+        let text = Self.longPassage
+        let live = try await liveVector(for: library, in: engine)
+        let revision = EmbeddingService.sharedCoreMLProvider.modelRevision
 
         engine.modelChangeRebuildContainerIds.insert(library)
         XCTAssertTrue(UserDefaults.standard.bool(forKey: key), "it has to outlast the app")
@@ -413,7 +476,8 @@ final class Night591OneQuestionEngineTests: XCTestCase {
 
         engine.modelChangeRebuildContainerIds.remove(library)
         engine.modelChangeRebuildContainerIds.insert(library)
-        try await add(text, vector: live.map { -$0 }, of: UUID(), to: library, in: engine)
+        let waiting = listAnother(in: library, of: engine)
+        try await add(text, vector: live.map { -$0 }, of: waiting, to: library, in: engine)
         let cutShort = await engine.outdatedIndexReason(for: library, again: "ask")
         XCTAssertEqual(cutShort, Self.notUpToDate)
         try saveQueue([row(library, hash: "lease-hash", rebuild: true)])
@@ -427,7 +491,7 @@ final class Night591OneQuestionEngineTests: XCTestCase {
             "This library's search index needs a rebuild before it can answer. Open the library in Documents and tap "
             + "Rebuild, then ask again when that's done."
         try saveQueue([])
-        UserDefaults.standard.set("attempted|\(service.modelRevision)", forKey: checkKey)
+        UserDefaults.standard.set("attempted|\(revision)", forKey: checkKey)
         let repairedOnce = await engine.outdatedIndexReason(for: library, again: "ask")
         XCTAssertEqual(repairedOnce, button)
         UserDefaults.standard.removeObject(forKey: checkKey)
@@ -435,9 +499,172 @@ final class Night591OneQuestionEngineTests: XCTestCase {
         let stopped = await engine.outdatedIndexReason(for: library, again: "ask")
         XCTAssertEqual(stopped, button)
 
+        try await engine.dbForContainer(library).deleteChunks(forDocument: waiting)
+        try await add(text, vector: live, of: waiting, to: library, in: engine)
         engine.modelChangeRebuildContainerIds.remove(library)
         let ended = await engine.outdatedIndexReason(for: library, again: "ask")
         XCTAssertNil(ended, "the rebuild ended")
+    }
+
+    /// An iCloud library keeps the passages of a document it doesn't list, and a rebuild never reaches them. Both checks
+    /// counted them, so one with an older model's vectors had every action refuse the library for good.
+    func testAnUnlistedDocumentsPassagesDontStopAnAction() async throws {
+        try saveQueue([])
+        let (engine, library) = try await engineWithALibrary()
+        let live = try await liveVector(for: library, in: engine)
+        try await add(Self.longPassage, vector: live, to: library, in: engine)
+        try await add(Self.longPassage, vector: live.map { -$0 }, of: UUID(), to: library, in: engine)
+        UserDefaults.standard.set(true, forKey: RAGService.olderVectorsKey(library))
+        let asked = await engine.outdatedIndexReason(for: library, again: "ask")
+        XCTAssertNil(asked)
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: RAGService.olderVectorsKey(library)))
+
+        // The app's own check, which has passed nothing yet by these defaults.
+        let suite = "Night591-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
+        UserDefaults.standard.set(true, forKey: RAGService.olderVectorsKey(library))
+        let container = try XCTUnwrap(engine.containerService.containers.first { $0.id == library })
+        let store = try await engine.dbForContainer(library)
+        let records = try await store.passageRecords()
+        XCTAssertEqual(records.count, 2)
+        let acted = await engine.storedVectorsAreAnotherModels(in: container, db: store, records: records, defaults: defaults)
+        XCTAssertFalse(acted, "it repairs a library that needs nothing")
+        XCTAssertFalse(
+            StoredVectorModelCheck.checkIsDue(
+                library: library, revision: EmbeddingService.sharedCoreMLProvider.modelRevision, defaults: defaults),
+            "it compared nothing, so the check above shows nothing")
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: RAGService.olderVectorsKey(library)), "its note stays for good")
+    }
+
+    /// The library's record names an older model, and its vectors are the live one's, as iCloud brings them from a device
+    /// that rebuilt it. One document's only passage is too short to compare, and that used to refuse the whole library.
+    func testADocumentTooShortToCompareDoesNotStopAnAction() async throws {
+        try saveQueue([])
+        let (engine, library) = try await engineWithALibrary()
+        let live = try await liveVector(for: library, in: engine)
+        try await add(Self.longPassage, vector: live, to: library, in: engine)
+        try await add("Paid.", vector: live, of: listAnother(in: library, of: engine), to: library, in: engine)
+        for stored in ["an-older-pipeline", nil] {
+            try setPipeline(stored, of: library, in: engine)
+            Self.forgetTheModel(of: library)
+            UserDefaults.standard.removeObject(forKey: Self.checkKey(library))
+            let asked = await engine.outdatedIndexReason(for: library, again: "ask")
+            XCTAssertNil(asked)
+            let after = engine.containerService.containers.first { $0.id == library }
+            XCTAssertEqual(after?.embeddingFingerprint, stored, "the app would make no check of its own")
+            XCTAssertNil(EmbeddingModelRecord.recorded(for: library))
+        }
+
+        // One that can be compared, and fails.
+        let older = listAnother(in: library, of: engine)
+        try await add(Self.longPassage, vector: live.map { -$0 }, of: older, to: library, in: engine)
+        engine.vectorsFoundToMatch = [:]
+        UserDefaults.standard.removeObject(forKey: Self.checkKey(library))
+        let refused = await engine.outdatedIndexReason(for: library, again: "ask")
+        XCTAssertEqual(refused, Self.notUpToDate)
+    }
+
+    /// A rebuild for a new model that was cut short leaves documents no comparison can judge: one with only short passages,
+    /// and all of them in a library that translates. The check called the library finished and they kept the old vectors.
+    /// The person's Stop is on, so the check puts the Rebuild button up and nothing is rebuilt while this runs.
+    func testWhatCannotBeComparedIsNotCalledFinishedAfterARebuildWasCutShort() async throws {
+        try saveQueue([])
+        let (engine, library) = try await engineWithALibrary()
+        let key = RAGService.olderVectorsKey(library)
+        let revision = EmbeddingService.sharedCoreMLProvider.modelRevision
+        let suite = "Night591-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        engine.suppressSelfHealing(for: [library])
+        addTeardownBlock { @MainActor in
+            engine.clearSelfHealingSuppression(for: library)
+            UserDefaults().removePersistentDomain(forName: suite)
+        }
+        let live = try await liveVector(for: library, in: engine)
+        let service = await engine.resolveEmbeddingContext(preferredContainerId: library).service
+        try await add(Self.longPassage, vector: live, to: library, in: engine)
+        try await add("Paid.", vector: live.map { -$0 }, of: listAnother(in: library, of: engine), to: library, in: engine)
+        let store = try await engine.dbForContainer(library)
+        let records = try await store.passageRecords()
+        func check() async throws -> Bool {
+            engine.indexRepairsTriedThisLaunch.remove("model:\(library.uuidString)")
+            engine.librariesNeedingIndexRebuild.remove(library)
+            let container = try XCTUnwrap(engine.containerService.containers.first { $0.id == library })
+            return await engine.storedVectorsAreAnotherModels(
+                in: container, db: store, records: records, defaults: defaults)
+        }
+
+        UserDefaults.standard.set(true, forKey: key)
+        let container = try XCTUnwrap(engine.containerService.containers.first { $0.id == library })
+        let matches = await engine.documentsMatchLiveModel(in: container, service: service)
+        XCTAssertEqual(matches, true, "an action still searches it")
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: key), "an action called the rebuild finished")
+        let shortLeftOut = try await check()
+        XCTAssertTrue(shortLeftOut)
+        XCTAssertTrue(engine.librariesNeedingIndexRebuild.contains(library))
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: key))
+        XCTAssertTrue(StoredVectorModelCheck.checkIsDue(library: library, revision: revision, defaults: defaults))
+
+        var translated = container
+        translated.preferredTranslationLanguage = "en"
+        engine.containerService.updateContainer(translated)
+        let notTranslatedYet = try await check()
+        XCTAssertTrue(notTranslatedYet)
+        XCTAssertTrue(engine.librariesNeedingIndexRebuild.contains(library))
+        UserDefaults.standard.removeObject(forKey: Self.checkKey(library))
+        let refused = await engine.someVectorsAreAnotherModels(in: library, service: service)
+        XCTAssertTrue(refused, "an action searched a half-finished rebuild")
+        // The app's one repair was tried and the person has the Rebuild button, so an action isn't refused for good.
+        UserDefaults.standard.set("attempted|\(revision)", forKey: Self.checkKey(library))
+        let afterTheRepair = await engine.someVectorsAreAnotherModels(in: library, service: service)
+        XCTAssertFalse(afterTheRepair)
+
+        // With no rebuild cut short, neither says anything.
+        UserDefaults.standard.removeObject(forKey: key)
+        let untouched = try await check()
+        XCTAssertFalse(untouched)
+        engine.containerService.updateContainer(container)
+        let compared = try await check()
+        XCTAssertFalse(compared)
+        XCTAssertFalse(StoredVectorModelCheck.checkIsDue(library: library, revision: revision, defaults: defaults))
+    }
+
+    /// 5.9 left some libraries with both models' vectors and nothing to say so: a rebuild that stopped partway, or more
+    /// than 64 documents, of which it compared the same 64 each time. An action answered from those.
+    func testAnActionComparesALibraryNoCheckHasPassed() async throws {
+        try saveQueue([])
+        let (engine, library) = try await engineWithALibrary()
+        let live = try await liveVector(for: library, in: engine)
+        let revision = EmbeddingService.sharedCoreMLProvider.modelRevision
+        try await add(Self.longPassage, vector: live, to: library, in: engine)
+        let older = listAnother(in: library, of: engine)
+        try await add(Self.longPassage, vector: live.map { -$0 }, of: older, to: library, in: engine)
+        let mixed = await engine.outdatedIndexReason(for: library, again: "ask")
+        XCTAssertEqual(mixed, Self.notUpToDate)
+        XCTAssertTrue(StoredVectorModelCheck.checkIsDue(library: library, revision: revision), "the app wouldn't look")
+
+        let store = try await engine.dbForContainer(library)
+        try await store.deleteChunks(forDocument: older)
+        try await add(Self.longPassage, vector: live, of: older, to: library, in: engine)
+        let whole = await engine.outdatedIndexReason(for: library, again: "ask")
+        XCTAssertNil(whole)
+        XCTAssertFalse(StoredVectorModelCheck.checkIsDue(library: library, revision: revision))
+
+        // Vectors a second comparison would stop at, to see that there is none.
+        let later = listAnother(in: library, of: engine)
+        try await add(Self.longPassage, vector: live.map { -$0 }, of: later, to: library, in: engine)
+        let remembered = await engine.outdatedIndexReason(for: library, again: "ask")
+        XCTAssertNil(remembered, "every action would compare the whole library")
+
+        // With more than 64 documents, that pass was 5.9's and says nothing about the rest.
+        for _ in 0..<RAGService.modelCheckDocumentLimit { _ = listAnother(in: library, of: engine) }
+        let large = await engine.outdatedIndexReason(for: library, again: "ask")
+        XCTAssertEqual(large, Self.notUpToDate)
+        try await store.deleteChunks(forDocument: later)
+        try await add(Self.longPassage, vector: live, of: later, to: library, in: engine)
+        let largeAndWhole = await engine.outdatedIndexReason(for: library, again: "ask")
+        XCTAssertNil(largeAndWhole)
+        XCTAssertTrue(RAGService.modelCheckPassed(for: library, documents: RAGService.modelCheckDocumentLimit + 1))
     }
 
     /// Through the first 5.9.1 builds these two said "No passages matched." and "Not found". The app is open here, and the
@@ -626,6 +853,19 @@ final class Night591OneQuestionEngineTests: XCTestCase {
         let beside = await DocumentImportStatusSnapshot.now(in: engine)
         XCTAssertEqual(beside?.title, "Document Import")
         XCTAssertEqual(beside?.activeCount, 1)
+    }
+
+    /// A new model's rebuild keeps each document's passages while it waits its turn, so having some says nothing.
+    func testCheckImportStatusKeepsANewModelsRebuildUntilItEnds() async throws {
+        let (engine, library) = try await engineWithALibrary()
+        try saveQueue([row(library, hash: "lease-hash", rebuild: true)])
+        try await add("The rent is due on the fifth.", vector: [Float](repeating: 0.1, count: 384), to: library, in: engine)
+        engine.modelChangeRebuildContainerIds.insert(library)
+        let unfinished = await DocumentImportStatusSnapshot.now(in: engine)
+        XCTAssertEqual(unfinished?.title, "Library Rebuild")
+        engine.modelChangeRebuildContainerIds.remove(library)
+        let over = await DocumentImportStatusSnapshot.now(in: engine)
+        XCTAssertNil(over)
     }
 
     /// Through 5.9 a rebuild was "2 document imports are pending".

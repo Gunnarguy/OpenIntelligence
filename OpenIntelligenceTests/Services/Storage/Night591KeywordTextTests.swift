@@ -322,6 +322,55 @@ final class Night591KeywordTextTests: XCTestCase {
         XCTAssertEqual(japanese, [1])
     }
 
+    /// Words the import wrote with a "^" and a sign, or that 5.9 stored and no pass has reached yet, stand in the index as
+    /// they were typed and in no other form.
+    func testWhatIsTypedAsItIsStoredIsFound() async {
+        _ = await index.splitStoredText()
+        let passages = [
+            "The plant emits CO_2 all year.", "The filter covers 12 m^2 of floor.", "The rate is 10^-3 a second.",
+            "Its unit is mol L^-1 here.", "The English page stays as it is.",
+        ]
+        let document = await store(passages)
+        for asStoredBy59 in [false, true] {
+            if asStoredBy59 { await storeAs59(passages, of: document) }
+            for (typed, expected) in [("CO_2", 0), ("m^2", 1), ("10^-3", 2), ("L^-1", 3)] {
+                let found = await passagesFound(typed)
+                XCTAssertEqual(found, [expected], "\(typed), by 5.9: \(asStoredBy59)")
+                let documents = await index.bm25Scores(query: typed, containerId: library)
+                XCTAssertEqual(Array(documents.keys), [document], "\(typed), by 5.9: \(asStoredBy59)")
+                let known = await index.checkVocabularyPresence(words: [typed], containerId: library)
+                XCTAssertEqual(known[typed], true, "\(typed), by 5.9: \(asStoredBy59)")
+            }
+        }
+    }
+
+    /// The mark of a footnote is no unit, and a word that is longer still counts when it was typed that way.
+    func testACountOfAUnitLeavesFootnotesOut() async {
+        _ = await store(["The system^2 covers 5 m^2 and 12 m².", "The item² is form2 of 3.", "It measures 40m^2."])
+        for pattern in ["m2", "m²", "m^2"] {
+            // The three units, and "form2" as in 5.9.
+            let counted = await index.countPatternInCorpus(pattern: pattern, containerId: library).values.reduce(0, +)
+            XCTAssertEqual(counted, 4, pattern)
+            let searched = await index.searchCorpus(pattern: pattern, containerId: library).map(\.count).reduce(0, +)
+            XCTAssertEqual(searched, 4, pattern)
+        }
+    }
+
+    /// The scores are those of the search, without its texts.
+    func testTheScoresOfDocumentsAreThoseOfTheSearch() async {
+        for text in ["Rent is due on the first.", "Rent and rent again, and the deposit.", "Pets need permission."] {
+            _ = await store([text])
+        }
+        for (question, isBroad) in [("rent", false), ("rent permission", true), ("zeppelin", false)] {
+            let hits =
+                isBroad
+                ? await index.searchBroad(query: question, containerId: library, limit: 1_000)
+                : await index.search(query: question, containerId: library, limit: 1_000)
+            let scores = await index.bm25Scores(query: question, containerId: library)
+            XCTAssertEqual(scores, Dictionary(uniqueKeysWithValues: hits.map { ($0.documentId, -$0.bm25Score) }), question)
+        }
+    }
+
     /// The index holds nothing for ">=", so a question that insists on every word can't insist on that one.
     func testASignBesideAFormulaDoesNotHideEveryResult() async {
         _ = await store(["Keep CO₂ >= 400 ppm in the room.", "Open the window."])
@@ -505,6 +554,37 @@ final class Night591KeywordTextTests: XCTestCase {
         XCTAssertTrue(replaced)
         let missesNow = await index.missesPartOfTheText(of: document)
         XCTAssertFalse(missesNow)
+    }
+
+    /// The first part is the one that has no row yet to note it on.
+    func testAMissingFirstPartIsRememberedAfterTheAppCloses() async {
+        let document = UUID()
+        func storeRow(_ number: Int, _ text: String) async -> Bool {
+            await index.storeChunks(
+                documentId: document, containerId: library,
+                chunks: [(
+                    chunkIndex: number, pageNumber: number + 1, sectionTitle: nil, sectionPath: nil, structureType: nil,
+                    chunkType: nil, tableTitle: nil, content: text, structuredMetadata: nil
+                )], append: true)
+        }
+        // The tables are there from the first use on.
+        _ = await index.missesPartOfTheText(of: document)
+        await failWrites(true)
+        let first = await index.store(text: "The lease ends in May.", for: document, containerId: library, append: true)
+        XCTAssertFalse(first)
+        let row = await storeRow(0, "The lease ends in May.")
+        XCTAssertFalse(row, "nothing says that a part of the text is missing")
+        await failWrites(false)
+
+        await index.forgetTextsNotStored()
+        let second = await index.store(text: "Pets need permission.", for: document, containerId: library, append: true)
+        XCTAssertTrue(second)
+        _ = await storeRow(1, "Pets need permission.")
+        await index.forgetTextsNotStored()
+        let misses = await index.missesPartOfTheText(of: document)
+        XCTAssertTrue(misses, "the second part passes for the whole text")
+        let text = await index.retrieve(for: document)
+        XCTAssertEqual(text, "Pets need permission.")
     }
 
     /// The app ended partway: some rows are in the new form, and the document still counts as 5.9's.

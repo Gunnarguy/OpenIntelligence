@@ -14,7 +14,9 @@
 //      device learns why the library goes before it goes. iCloud still has all of it.
 //   5. Its documents, then its imports, then the library leave iCloud's lists. All its files are still there.
 //   6. The files confirmed in step 2, and no others, are removed from iCloud. Each is on this device.
-//  Ended after 3, nothing goes on by itself: what is left stays in iCloud, and Library Settings says so.
+//  Its id is noted on this device before step 1. Ended anywhere after that, the move goes on at the next launch
+//  (`goOnWithUnfinishedMoves`), since every step can be repeated. One that can't finish leaves the copy, or what is left
+//  of it, in iCloud, and Library Settings says so.
 //
 //  A device on 5.9 doesn't know the file of step 4. It keeps its own copy and puts it back in iCloud at its next pass.
 //
@@ -60,7 +62,7 @@ nonisolated enum MoveOffICloudProblem: Error, Equatable {
         case .conversationsNotHere: "one of its conversations isn't on this device"
         case .unreadable: "part of it couldn't be read"
         case .changedMeanwhile: "another device added to it at the same moment"
-        case .someFilesStayed: "some of its files changed while it was being removed"
+        case .someFilesStayed: "some of its files couldn't be removed"
         case .iCloudNotReached: "iCloud couldn't be reached"
         case .couldNotSave: "the change couldn't be saved on this device"
         }
@@ -90,18 +92,24 @@ extension WorkspaceSyncService {
     /// iCloud couldn't be checked. Returns what happened, to show.
     ///
     /// Documents and Library Settings can both start it, so a second start while one runs, or after it finished, does
-    /// nothing. Run twice, the second found iCloud's copy gone and said it was still there.
-    func moveLibraryOffICloud(_ library: KnowledgeContainer, makeLocalOnly: @MainActor () -> Void) async -> String {
+    /// nothing. Run twice, the second found iCloud's copy gone and said it was still there. `goingOn` is for a move the
+    /// app's end cut short, whose library can be Local Only already.
+    func moveLibraryOffICloud(
+        _ library: KnowledgeContainer, goingOn: Bool = false, makeLocalOnly: @MainActor () -> Void
+    ) async -> String {
         if let moving = libraryMovingOffICloud { return Self.stillMovingMessage(moving.name) }
         let list = localWorkspaceRoot.appendingPathComponent("containers.json")
         let saved = (try? Self.readJSONIfPresent([KnowledgeContainer].self, from: list))?.first { $0.id == library.id }
-        if saved?.syncMode == .localOnly {
+        let isLocalOnlyAlready = saved?.syncMode == .localOnly
+        if isLocalOnlyAlready, !goingOn {
             makeLocalOnly()
             return Self.alreadyLocalOnlyMessage(library.name)
         }
         libraryMovingOffICloud = ICloudLibrary(id: library.id, name: library.name)
         defer { libraryMovingOffICloud = nil }
         noteSyncModeChosen(.localOnly, for: library.id)
+        // Closing the app during the check dropped the choice, and nothing said so (found 2026-12-25).
+        changeSavedIds(Self.unfinishedMovesDefaultsKey) { _ = $0.insert(library.id.uuidString) }
         // Its last pass keeps the library here whatever that finds: one deleted on another device since is then Local
         // Only, as for a library that never synced here, and not deleted from the device the person keeps it on.
         // Written even when nothing is noted yet: a pass fills in a missing list with every library that syncs.
@@ -112,8 +120,10 @@ extension WorkspaceSyncService {
             let localRoot = localWorkspaceRoot
             var problem: MoveOffICloudProblem?
             var confirmed: ConfirmedICloudCopy?
-            let sharedRoot = isUsingSharedWorkspace ? activeWorkspaceRoot : nil
+            var sharedRoot = isUsingSharedWorkspace ? activeWorkspaceRoot : nil
             do {
+                // It was Local Only before the app ended, so with no other library that syncs there was no pass now.
+                if sharedRoot == nil, isLocalOnlyAlready { sharedRoot = try await iCloudFolderForAMove(of: library.id) }
                 guard let sharedRoot else { throw MoveOffICloudProblem.lastSyncDidNotFinish }
                 confirmed = try await confirmICloudCopy(of: library.id, localRoot: localRoot, sharedRoot: sharedRoot)
             } catch {
@@ -123,11 +133,13 @@ extension WorkspaceSyncService {
             // Noted before anything is removed, and taken back once all of it is.
             changeSavedIds(Self.copiesLeftInICloudDefaultsKey) { _ = $0.insert(library.id.uuidString) }
             do {
-                try makeLocalOnlyOnDisk(library.id, localRoot: localRoot)
+                try await Self.offTheMainActor { try self.makeLocalOnlyOnDisk(library.id, localRoot: localRoot) }
             } catch {
                 problem = .couldNotSave
             }
             makeLocalOnly()
+            // A plan that ended during the last pass paused this library too, and its return would have put it back.
+            changeSavedIds(Self.pausedLibraryIdsDefaultsKey) { $0.remove(library.id.uuidString) }
 
             if let problem { return problem }
             do {
@@ -147,24 +159,59 @@ extension WorkspaceSyncService {
             // Not the whole value, which can hold a document's name.
             ["library": VerificationJournal.anon(library.id),
                 "left": problem.map { String("\($0)".prefix(while: { $0 != "(" })) } ?? "none"])
-        return Self.movedOffMessage(library.name, problem: problem)
+        let outcome = Self.movedOffMessage(library.name, problem: problem)
+        // On the iCloud Sync card in Documents until it's read: the screen it was started from can be closed by now.
+        noteSync(.moved, [ICloudLibrary(id: library.id, name: library.name)], text: outcome)
+        changeSavedIds(Self.unfinishedMovesDefaultsKey) { $0.remove(library.id.uuidString) }
+        return outcome
+    }
+
+    /// Goes on with the moves the app's end cut short, at a launch. Returns whether there was one.
+    @discardableResult
+    func goOnWithUnfinishedMoves(makeLocalOnly: @MainActor (UUID) -> Void) async -> Bool {
+        let unfinished = savedIds(Self.unfinishedMovesDefaultsKey)
+        // One that is running is on the list too.
+        guard libraryMovingOffICloud == nil, !unfinished.isEmpty else { return false }
+        let list = localWorkspaceRoot.appendingPathComponent("containers.json")
+        guard let libraries = try? Self.readJSONIfPresent([KnowledgeContainer].self, from: list) else { return false }
+        for library in libraries where unfinished.contains(library.id.uuidString) {
+            _ = await moveLibraryOffICloud(library, goingOn: true) { makeLocalOnly(library.id) }
+        }
+        // Deleted here since.
+        changeSavedIds(Self.unfinishedMovesDefaultsKey) { $0.formIntersection(libraries.map(\.id.uuidString)) }
+        return true
+    }
+
+    private func iCloudFolderForAMove(of library: UUID) async throws -> URL {
+        guard case .found(let sharedRoot) = await iCloudFolder() else { throw MoveOffICloudProblem.iCloudNotReached }
+        do {
+            try await bringICloudsLists(to: sharedRoot, here: [library])
+        } catch {
+            throw MoveOffICloudProblem.stillDownloading
+        }
+        return sharedRoot
+    }
+
+    /// Runs work that waits for files away from the main actor. A `nonisolated` function that isn't `async` runs on its
+    /// caller's actor.
+    @concurrent nonisolated static func offTheMainActor<Result: Sendable>(
+        _ work: @Sendable () throws -> Result
+    ) async rethrows -> Result {
+        try work()
     }
 
     /// What the question before the switch says.
     nonisolated static let movingOffExplanation =
         "Once every file is confirmed to be on this device, this library's copy is removed from iCloud. Your other devices keep what they have, as Local Only. A device on version 5.9 or earlier puts a copy back in iCloud, so update those first. Switching back to iCloud Sync uploads the library again."
 
-    /// "is now Local Only" is what `DocumentLibraryView.isDisplayingLocalTransitionMessage` looks for.
     nonisolated static func movedOffMessage(_ name: String, problem: MoveOffICloudProblem?) -> String {
         let done = "\(name) is now Local Only and stays on this device."
         guard let problem else { return "\(done) Its copy in iCloud is removed." }
         guard problem != .couldNotSave else {
             return "\(name) couldn't be saved as Local Only on this device, so it may go on syncing. Nothing was removed from iCloud."
         }
-        guard problem != .someFilesStayed else {
-            return "\(done) iCloud no longer lists it, and still has part of it because \(problem.reason)."
-        }
-        return "\(done) Any copy it has in iCloud is still there because \(problem.reason)."
+        let left = problem == .someFilesStayed ? "iCloud still has part of it" : "Any copy it has in iCloud is still there"
+        return "\(done) \(left) because \(problem.reason). To take it out, set it to iCloud Sync, let it finish, and set it to Local Only again."
     }
 
     nonisolated static func movingMessage(_ name: String) -> String {
@@ -194,6 +241,7 @@ extension WorkspaceSyncService {
             if mode == .iCloudShared { ids.insert(id) }
         }
         changeSavedIds(Self.pausedLibraryIdsDefaultsKey) { $0.remove(id) }
+        changeSavedIds(Self.unfinishedMovesDefaultsKey) { $0.remove(id) }
         var modes = modesSetBySync()
         if modes.removeValue(forKey: id) != nil { defaults.set(modes, forKey: Self.modesSetBySyncDefaultsKey) }
         forgetNotices(of: library)
@@ -269,7 +317,7 @@ extension WorkspaceSyncService {
             let file = sharedRoot.appendingPathComponent(path)
             if relativePath(from: importedFolder, to: file) != nil, ubiquitousItemExists(at: file) { filesThere[document.id] = file }
         }
-        guard await ensureItemsAvailableLocally(Array(filesThere.values)).isEmpty else { throw MoveOffICloudProblem.stillDownloading }
+        try await bringHere(Array(filesThere.values))
         for document in theirs {
             guard let own = mine[document.id] else { throw MoveOffICloudProblem.notHere(document.filename) }
             let file = filesThere[document.id]
@@ -292,9 +340,31 @@ extension WorkspaceSyncService {
             }
         }
 
+        // A move cut short after its documents left iCloud's list: their files are still there, and nothing names them. One
+        // that is the same as this device's own goes with the copy. Any other stays, as every file nobody lists does.
+        var wanted = Set(theirs.map(\.id))
+        if try await librariesMovedOffICloud(in: sharedRoot).contains(library) {
+            guard let named = pathsNamedInICloud(sharedRoot) else { throw MoveOffICloudProblem.stillDownloading }
+            let used = named.byDocuments.union(named.byImports)
+            let listed = Set(sharedDocuments.map(\.id))
+            for own in mine.values where !listed.contains(own.id) {
+                guard let path = own.storageRelativePath else { continue }
+                let file = sharedRoot.appendingPathComponent(path)
+                guard relativePath(from: importedFolder, to: file) != nil, ubiquitousItemExists(at: file),
+                    let there = relativePath(from: sharedRoot, to: file), !used.contains(there.lowercased()),
+                    let ownFile = resolvedDocumentSourceURL(for: own, sourceRoot: localRoot),
+                    relativePath(from: sharedRoot, to: ownFile) == nil
+                else { continue }
+                try await bringHere([file])
+                let noted = try asItIsNow(file)
+                if fileManager.contentsEqual(atPath: ownFile.path, andPath: file.path) { files.append(noted) }
+            }
+            wanted.formUnion(mine.keys)
+        }
+
         // Passages: every one iCloud's search index has of those documents is in this device's.
         let sharedIndex = vectorStoreArtifactURLs(for: library, in: sharedRoot).filter { ubiquitousItemExists(at: $0) }
-        guard await ensureItemsAvailableLocally(sharedIndex).isEmpty else { throw MoveOffICloudProblem.stillDownloading }
+        try await bringHere(sharedIndex)
         if !sharedIndex.isEmpty {
             let noted = try sharedIndex.map { try asItIsNow($0) }
             let same = sharedIndex.allSatisfy { file in
@@ -302,7 +372,6 @@ extension WorkspaceSyncService {
                     atPath: localRoot.appendingPathComponent(file.lastPathComponent).path, andPath: file.path)
             }
             if !same {
-                let wanted = Set(theirs.map(\.id))
                 guard let there = try? await passageIds(of: library, in: sharedRoot, dimension: here.embeddingDim, documents: wanted)
                 else { throw MoveOffICloudProblem.stillDownloading }
                 guard let own = try? await passageIds(of: library, in: localRoot, dimension: here.embeddingDim, documents: wanted),
@@ -318,7 +387,7 @@ extension WorkspaceSyncService {
         // The model's saved context, which goes by the newest copy.
         for saved in chatFileURLs(for: library, in: sharedRoot) where ubiquitousItemExists(at: saved) {
             let own = localRoot.appendingPathComponent(saved.lastPathComponent)
-            guard await ensureItemsAvailableLocally([saved]).isEmpty else { throw MoveOffICloudProblem.stillDownloading }
+            try await bringHere([saved])
             let noted = try asItIsNow(saved)
             guard fileManager.fileExists(atPath: own.path),
                 modificationDate(for: own) >= modificationDate(for: saved)
@@ -328,6 +397,23 @@ extension WorkspaceSyncService {
         }
 
         return ConfirmedICloudCopy(library: library, documents: Set(theirs.map(\.id)), files: files)
+    }
+
+    /// Waits for files of iCloud's for as long as they keep coming, and for ten minutes at most: every pass waits for
+    /// this. One wait of 20 seconds for all of them left the copy of any large library in iCloud.
+    @concurrent nonisolated private func bringHere(_ urls: [URL]) async throws {
+        var missing = urls
+        for _ in 0..<30 {
+            let still = await ensureItemsAvailableLocally(missing)
+            guard !still.isEmpty else { return }
+            let isComing = still.count < missing.count || still.contains {
+                let values = try? URL(fileURLWithPath: $0.path).resourceValues(forKeys: [.ubiquitousItemIsDownloadingKey])
+                return values?.ubiquitousItemIsDownloading == true
+            }
+            guard isComing else { break }
+            missing = still
+        }
+        throw MoveOffICloudProblem.stillDownloading
     }
 
     /// A file as it is now, before it's compared.
@@ -358,7 +444,7 @@ extension WorkspaceSyncService {
                 name.hasPrefix(".") && name.hasSuffix(".icloud") ? String(name.dropFirst().dropLast(".icloud".count)) : name
             }.filter { $0.hasSuffix(".json") })
         let urls = names.sorted().map(theirs.appendingPathComponent)
-        guard await ensureItemsAvailableLocally(urls).isEmpty else { throw MoveOffICloudProblem.stillDownloading }
+        try await bringHere(urls)
         let deleted = try Self.idsOnThisDevice(at: localRoot.appendingPathComponent(EvidenceThreadStore.deletedThreadsFileName))
             .union(Self.idsInICloud(at: sharedRoot.appendingPathComponent(EvidenceThreadStore.deletedThreadsFileName)))
         var files: [ConfirmedICloudCopy.File] = []
@@ -422,7 +508,13 @@ extension WorkspaceSyncService {
             try? changeLibrariesMovedOffICloud(in: sharedRoot) { $0.remove(copy.library.uuidString) }
             throw error
         }
-        try removeLibraryFromICloudsList(copy.library, sharedRoot: sharedRoot)
+        do {
+            try removeLibraryFromICloudsList(copy.library, sharedRoot: sharedRoot)
+        } catch {
+            // Its documents have left iCloud's list by now, so the copy isn't "still there" as it was.
+            Log.warning("[WorkspaceSync] A library moved off iCloud stayed on its list: \(error.localizedDescription)", category: .vectorDB)
+            return max(1, copy.files.count)
+        }
         return removeFilesFromICloud(copy, sharedRoot: sharedRoot)
     }
 

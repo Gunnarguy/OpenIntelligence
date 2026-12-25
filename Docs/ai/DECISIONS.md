@@ -2418,15 +2418,18 @@ and `libraryItem` again and change `rewrittenKey`, so the entries are written on
 fail for a while and then work (a locked device, a full disk, a file iCloud hasn't brought yet), and a rebuild writes over
 the files.
 
-**Decision.** After two failed reads a minute apart the library shows a banner with Rebuild. A rebuild the person starts
-moves the old files to names ending in `.unreadable` and keeps one such set. A rebuild the app starts never moves them.
-Documents, their text and the keyword index aren't touched. Once a document has been deleted, the set-aside files go as
-soon as every listed document has passages in the new index, because they still hold the deleted document's text.
+**Decision.** After two failed reads a minute apart the library shows a banner with Rebuild. Files that can be opened but
+are damaged count as unreadable too. A rebuild the person starts moves the old files aside and keeps two sets: the first
+one it moved (`.unreadable`), which can be the only copy of something, and the latest (`.unreadable-latest`). A rebuild the
+app starts never moves them. Documents, their text and the keyword index aren't touched. Once a document has been deleted,
+the set-aside files go as soon as every listed document has all its passages in the new index, because they still hold the
+deleted document's text.
 
 **Alternatives.** (1) Rebuild automatically, as before. Rejected: it can replace a good index because of a passing failure.
 (2) Delete the unreadable files at the rebuild. Rejected: they may be readable later, and nothing else holds the vectors.
 
-**Consequences.** Search in that library waits for the person. The set-aside files use disk space until the next deletion.
+**Consequences.** Search in that library waits for the person. The set-aside files use disk space until the next deletion,
+and longer while a document is short of passages and its file isn't on the device.
 A synced library with an unreadable index doesn't sync its index until it can be read or is rebuilt.
 `[evidence_level: code_verified, confidence: high, evidence_source: BNNSVectorDatabase.swift, RAGService+IndexHealth.swift; tests in Night591UnreadableIndexTests and Night591VectorStoreFilesTests]`
 
@@ -2445,10 +2448,47 @@ meantime is refused and the next one is tried.
 only when its name belongs to a listed document whose file is missing.
 `[evidence_level: code_verified, confidence: high, evidence_source: KnowledgeContainer.swift nextAvailableImportedDocumentURL; tests in Night591StoredNameTests]`
 
+## 2026-12-25 - What a person said about one question belongs to that question
+
+**Context.** All windows share one engine (`RAGService`). Through 5.9 the engine held Just Once, "nobody saw the sheet", Go
+Deeper and Stop's early finish. With two windows and a question running in each, Just Once in one window could therefore send
+the other window's question to Private Cloud Compute without asking, and a second question's request answered the first one's
+open sheet with Don't Allow. Found by reading the code, not reproduced.
+
+**Decision.** `QuestionInProgress` holds those four for one question and travels with that question's own task (a task-local
+value). It ends when the question is answered, fails or is stopped, and a step still winding down finds no permission. Consent
+requests form one line for the whole app. Each opens in the window its question was asked in, or in the front one when that
+window is closed or off screen, and is given up after 15 seconds in which no window shows it.
+
+**Alternatives.** Key the engine's grant by window: rejected, because an action's question and a picture have no window, and a
+second question in the same window would still find it. One engine per window: rejected, because the engines would load the
+models and the search index twice.
+
+**Consequences.** Work started outside the question's task (`Task.detached`, an overview, a later retry) finds no permission and
+asks, or stays on the device. The step list, the Live Activity and `currentQueryContainerId` are still one per engine.
+`[evidence_level: code_verified, confidence: high, evidence_source: QuestionInProgress.swift, CloudConsentTurn.swift, RAGService+StandardRetrieval.swift; tests Night591TwoQuestionsConsentTests, Night591ConsentWindowTests; not exercised on a device]`
+
+## 2026-12-25 - A rebuild takes nothing away until its replacement is ready
+
+**Context.** Through 5.9 a rebuild that had to read a file again first cleared the document's stored text, pages, tables and
+passages. When the file then couldn't be read (gone, damaged, a full disk, the app closed), the document stayed listed with
+nothing in it, and its text was nowhere else.
+
+**Decision.** The file is read first, and the old entries go only when the new ones are ready (`clearForItsReplacement`). When it
+can't be read, the document keeps what it had and its row says so. A new vector size sets the old index files aside, and they
+are removed once every document is whole.
+
+**Alternatives.** Copy each document's entries before clearing them: rejected, because on a full disk the copy is what fails.
+
+**Consequences.** A rebuild holds a document's old and new passages at once for a moment. A text file so large that it's read in
+pieces is the exception: its passages don't all fit in an iPhone's memory, so it's replaced from its first piece on, and one
+that stops partway is flagged by the health check and finished by Rebuild.
+`[evidence_level: code_verified, confidence: high, evidence_source: RAGService+Deletion.swift, RAGService+Streaming.swift, RAGService+TextStreaming.swift, BNNSVectorDatabase.swift; tests Night591MissingPassagesTests, Night591VectorStoreFilesTests]`
+
 ## 2026-12-25 - Only a deletion on record, or a confirmed move, takes anything out of iCloud
 
-**Context.** Through 5.9 each sync pass wrote its merged lists to iCloud and then removed every original, search index and
-chat file those lists didn't name. A list that iCloud hadn't delivered yet was read as an empty one. By reading the code, one
+**Context.** Through 5.9 each sync pass wrote its merged lists to iCloud and then removed every original, search index,
+transcript and conversation memory those lists didn't name. Saved conversations have a folder of their own, which it left alone. A list that iCloud hadn't delivered yet was read as an empty one. By reading the code, one
 pass on a new or restored device could therefore write that device's list over the full one and delete the files of every
 document only the other devices had added. A library set to Local Only was removed from iCloud on every pass, without checking
 that its files were on the device. Nobody is known to have hit either, and neither was reproduced.
@@ -2462,13 +2502,25 @@ that its files were on the device. Nobody is known to have hit either, and neith
 - **A missing list stops the pass.** While iCloud's folder holds files that only a listed document or library leaves there,
   the pass waits for the list and says so. It waits up to seven days on which the app ran, or one day when the only sign is
   something 5.9 could have left behind. Then it goes on, writes its lists and still removes nothing for being absent.
+  Every device also asks iCloud which lists it knows of before it takes a missing one for an empty one, since a device
+  restored from a backup carries the old device's sync date.
+- **A numbered list is read, and stays until all of it is accounted for.** iCloud renames a list written on two sides to
+  "containers 2.json". What it names is added when its file or its library is in iCloud, and the numbered list is removed once
+  everything in it is in the app's own list or on record as deleted. It never stands in for a missing list.
 - **Moving a library off iCloud is one action with six steps.** The pass finishes, both copies are compared, the library
   becomes Local Only here, the other devices are told (`withdrawn_libraries.json`), its lines leave the lists, and the files
   confirmed in the second step are removed. An end between two steps leaves files in iCloud, never the other way round.
 - **A plan that ends pauses sync.** The libraries stay on the device and in iCloud, their ids are kept, and they sync again
-  when the plan is back. A purchase that ran out or was refunded is proof. An empty answer from the App Store isn't, until a
-  second launch gets one too.
+  when the plan is back. Only a refund of the newest purchase is proof, and only when no other one is still good. A date that
+  passed can be a renewal on its way, a device that was offline or a wrong clock, so that and an empty answer from the App
+  Store count when a second launch on the same device gets one too.
 - **Conversations are joined by message**, turn by turn, and a message taken out by Ask Again is recorded in the file.
+- **What a person kept, continued or added on a device stays with them**, even when another device deleted its own copy.
+  A finished pass notes what iCloud held of the libraries it synced (`last_synced.json`, on this device only), and another
+  device's deletion takes that and no more. The rest is kept under a new id and the person is told once. The new id is made
+  from the old one, so two devices that kept the same thing come to one id. The device that made the deletion does the
+  same with iCloud's copy: messages another device added there since its own last pass are kept.
+- **A move off iCloud that was cut short goes on at the next launch.** The choice was made once, so it isn't asked again.
 
 **Alternatives.** Keep removing by absence behind a waiting time: rejected, because no waiting time tells a late list from an
 empty one. Remove a library's iCloud copy on every pass until it is gone: rejected, because a device that lacks a file would
@@ -2477,4 +2529,4 @@ remove the only copy.
 **Consequences.** Files that no list and no record names stay in iCloud and take space there, and the log counts them. A 5.9
 device in the same account still removes by absence and puts back a copy that was moved off, so all devices should be updated.
 A document deleted while the plan has lapsed comes back once when sync resumes.
-`[evidence_level: code_verified, confidence: high, evidence_source: WorkspaceSyncService+Deletions.swift, +MovingOffICloud.swift, +PausedLibraries.swift, +Conversations.swift, EntitlementStore.swift; tests Night591FileLossTests, Night591SyncStepsTests, Night591MovingOffICloudTests, Night591SyncPlanTests, Night591ConversationJoinTests; not run on two devices]`
+`[evidence_level: code_verified, confidence: high, evidence_source: WorkspaceSyncService+Deletions.swift, +LastSynced.swift, +MovingOffICloud.swift, +PausedLibraries.swift, +Conversations.swift, EntitlementStore.swift; tests Night591FileLossTests, Night591KeptAgainstDeletionTests, Night591QuietLossTests, Night591SyncStepsTests, Night591MovingOffICloudTests, Night591SyncPlanTests, Night591ConversationJoinTests; not run on two devices]`

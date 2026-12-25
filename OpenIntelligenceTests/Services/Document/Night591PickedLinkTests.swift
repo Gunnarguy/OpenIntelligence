@@ -4,6 +4,7 @@
 //
 //  A picked symbolic link is added as the file it leads to (5.9.1). Through 5.9 the app stored the link itself, so the
 //  document was lost with the original, and dating the new copy dated the original (found 2026-12-25).
+//  A Finder alias too, which 5.9 stored as the small alias file.
 //  Not covered: a Mac, where the suite runs in the person's own container, and what its sandbox lets a link reach.
 //
 
@@ -88,6 +89,75 @@ final class Night591PickedLinkTests: XCTestCase {
             let place = AppSupportPaths.importedDocumentsDirectoryURL().appendingPathComponent(picked.lastPathComponent)
             XCTAssertNil(kind(of: place), "it was stored all the same")
         }
+    }
+
+    /// A Finder alias, which can be told from a file by nothing in its name.
+    private func alias(to target: URL, named name: String) throws -> URL {
+        let alias = folder.appendingPathComponent(name)
+        let data = try target.bookmarkData(options: .suitableForBookmarkFile)
+        try URL.writeBookmarkData(data, to: alias)
+        guard try alias.resourceValues(forKeys: [.isAliasFileKey]).isAliasFile == true else {
+            throw XCTSkip("this system doesn't make alias files")
+        }
+        return alias
+    }
+
+    func testAnAliasIsStoredAsTheFileItLeadsTo() throws {
+        let file = try original()
+        for (name, storedName) in [
+            ("alias-\(UUID().uuidString.prefix(8)).txt", nil), ("\(file.lastPathComponent) alias", file.lastPathComponent),
+        ] {
+            let staged = ImportedFileStaging.copyIntoWorkspace([try alias(to: file, named: name)])
+            let stored = try XCTUnwrap(staged.files.first, "\(staged.failures)")
+            defer { try? FileManager.default.removeItem(at: stored) }
+            XCTAssertEqual(stored.lastPathComponent, storedName ?? name)
+            XCTAssertEqual(try Data(contentsOf: stored), text)
+            XCTAssertEqual(try modified(file), longAgo, "the person's own file was dated")
+        }
+    }
+
+    /// Pages can save a document as a folder. "Add the folder itself instead" was no help, since that is refused too.
+    func testAnAliasThatCantBeFollowedIsRefusedWithTheReason() throws {
+        let gone = try original()
+        let toGone = try alias(to: gone, named: "gone alias")
+        try FileManager.default.removeItem(at: gone)
+        let package = folder.appendingPathComponent("Letter.pages", isDirectory: true)
+        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+        guard try package.resourceValues(forKeys: [.isPackageKey]).isPackage == true else {
+            throw XCTSkip("this system doesn't take a .pages folder for a document")
+        }
+        for (picked, reason) in [
+            (toGone, "This is an alias of a file that can't be opened from here. Add the original file instead."),
+            (try alias(to: folder, named: "folder alias"), "This is an alias of a folder. Add the folder itself instead."),
+            (
+                try alias(to: package, named: "Letter.pages alias"),
+                "This is an alias of a kind of file that can't be imported. Export it as a PDF and add that instead."
+            ),
+            (
+                try link(to: package),
+                "This is a link to a kind of file that can't be imported. Export it as a PDF and add that instead."
+            ),
+        ] {
+            let staged = ImportedFileStaging.copyIntoWorkspace([picked])
+            XCTAssertEqual(staged.files, [])
+            XCTAssertEqual(staged.failures, ["\(picked.lastPathComponent): \(reason)"])
+        }
+    }
+
+    /// Chat only logged it. The composer shows these lines in Chat's notice.
+    func testAFilePickedInChatIsCopiedOrSaysWhyNot() throws {
+        let attachments = folder.appendingPathComponent("ChatAttachments", isDirectory: true)
+        let dead = try link(to: folder.appendingPathComponent("gone.txt"))
+        let good = try link(to: original())
+
+        let picked = ChatAttachmentFiles.copy([dead, good], in: attachments)
+
+        XCTAssertEqual(picked.files.map(\.lastPathComponent), [good.lastPathComponent])
+        XCTAssertEqual(try picked.files.map { try Data(contentsOf: $0) }, [text])
+        XCTAssertEqual(picked.files.map(kind(of:)), [.typeRegular])
+        XCTAssertEqual(
+            picked.shortfall(folderLimit: 500),
+            ["\(dead.lastPathComponent): This is a link to a file that can't be opened from here. Add the original file instead."])
     }
 
     /// The import itself copies a file nothing copied before it.

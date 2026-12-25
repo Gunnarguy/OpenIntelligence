@@ -304,6 +304,8 @@ extension DocumentLibraryView {
                 let docCount = ragService.documents.filter { $0.containerId == lib.id }.count
                 if lib.syncMode == .iCloudShared {
                     Text("This will permanently delete \"\(lib.name)\" from iCloud Sync and remove it from every device using that shared library, along with all \(docCount) document\(docCount == 1 ? "" : "s"). This can't be undone.")
+                } else if workspaceSyncService.hasCopyLeftInICloud(lib.id) {
+                    Text("This will permanently delete \"\(lib.name)\" on this device, along with all \(docCount) document\(docCount == 1 ? "" : "s") inside it. iCloud can still have a copy of it. This can't be undone.")
                 } else {
                     Text("This will permanently delete \"\(lib.name)\" only on this device, along with all \(docCount) document\(docCount == 1 ? "" : "s") inside it. This can't be undone.")
                 }

@@ -116,11 +116,9 @@ final class Night591AnswerScreenTests: XCTestCase {
             let parts = source.components(separatedBy: "self.countMaximumRun(response.metadata, askedAt: askedAt)")
             XCTAssertEqual(parts.count, 2, name)
             var lines = parts[0].split(separator: "\n").filter { !$0.allSatisfy(\.isWhitespace) }
-            // A sent question's record goes first, so an app that ends here can't count its answer again.
-            if name == "ChatScreen+Sending.swift" {
-                XCTAssertTrue(lines.popLast()?.contains("self.finishPendingQuestion(questionId, with: assistant)") == true)
-            }
-            let before = lines.last ?? ""
+            // Its record goes first, so an app that ends here can't count its answer again.
+            XCTAssertTrue(lines.popLast()?.contains("self.finishPendingQuestion(") == true, name)
+            let before = lines.suffix(2).joined()
             XCTAssertTrue(before.contains("self.appendAndPersistMessage("), "\(name): \(before)")
         }
     }

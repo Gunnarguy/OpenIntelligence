@@ -284,6 +284,15 @@ extension ChatScreen {
         #endif
     }
 
+    /// This window, for the consent sheet of a question asked in it (`CloudConsentTurn`).
+    var consentWindow: ConsentWindow {
+        #if os(macOS)
+            return ConsentWindow(id: windowId, of: macShellCommands)
+        #else
+            return ConsentWindow(id: windowId, of: windowRequests)
+        #endif
+    }
+
     /// - Returns: false when nothing was sent, because the free plan's Maximum runs for today are used, and its dialog is
     ///   up, or because another window's long answer would end (`LongAnswer`). The caller then puts back whatever it took
     ///   out of the conversation or the text field for this question.
@@ -297,7 +306,7 @@ extension ChatScreen {
             // then cancelled the first on arrival, and the first never got an answer.
             guard questionAfterCheck == nil else { return true }
             questionAfterCheck = text
-            ragService.finishAnswerNow()
+            askedQuestion?.finishAnswerNow()
             pushToast("Sends once this answer is saved", icon: "arrow.up.circle.fill", tint: DSColors.accent)
             Task { @MainActor in
                 await finishing.value
@@ -370,9 +379,10 @@ extension ChatScreen {
         persistChatHistory(for: usedContainerId)
         // Kept on this device until the answer is saved, so a lost answer can be asked again (5.8).
         let askedAt = Date()
+        let conversation = openThreadId
         PendingAnswerStore.record(
             messageId: questionId, question: query, mode: effectiveQualityMode, containerId: usedContainerId,
-            now: askedAt)
+            threadId: conversation, now: askedAt)
         // Which library is asked in, and when, for Siri's suggestions (5.7): the one the question
         // goes to, which a one-question override can make other than the open one.
         SiriDonations.libraryUsed(ragService.containerService.containers.first { $0.id == usedContainerId })
@@ -429,6 +439,8 @@ extension ChatScreen {
         currentQueryContainerId = usedContainerId
         let querySessionId = UUID()
         currentQuerySessionId = querySessionId
+        let asked = QuestionInProgress(window: windowId)
+        askedQuestion = asked
         resetStreamingState()
         continuedQueryCoordinator.begin(query: query, sessionId: querySessionId)
 
@@ -582,13 +594,15 @@ extension ChatScreen {
                 }
 
                 let response = try await RAGService.$answerAskedInChat.withValue(true) {
-                    try await capturedService.query(
-                        capturedQuery,
-                        topK: capturedTopK,
-                        config: config,
-                        containerId: capturedUsedContainerId,
-                        streamHandler: queryStreamHandler
-                    )
+                    try await RAGService.$questionInProgress.withValue(asked) {
+                        try await capturedService.query(
+                            capturedQuery,
+                            topK: capturedTopK,
+                            config: config,
+                            containerId: capturedUsedContainerId,
+                            streamHandler: queryStreamHandler
+                        )
+                    }
                 }
 
                 await MainActor.run {
@@ -648,7 +662,8 @@ extension ChatScreen {
                     self.continuedQueryCoordinator.complete(sessionId: querySessionId, success: true)
                     // flushStreamingBufferToVisibleText already handled cleanup when isFinal arrived
                     // No need to reset again here - would race with final flush
-                    self.appendAndPersistMessage(assistant, for: capturedUsedContainerId)
+                    self.appendAndPersistMessage(
+                        assistant, for: capturedUsedContainerId, askedIn: conversation, under: questionId)
                     self.finishPendingQuestion(questionId, with: assistant)
                     self.countMaximumRun(response.metadata, askedAt: askedAt)
                     TourContext.answers += 1
@@ -801,10 +816,7 @@ extension ChatScreen {
                     let sanitizedPartial = self.sanitizeFinalResponse(partial)
                     let preservedAsAnswer = self.shouldKeepPartialResponseAsAnswer(sanitizedPartial)
 
-                    if let partialContent = self.partialResponseMessageContent(
-                        sanitizedPartial: sanitizedPartial,
-                        failureMessage: friendlyMessage
-                    ) {
+                    if let partialContent = Self.partialAnswer(sanitizedPartial, because: friendlyMessage) {
                         if preservedAsAnswer {
                             self.pushToast("Saved partial answer", icon: "checkmark.circle.fill", tint: .orange)
                         } else {
@@ -817,7 +829,8 @@ extension ChatScreen {
                             content: partialContent
                         )
                         partialMessage.containerId = capturedUsedContainerId
-                        self.appendAndPersistMessage(partialMessage, for: capturedUsedContainerId)
+                        self.appendAndPersistMessage(
+                            partialMessage, for: capturedUsedContainerId, askedIn: conversation, under: questionId)
                         self.finishPendingQuestion(questionId, with: partialMessage)
                     } else {
                         let toastTitle = friendlyMessage.count > 42 ? "Couldn't complete" : friendlyMessage
@@ -831,7 +844,8 @@ extension ChatScreen {
                                 ? friendlyMessage : "\(friendlyMessage)\n\nPlease try again."
                         )
                         errorMsg.containerId = capturedUsedContainerId
-                        self.appendAndPersistMessage(errorMsg, for: capturedUsedContainerId)
+                        self.appendAndPersistMessage(
+                            errorMsg, for: capturedUsedContainerId, askedIn: conversation, under: questionId)
                         // No answer to keep, so a failed save leaves nothing to show again.
                         PendingAnswerStore.clear(question: questionId)
                     }
@@ -874,9 +888,7 @@ extension ChatScreen {
     /// (`PendingAnswerStore.finish`). Called before a run is counted.
     func finishPendingQuestion(_ question: UUID, with answer: ChatMessage) {
         PendingAnswerStore.finish(
-            question: question, answer: answer.content, message: answer.id,
-            threadId: answer.containerId.flatMap { ragService.activeThreadIds[$0] },
-            isSaved: ragService.isSaved(answer.id))
+            question: question, answer: answer.content, message: answer.id, isSaved: ragService.isSaved(answer.id))
     }
 
     /// Counts a Maximum answer that has come back against the free plan's runs for the day it was asked. Paid plans have

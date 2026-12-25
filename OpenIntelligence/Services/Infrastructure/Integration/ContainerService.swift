@@ -657,6 +657,18 @@ final class ContainerService: ObservableObject {
         UserDefaults.standard.set(Array(ids.suffix(deletedIdsLimit)), forKey: deletedIdsKey)
     }
 
+    /// `saved`, and after it the libraries only the file has: one a sync pass or another window added since this window
+    /// read it. Through 5.9 the save dropped them (found 2026-12-25). One on record as deleted isn't put back.
+    nonisolated static func savedList(_ saved: Data, withLibrariesOnlyIn existing: Data?, deleted: Set<UUID>) -> Data {
+        guard let existing, let mine = try? JSONDecoder().decode([KnowledgeContainer].self, from: saved),
+            let onDisk = try? JSONDecoder().decode([KnowledgeContainer].self, from: existing)
+        else { return saved }
+        let known = Set(mine.map(\.id)).union(deleted)
+        let others = onDisk.filter { !known.contains($0.id) }
+        guard !others.isEmpty else { return saved }
+        return (try? WorkspaceSyncService.sortedJSON(mine + others)) ?? saved
+    }
+
     private static func saveContainers(_ containers: [KnowledgeContainer]) {
         let url = AppSupportPaths.containersListURL()
         guard !listCouldNotBeRead else {
@@ -678,7 +690,14 @@ final class ContainerService: ObservableObject {
             let data = try enc.encode(containers)
             listWriteQueue.async {
                 do {
-                    try WorkspaceSyncService.coordinatedWriteData(data, to: url)
+                    let list = url.deletingLastPathComponent()
+                        .appendingPathComponent(WorkspaceSyncService.deletedLibrariesFileName)
+                    let deletedElsewhere = (try? Data(contentsOf: list))
+                        .flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []
+                    let gone = deleted.union(deletedElsewhere.compactMap(UUID.init(uuidString:)))
+                    try WorkspaceSyncService.coordinatedMergeData(at: url) { existing in
+                        savedList(data, withLibrariesOnlyIn: existing, deleted: gone)
+                    }
                 } catch {
                     Log.error("[ContainerService] Failed to write containers: \(error.localizedDescription)", category: .initialization)
                 }

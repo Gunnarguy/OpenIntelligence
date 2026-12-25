@@ -94,6 +94,8 @@ struct ChatScreen: View {
     /// The conversation `messages` are, in this window; nil until a library's first question is saved. The engine's
     /// `activeThreadId` is shared by every window, so it can name a conversation another window opened.
     @State var openThreadId: UUID? = nil
+    /// The messages taken out of it here since its last save (`takeOut`).
+    @State var takenOut: Set<UUID> = []
     /// This window, to the other windows (`SavedConversation.writer`).
     @State var windowId = UUID()
     /// What the other windows are answering, so this one doesn't offer to ask it again.
@@ -114,6 +116,8 @@ struct ChatScreen: View {
     @State var streamingPumpTask: Task<Void, Never>? = nil
     @State var currentQueryTask: Task<Void, Never>? = nil  // Track current query for cancellation
     @State var currentQuerySessionId: UUID? = nil
+    /// The question being answered here, for Stop on a finished text (`QuestionInProgress.finishAnswerNow`).
+    @State var askedQuestion: QuestionInProgress? = nil
     /// Attached files being imported before their question is asked. Stop cancels it, so the question is not sent.
     @State var attachmentImportTask: Task<Void, Never>? = nil
     /// The library the answer in progress belongs to, which is not always the active one: an

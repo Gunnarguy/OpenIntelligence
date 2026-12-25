@@ -563,7 +563,7 @@ enum AppSupportPaths {
         func isTaken(_ url: URL) -> Bool {
             if refused.contains(url) || FileManager.default.fileExists(atPath: url.path) { return true }
             // Any name may be a document's when the list can't be read, and a numbered one least likely.
-            if listed.isUnreadable { return counter == 2 }
+            if listed.isUnreadable { return counter == 2 || listed.mayName(url.lastPathComponent) }
             let owners = listed.hashes(ofFileNamed: url.lastPathComponent)
             guard !owners.isEmpty else { return false }
             guard let contents = digest() else { return true }
@@ -610,50 +610,76 @@ enum AppSupportPaths {
         }
     }
 
-    /// Copies a file a person picked to its place in the app. A symbolic link is copied as the file it leads to:
-    /// `copyItem` copies the link alone, so through 5.9 the document was lost when the original moved or was deleted
-    /// (found 2026-12-25). A link that can't be followed throws, with the reason: `resolvingSymlinksInPath` returns it
-    /// unchanged, and `copyItem` would store it without an error. The caller starts access on `picked`.
-    nonisolated static func copyPickedFile(at picked: URL, to destination: URL) throws {
-        let isLink = (try? picked.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
-        guard isLink else { return try FileManager.default.copyItem(at: picked, to: destination) }
-        let original = picked.resolvingSymlinksInPath()
-        let values = try? original.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
-        guard let values, values.isSymbolicLink != true else {
-            throw CocoaError(
-                .fileReadNoSuchFile,
-                userInfo: [
-                    NSLocalizedDescriptionKey:
-                        "This is a link to a file that can't be opened from here. Add the original file instead."
-                ])
+    /// The file to copy for one a person picked, and its name. A symbolic link or a Finder alias stands for the file it
+    /// leads to: `copyItem` copies the link alone, so through 5.9 the document was lost when the original moved or was
+    /// deleted, and an alias was stored as itself (found 2026-12-25). One that can't be followed throws, with the reason.
+    /// The name is the picked one, unless that has lost the file's type, as Finder's "Lease.pdf alias" has.
+    /// The caller starts access on `picked`.
+    nonisolated static func pickedFile(at picked: URL) throws -> (file: URL, name: String) {
+        // True for a symbolic link too.
+        let link = try? picked.resourceValues(forKeys: [.isAliasFileKey, .isSymbolicLinkKey])
+        guard link?.isAliasFile == true || link?.isSymbolicLink == true else { return (picked, picked.lastPathComponent) }
+        func refused(_ code: CocoaError.Code, _ reason: String) -> CocoaError {
+            CocoaError(code, userInfo: [NSLocalizedDescriptionKey: reason])
         }
-        guard values.isDirectory != true else {
-            throw CocoaError(
+        let what = link?.isSymbolicLink == true ? "a link to" : "an alias of"
+        let original = try? URL(resolvingAliasFileAt: picked, options: [.withoutUI, .withoutMounting])
+        let values = try? original?.resourceValues(forKeys: [.isAliasFileKey, .isDirectoryKey, .isPackageKey])
+        guard let original, let values, values.isAliasFile != true else {
+            throw refused(
+                .fileReadNoSuchFile, "This is \(what) a file that can't be opened from here. Add the original file instead.")
+        }
+        if values.isPackage == true {
+            throw refused(
                 .fileReadUnknown,
-                userInfo: [NSLocalizedDescriptionKey: "This is a link to a folder. Add the folder itself instead."])
+                "This is \(what) a kind of file that can't be imported. Export it as a PDF and add that instead.")
         }
-        try FileManager.default.copyItem(at: original, to: destination)
+        if values.isDirectory == true {
+            throw refused(.fileReadUnknown, "This is \(what) a folder. Add the folder itself instead.")
+        }
+        let keepsItsType = picked.pathExtension.lowercased() == original.pathExtension.lowercased()
+        return (original, keepsItsType ? picked.lastPathComponent : original.lastPathComponent)
+    }
+
+    /// `storeImportedFile` for a file a person picked, or one an action was handed. The caller starts access on it.
+    nonisolated static func storePickedFile(
+        at picked: URL, named preferredFileName: String? = nil, listed: ImportedFileList = .saved()
+    ) throws -> URL {
+        let (file, name) = try pickedFile(at: picked)
+        return try storeImportedFile(
+            named: preferredFileName ?? name, digest: { sha256(of: file) }, listed: listed,
+            put: { try FileManager.default.copyItem(at: file, to: $0) })
     }
 
     /// Which names in ImportedDocuments the saved documents of any library have, and what their files hold.
     nonisolated struct ImportedFileList: Sendable {
         /// There is a list, and it can't be read, so nothing says which names its documents have.
         private(set) var isUnreadable = false
-        private var hashesByPath: [String: [String]] = [:]
+        /// What an unreadable list holds, as text, where a name can still be looked for.
+        private var unreadText = ""
+        /// Some entry doesn't say which file is its own.
+        private(set) var leavesAFileOut = false
+        private var documentsByPath: [String: [(id: UUID?, path: String, hash: String?)]] = [:]
 
         /// One saved document, as far as it can be read. A list can hold an entry this version doesn't know, and through
         /// 2026-12-25 one like that turned the check off for all the others.
         private struct Entry: Decodable {
-            var storageRelativePath: String?
+            var id: UUID?
+            var path: String?
             /// Missing from documents imported before the app kept one. Those can't be told from another file.
             var fileHash: String?
 
-            private enum CodingKeys: String, CodingKey { case storageRelativePath, fileHash }
+            private enum CodingKeys: String, CodingKey { case id, storageRelativePath, fileURL, fileHash }
 
             init(from decoder: any Decoder) throws {
                 guard let fields = try? decoder.container(keyedBy: CodingKeys.self) else { return }
-                storageRelativePath = try? fields.decode(String.self, forKey: .storageRelativePath)
+                id = try? fields.decode(UUID.self, forKey: .id)
                 fileHash = try? fields.decode(String.self, forKey: .fileHash)
+                path = try? fields.decode(String.self, forKey: .storageRelativePath)
+                // A document from before the app kept that, or one whose file is elsewhere.
+                if path == nil, let file = try? fields.decode(URL.self, forKey: .fileURL) {
+                    path = AppSupportPaths.relativePath(for: file) ?? file.path
+                }
             }
         }
 
@@ -662,18 +688,29 @@ enum AppSupportPaths {
             var list = ImportedFileList()
             do {
                 for entry in try JSONDecoder().decode([Entry].self, from: Data(contentsOf: url)) {
-                    guard let path = entry.storageRelativePath, let hash = entry.fileHash else { continue }
-                    list.hashesByPath[path.lowercased(), default: []].append(hash)
+                    guard let path = entry.path else {
+                        list.leavesAFileOut = true
+                        continue
+                    }
+                    list.documentsByPath[path.lowercased(), default: []].append((entry.id, path, entry.fileHash))
                 }
             } catch CocoaError.fileReadNoSuchFile {
             } catch {
                 list.isUnreadable = true
+                list.unreadText = (try? Data(contentsOf: url)).map { String(decoding: $0, as: UTF8.self).lowercased() } ?? ""
             }
             return list
         }
 
-        /// A Mac's disk doesn't tell "lease.pdf" from "Lease.pdf".
-        func hashes(ofFileNamed name: String) -> [String] { hashesByPath["ImportedDocuments/\(name)".lowercased()] ?? [] }
+        /// Whether an unreadable list has this name anywhere in it.
+        func mayName(_ name: String) -> Bool { unreadText.contains(name.lowercased()) }
+
+        /// The documents with a file of this name, in any spelling: a Mac's disk doesn't tell "lease.pdf" from "Lease.pdf".
+        func documents(ofFileNamed name: String) -> [(id: UUID?, path: String, hash: String?)] {
+            documentsByPath["ImportedDocuments/\(name)".lowercased()] ?? []
+        }
+
+        func hashes(ofFileNamed name: String) -> [String] { documents(ofFileNamed: name).compactMap(\.hash) }
     }
 
     /// SHA-256 in the form `Document.fileHash` has.

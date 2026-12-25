@@ -343,7 +343,7 @@ nonisolated enum KeywordText {
     /// power of a number stays one, because 10³ is not 103. `footnotes` is as in `scripted`.
     static func plainDigits(_ written: String, footnotes: Bool = true) -> String {
         let text = scripted(written, footnotes: footnotes)
-        guard text.utf8.contains(where: { $0 == 0xC2 || $0 == 0xE2 }) else { return text }
+        guard hasSmallDigit(text) else { return text }
         var plain = Array(text.unicodeScalars)
         var changed = false
         var place = 0
@@ -371,6 +371,47 @@ nonisolated enum KeywordText {
             changed = true
         }
         return changed ? String(String.UnicodeScalarView(plain)) : text
+    }
+
+    /// Whether a text has a small digit, by its bytes. Nearly every text has none, and a passage is asked for each question.
+    private static func hasSmallDigit(_ text: String) -> Bool {
+        var before: UInt16 = 0
+        for byte in text.utf8 {
+            if before & 0xFF == 0xC2, byte == 0xB2 || byte == 0xB3 || byte == 0xB9 { return true }
+            if before == 0xE281, byte == 0xB0 || (0xB4...0xB9).contains(byte) { return true }
+            if before == 0xE282, (0x80...0x89).contains(byte) { return true }
+            before = before << 8 | UInt16(byte)
+        }
+        return false
+    }
+
+    /// How often what a person asks to count stands in a text. A formula or a unit counts however its digits are written
+    /// there, by itself or after a number, and inside a longer word only where it is written as it was typed: "m2" is in
+    /// "5 m²" and "5m^2", and the mark of a footnote in "system^2" or "system²" is none. "10³" is not in 103, and "2"
+    /// counts no footnote's mark.
+    static func count(of written: String, in text: String) -> Int {
+        let pattern = plainDigits(written).lowercased()
+        guard hasDigit(pattern), !isNumber(pattern) else { return count(pattern, in: scripted(text).lowercased()) }
+        let typed = text.lowercased()
+        return count(pattern, in: plainDigits(text).lowercased(), standingAlone: true) + count(pattern, in: typed)
+            - count(pattern, in: typed, standingAlone: true)
+    }
+
+    private static func count(_ pattern: String, in text: String, standingAlone: Bool = false) -> Int {
+        var count = 0
+        var from = text.startIndex
+        while let found = text.range(of: pattern, range: from..<text.endIndex) {
+            if !standingAlone || standsAlone(found, in: text) { count += 1 }
+            from = found.upperBound
+        }
+        return count
+    }
+
+    /// Whether a formula there is a word by itself: no letter is before it, and no digit after it.
+    private static func standsAlone(_ found: Range<String.Index>, in text: String) -> Bool {
+        let before = text[..<found.lowerBound].unicodeScalars.last
+        let after = text[found.upperBound...].unicodeScalars.first
+        return before.map({ !isLetter($0) || isUnspaced($0) }) ?? true && !(after.map(isPlainDigit) ?? false)
     }
 
     /// Whether a word can be written with small digits, as a formula or a unit is: one to four digits, and a letter
@@ -442,9 +483,7 @@ nonisolated enum KeywordText {
         func containsFormula(_ word: String) -> Bool {
             var from = plain.startIndex
             while let found = plain.range(of: word, range: from..<plain.endIndex) {
-                let before = plain[..<found.lowerBound].unicodeScalars.last
-                let after = plain[found.upperBound...].unicodeScalars.first
-                if before.map({ !isLetter($0) || isUnspaced($0) }) ?? true, !(after.map(isPlainDigit) ?? false) { return true }
+                if standsAlone(found, in: plain) { return true }
                 from = plain.index(after: found.lowerBound)
             }
             return false

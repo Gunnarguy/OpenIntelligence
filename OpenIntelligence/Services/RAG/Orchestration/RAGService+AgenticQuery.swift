@@ -935,7 +935,9 @@ extension RAGService {
                         ? min(result.confidence, 0.35)
                         : min(result.confidence, max(sourceOnlyOutcome.fidelityScore, 0.75))
                 }
-                if #available(iOS 26.0, *) { sourceOnlyUnsupportedClaims = lastSourceOnlyUnsupportedClaims }
+                if #available(iOS 26.0, *) {
+                    sourceOnlyUnsupportedClaims = Self.questionInProgress?.sourceOnlyUnsupportedClaims
+                }
             #endif
 
             // Deep Think and Maximum run the verification gates too (5.7, roadmap row "The Verified

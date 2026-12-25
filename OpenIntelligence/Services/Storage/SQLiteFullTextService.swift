@@ -664,10 +664,11 @@ actor SQLiteFullTextService {
         let inJapanese = KeywordText.isJapanese(question)
         var terms: [String] = []
         var grammar: [String] = []
-        for stretch in KeywordText.scripted(question).lowercased().split(whereSeparator: { $0.isWhitespace || $0.isNewline }) {
-            let word = String(stretch).trimmingCharacters(in: .punctuationCharacters)
+        for stretch in question.split(whereSeparator: { $0.isWhitespace || $0.isNewline }) {
+            let word = KeywordText.scripted(String(stretch)).lowercased().trimmingCharacters(in: .punctuationCharacters)
             guard KeywordText.isUnspaced(word) else {
-                if word.count >= 2 && !ftsStop.contains(word) { terms.append(Self.keywordTerm(word)) }
+                let typed = stretch.lowercased().trimmingCharacters(in: .punctuationCharacters)
+                if word.count >= 2 && !ftsStop.contains(word) { terms.append(Self.keywordTerm(word, typed: typed)) }
                 continue
             }
             // A stretch of Chinese, Japanese or Thai is several words (5.9.1). Through 5.9 it was looked up as one.
@@ -683,9 +684,12 @@ actor SQLiteFullTextService {
     }
 
     /// One word as FTS5 is asked for it: quoted, its letters in a row where the index holds letters (`KeywordText`),
-    /// and in each way its digits can be written, so "CO2", "CO₂" and "CO_2" find each other (5.9.1).
-    nonisolated static func keywordTerm(_ word: String) -> String {
-        let forms = KeywordText.digitForms(word).map {
+    /// and in each way its digits can be written, so "CO2", "CO₂" and "CO_2" find each other (5.9.1). As it was typed too
+    /// where that is another way: "10^-3" stands in the index as it was imported, and so does "CO_2" until 5.9's rows
+    /// have been written again (`splitStoredText`).
+    nonisolated static func keywordTerm(_ word: String, typed: String? = nil) -> String {
+        let asTyped = typed.flatMap { $0 == word ? nil : [$0] } ?? []
+        let forms = (KeywordText.digitForms(word) + asTyped).map {
             "\"" + KeywordText.phrase($0).replacingOccurrences(of: "\"", with: "\"\"") + "\""
         }
         return forms.count == 1 ? forms[0] : "(" + forms.joined(separator: " OR ") + ")"

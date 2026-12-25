@@ -125,14 +125,19 @@ extension DocumentLibraryView {
     }
 
     /// Files another app handed over, already copied into the app. They get the same plan check
-    /// and import review as a picked or dropped file. When the plan has no room, the copies are
-    /// removed so they do not stay in the app's storage unimported. A file "Open in" handed over keeps its viewing copy.
+    /// and import review as a picked or dropped file. When the plan has no room they wait in the import panel, since a scan
+    /// has no other copy (`RAGService.keepUntilThereIsRoom`). A file "Open in" handed over has its viewing copy, which is
+    /// shown again at a later launch, so its copy here goes.
     @MainActor
     func importOpenedFiles(_ staged: [URL], into library: UUID? = nil, notAdded: [String] = []) {
         guard !staged.isEmpty else { return }
         guard entitlementStore.canAddDocument(currentCount: ragService.countedDocumentCount) else {
-            staged.forEach { try? FileManager.default.removeItem(at: $0) }
-            presentPlanSheet(for: .documentLimit)
+            let shownAgain = staged.filter { !ImportedFileStaging.viewingCopies(behind: [$0]).isEmpty }
+            let waiting = staged.filter { !shownAgain.contains($0) }
+            shownAgain.forEach { try? FileManager.default.removeItem(at: $0) }
+            ImportedFileStaging.release(waiting)
+            ragService.keepUntilThereIsRoom(waiting, containerId: library ?? libraryForNewFiles)
+            presentPlanSheet(for: waiting.isEmpty ? .documentLimit : .filesWaitingForRoom)
             return
         }
         reviewAndEnqueueDocuments(staged, into: library, notAdded: notAdded)
@@ -188,6 +193,8 @@ extension DocumentLibraryView {
         // What an earlier Add left of them, when the app closed before the queue had them or their import failed. With it
         // there, the same file came in as "Report-2.pdf". One a document or the queue uses stays.
         let leftBehind = files.compactMap { ImportedFileStaging.workspaceFile(madeFrom: $0) }
+        // One whose review never ended is still dated ahead, which keeps it (`removeUnusedCopies`).
+        ImportedFileStaging.release(leftBehind)
         await ragService.removeImportedCopies(of: leftBehind, after: nil)?.value
         let staged = await ImportedFileStaging.stageOpened(files)
         if !staged.failures.isEmpty {
@@ -220,7 +227,11 @@ extension DocumentLibraryView {
         guard !urls.isEmpty else { return }
         DSHaptics.drop()  // Files dropped/selected feedback
         ImportedFileStaging.release(urls)
-        ragService.enqueueDocuments(urls, containerId: library)
+        // An opened file that fails is shown again from its viewing copy.
+        let opened = zip(urls, ragService.enqueueDocuments(urls, containerId: library)).filter {
+            !ImportedFileStaging.viewingCopies(behind: [$0.0]).isEmpty
+        }
+        RAGService.importsWithAnotherCopy.formUnion(opened.map(\.1))
         Task { @MainActor in
             onboardingStore.markSamplesImported()
         }
@@ -438,8 +449,8 @@ extension DocumentLibraryView {
         }
         _ = await workspaceSyncService.reconfigureIfNeeded()
         workspaceSyncService.reload(containerService, ragService)
-        libraryMovedOffICloud = library.id
-        sharedWorkspaceRefreshMessage = outcome
+        // What became of a move is on the iCloud Sync card. A second start says here that it did nothing.
+        if workspaceSyncService.syncNotice?.contains(outcome) != true { sharedWorkspaceRefreshMessage = outcome }
     }
 
     /// Adds the libraries found in iCloud to this device, as many as the plan has room for.

@@ -24,6 +24,27 @@ nonisolated enum ChatAttachmentFiles {
         return holder.appendingPathComponent(safe.isEmpty ? "Document" : safe)
     }
 
+    /// Copies the files a person picked here. One that can't be added has a line with its name and the reason, as in
+    /// Documents. Through 5.9 it was left out with no word (found 2026-12-25).
+    static func copy(_ picked: [URL], in folder: URL = ChatAttachmentFiles.folder) -> ImportedFileStaging.Staged {
+        var staged = ImportedFileStaging.Staged()
+        for url in picked {
+            // The Mac's panel hands back the original's place, which a sandboxed app may read only in between these.
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let (file, name) = try AppSupportPaths.pickedFile(at: url)
+                let copy = try newURL(named: name, in: folder)
+                try FileManager.default.copyItem(at: file, to: copy)
+                staged.files.append(copy)
+            } catch {
+                Log.error("[ChatAttachmentFiles] Copy failed: \(error)", category: .ingestion)
+                staged.failures.append("\(url.lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+        return staged
+    }
+
     /// A photo's file name: the one it has in the photo library, or what it is and when, as a scan is named.
     static func photoName(suggested: String? = nil, now: Date = Date()) -> String {
         let forbidden = CharacterSet(charactersIn: "/\\:*?\"<>|\n\r\t")

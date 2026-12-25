@@ -98,6 +98,9 @@ private struct AreaNavigationTitle: ViewModifier {
             return window.isVisible || window.isMiniaturized || (window.tabGroup?.windows.count ?? 0) > 1
         }
 
+        /// Whether the person can see this window. One in the Dock or behind another tab is open and not on screen.
+        var isOnScreen: Bool { window?.isVisible == true }
+
         /// Whether another main window is on screen.
         var anotherWindowIsOnScreen: Bool {
             Self.all.allObjects.contains { $0 !== self && $0.window?.isVisible == true }
@@ -369,16 +372,17 @@ private struct AreaNavigationTitle: ViewModifier {
         /// As the iPhone's conversation list deletes one (`ThreadSidebarView`): the open one is replaced by a new one.
         private func delete(_ thread: EvidenceThread) {
             let containerId = containerService.activeContainerId
-            try? ragService.threadStore.deleteThread(id: thread.id, containerId: containerId)
+            let wasOpen = ragService.activeThreadId == thread.id
             let shown = commands.openThread ?? ragService.activeThreadId
             let isShownHere = shown == thread.id
-            if !isShownHere, ragService.activeThreadId == thread.id, let shown,
+            ragService.deleteConversation(thread.id, in: containerId)
+            if !isShownHere, wasOpen, let shown,
                 (try? ragService.threadStore.getThread(id: shown, containerId: containerId)) != nil
             {
                 // Another window's was deleted, and this one's becomes the library's open one again. Left on a new, empty
                 // conversation, the next launch opened that one (2026-12-24).
                 _ = ragService.loadThread(shown, for: containerId)
-            } else if isShownHere || ragService.activeThreadId == thread.id {
+            } else if isShownHere || wasOpen {
                 do {
                     try ragService.createNewThread(for: containerId)
                     // Also for a window on a New Chat with nothing asked in it, which has no file to load.

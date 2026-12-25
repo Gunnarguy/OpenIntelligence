@@ -144,7 +144,7 @@ extension WorkspaceSyncService {
             try await placeFile(of: document, as: id, from: sourcedDocument.sourceRoot, into: root, names: &names)
 
             let merged = existing.map { mergeDocument(primary: $0, secondary: document) } ?? document
-            if existing == nil { orderedIds.append(id) }
+            if existing?.id == nil { orderedIds.append(id) }
             byId[id] = merged
             if let key = documentDuplicateKey(for: merged) { duplicateKeyToId[key] = id }
             sourceToCanonical[document.id] = id
@@ -499,8 +499,10 @@ extension WorkspaceSyncService {
                         continue
                     }
                 }
-                let itemKey = ingestionDuplicateKey(for: item)
-                if let existingId = itemKeyToId[itemKey], let existingItem = itemsById[existingId] {
+                // A failed import kept until the person retries or discards it is its own device's, whose file can be the
+                // only copy. Joined with another device's row for the same file, it went when that one had ended.
+                let itemKey = RAGService.isSavedFailure(item) ? "failed:\(item.id.uuidString)" : ingestionDuplicateKey(for: item)
+                if let existingId = itemKeyToId[itemKey] ?? itemsById[item.id]?.id, let existingItem = itemsById[existingId] {
                     let preferred = preferredIngestionItem(primary: existingItem, secondary: item, now: now)
                     itemsById[existingId] = preferredIngestionItemMaterialized(primaryId: existingId, preferred: preferred)
                     contextById[existingId] = stateContextMap[preferred.id] ?? contextById[existingId] ?? .userInitiated
@@ -572,10 +574,9 @@ extension WorkspaceSyncService {
         // metadata query sees), and `updatedAt` plus the order of
         // tombstones that tie on `discardedAt` made the bytes differ each time, so the
         // identical-bytes check in `writeJSON` alone could not stop the rewrite.
-        if finalLocalQueue.isEmpty {
-            try? Self.coordinatedRemoveItem(at: localQueueURL)
-        } else if !Self.ingestionQueueStatesHoldTheSameWork(finalLocalQueue, localQueueOnDisk) {
-            try Self.writeJSON(finalLocalQueue, to: localQueueURL)
+        let nothingToWrite = finalLocalQueue.isEmpty && localQueueOnDisk?.isEmpty != false
+        if !nothingToWrite, !Self.ingestionQueueStatesHoldTheSameWork(finalLocalQueue, localQueueOnDisk) {
+            try writeQueue(finalLocalQueue, workedOutFrom: localQueueOnDisk, aliases: containerAliases, to: localQueueURL)
         }
 
         // Imports waiting in a library this device doesn't sync stay in iCloud's queue, unless it was deleted.
@@ -585,13 +586,27 @@ extension WorkspaceSyncService {
         }
         if let publishedQueue {
             if !Self.ingestionQueueStatesHoldTheSameWork(publishedQueue, sharedQueueOnDisk) {
-                try Self.writeJSON(publishedQueue, to: sharedQueueURL)
+                try writeQueue(publishedQueue, workedOutFrom: sharedQueueOnDisk, aliases: containerAliases, to: sharedQueueURL)
             }
         } else if let sharedQueueOnDisk, !sharedQueueOnDisk.isEmpty {
             // Emptied, not removed: every row in it is done, discarded, or of a deleted library.
-            try Self.writeJSON(
+            try writeQueue(
                 PersistedIngestionQueueStateRecord(items: [], contexts: [], tombstones: [], updatedAt: sharedQueueOnDisk.updatedAt),
-                to: sharedQueueURL)
+                workedOutFrom: sharedQueueOnDisk, aliases: containerAliases, to: sharedQueueURL)
+        }
+    }
+
+    /// Writes a queue worked out from an earlier read of the file. When the file says something else by now, as after a
+    /// file was added to the queue meanwhile, the two are joined, so that row isn't written away.
+    nonisolated private func writeQueue(
+        _ queue: PersistedIngestionQueueStateRecord, workedOutFrom read: PersistedIngestionQueueStateRecord?,
+        aliases: [UUID: UUID], to url: URL
+    ) throws {
+        try Self.coordinatedMergeData(at: url) { existing in
+            let there = try existing.map { try JSONDecoder().decode(PersistedIngestionQueueStateRecord.self, from: $0) }
+            guard let now = there, !Self.ingestionQueueStatesHoldTheSameWork(now, read) else { return try Self.sortedJSON(queue) }
+            return try Self.sortedJSON(
+                mergeIngestionQueue(shared: queue, local: applyingContainerAliases(to: now, aliases: aliases)))
         }
     }
 

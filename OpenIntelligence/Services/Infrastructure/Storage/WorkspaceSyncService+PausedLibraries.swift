@@ -26,6 +26,7 @@ extension WorkspaceSyncService {
         guard !syncing.isEmpty else { return [] }
         let ids = Set(syncing.map(\.id))
         changeSavedIds(Self.pausedLibraryIdsDefaultsKey) { $0.formUnion(ids.map(\.uuidString)) }
+        changeSavedIds(Self.copiesLeftInICloudDefaultsKey) { $0.formUnion(ids.map(\.uuidString)) }
         noteModeSetBySync(.localOnly, for: ids)
         try setSyncMode(.localOnly, of: ids, localRoot: localRoot)
         // A conversation deleted meanwhile isn't deleted from the other devices when sync is back, as a document isn't.
@@ -96,7 +97,7 @@ extension WorkspaceSyncService {
 
     /// What the App Store's answers so far say of a plan it doesn't show.
     nonisolated enum PlanEnd: String, Sendable {
-        /// It has a purchase of this account's that ran out or was refunded.
+        /// The purchase was refunded, and this account has no other that is good.
         case ended
         /// It showed none in two launches.
         case notShownTwice
@@ -107,6 +108,15 @@ extension WorkspaceSyncService {
     nonisolated private static let planEndDefaultsKey = "openIntelligence.workspaceSync.planEnd"
     nonisolated private static let planNotShownInLaunchDefaultsKey = "openIntelligence.workspaceSync.planNotShownInLaunch"
     nonisolated private static let thisLaunch = UUID().uuidString
+    /// Made once on each device, in a folder that backups leave out. A phone restored from a backup has the note of the
+    /// other phone's launch, and its own first launch counted as the second.
+    nonisolated private static let thisDevice: String = {
+        let file = URL.cachesDirectory.appendingPathComponent("plan-answers-device")
+        if let mark = try? String(contentsOf: file, encoding: .utf8), !mark.isEmpty { return mark }
+        let mark = UUID().uuidString
+        try? mark.write(to: file, atomically: true, encoding: .utf8)
+        return mark
+    }()
 
     nonisolated static func planEnd(defaults: UserDefaults) -> PlanEnd {
         defaults.string(forKey: planEndDefaultsKey).flatMap(PlanEnd.init(rawValue:)) ?? .unconfirmed
@@ -116,9 +126,10 @@ extension WorkspaceSyncService {
     /// features are what they were. Returns whether the paused libraries have to be looked at again.
     @discardableResult
     nonisolated static func notePlanAnswer(
-        hasPlan: Bool, endIsProven: Bool = false, launch: String? = nil, defaults: UserDefaults
+        hasPlan: Bool, endIsProven: Bool = false, launch: String? = nil, device: String? = nil, defaults: UserDefaults
     ) -> Bool {
-        let launch = launch ?? thisLaunch
+        let onThisDevice = (device ?? thisDevice) + "/"
+        let launch = onThisDevice + (launch ?? thisLaunch)
         guard !hasPlan else {
             defaults.removeObject(forKey: planEndDefaultsKey)
             defaults.removeObject(forKey: planNotShownInLaunchDefaultsKey)
@@ -127,7 +138,7 @@ extension WorkspaceSyncService {
         let before = planEnd(defaults: defaults)
         if endIsProven {
             defaults.set(PlanEnd.ended.rawValue, forKey: planEndDefaultsKey)
-        } else if let first = defaults.string(forKey: planNotShownInLaunchDefaultsKey) {
+        } else if let first = defaults.string(forKey: planNotShownInLaunchDefaultsKey), first.hasPrefix(onThisDevice) {
             if first != launch, before == .unconfirmed {
                 defaults.set(PlanEnd.notShownTwice.rawValue, forKey: planEndDefaultsKey)
             }
@@ -149,14 +160,14 @@ extension WorkspaceSyncService {
 
     nonisolated static func pausedMessage(_ names: [String]) -> String {
         names.count == 1
-            ? "Your plan ended, so \(listed(names)) stopped syncing. It's still on this device, and syncs again when the plan is back."
-            : "Your plan ended, so \(listed(names)) stopped syncing. They're still on this device, and sync again when the plan is back."
+            ? "Your plan ended, so \(listed(names)) stopped syncing. This device keeps what it has of it, and so does iCloud. It syncs again when the plan is back."
+            : "Your plan ended, so \(listed(names)) stopped syncing. This device keeps what it has of them, and so does iCloud. They sync again when the plan is back."
     }
 
     nonisolated static func pausedNoPlanShownMessage(_ names: [String]) -> String {
         names.count == 1
-            ? "The App Store shows no plan on this device right now, so \(listed(names)) stays on this device. It syncs again when the plan is back."
-            : "The App Store shows no plan on this device right now, so \(listed(names)) stay on this device. They sync again when the plan is back."
+            ? "The App Store shows no plan on this device right now, so \(listed(names)) stopped syncing. This device keeps what it has of it, and so does iCloud. It syncs again when the plan is back."
+            : "The App Store shows no plan on this device right now, so \(listed(names)) stopped syncing. This device keeps what it has of them, and so does iCloud. They sync again when the plan is back."
     }
 
     /// Why these libraries are paused, for the settings screens.
@@ -166,7 +177,7 @@ extension WorkspaceSyncService {
     }
 
     nonisolated static func resumedMessage(_ names: [String]) -> String {
-        "Your plan is back, so \(listed(names)) \(names.count == 1 ? "syncs" : "sync") with iCloud again."
+        "The App Store shows your plan again, so \(listed(names)) \(names.count == 1 ? "syncs" : "sync") with iCloud again."
     }
 
     nonisolated static func waitingIndexMessage(_ names: [String]) -> String? {
@@ -181,7 +192,7 @@ extension WorkspaceSyncService {
     }
 
     nonisolated static func leftInICloudMessage(_ names: [String]) -> String {
-        "Your plan has no room on this device for \(listed(names)), which \(names.count == 1 ? "is" : "are") still in iCloud."
+        "Your plan has no room on this device for \(listed(names)), which \(names.count == 1 ? "is" : "are") still in iCloud. To make room here, delete a library you don't need."
     }
 
     /// The lines not answered yet, as one text.
@@ -195,6 +206,10 @@ extension WorkspaceSyncService {
             case .paused: Self.pausedMessage(names)
             case .resumed: Self.resumedMessage(names)
             case .leftInICloud: Self.leftInICloudMessage(names)
+            case .keptLibraries: Self.keptLocalMessage(names) ?? ""
+            case .keptDocuments: Self.keptDocumentsMessage(names)
+            case .keptConversations: Self.keptConversationsMessage(names)
+            case .continuedConversations: Self.continuedConversationsMessage(names)
             }
         }
         return lines.isEmpty ? nil : lines.joined(separator: " ")
@@ -264,6 +279,8 @@ extension WorkspaceSyncService {
                 case .leftInICloud: now.libraries.removeAll { names[$0.id] != nil }
                 // Its text has the name in it.
                 case .moved: now.libraries.removeAll { names[$0.id] != $0.name }
+                // Not libraries: they stay until they're answered.
+                case .keptDocuments, .keptConversations, .continuedConversations: break
                 default:
                     now.libraries = notice.libraries.compactMap { library in
                         names[library.id].map { ICloudLibrary(id: library.id, name: $0) }
@@ -298,6 +315,14 @@ extension WorkspaceSyncService {
         if !findings.movedOffElsewhere.isEmpty {
             noteSync(.movedOffElsewhere, findings.movedOffElsewhere)
             // The list on screen is read again, or its next save puts iCloud Sync back.
+            observedWorkspaceChangeCount += 1
+        }
+        let kept: [(SyncNotice.Kind, [ICloudLibrary])] = [
+            (.keptLibraries, findings.keptLibraries), (.keptDocuments, findings.keptDocuments),
+            (.keptConversations, findings.keptConversations), (.continuedConversations, findings.continuedConversations),
+        ]
+        for (kind, items) in kept where !items.isEmpty {
+            noteSync(kind, items)
             observedWorkspaceChangeCount += 1
         }
         guard let left = findings.leftInICloud else { return }
