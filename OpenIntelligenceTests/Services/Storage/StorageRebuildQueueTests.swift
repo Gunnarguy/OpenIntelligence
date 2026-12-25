@@ -132,6 +132,9 @@ final class StorageRebuildQueueTests: XCTestCase {
             let folder = try checkpoint(naming: document, passages: before, in: library, engine: engine)
 
             engine.documents.removeAll { $0.id == document.id }
+            // Nor in the saved list, as an import that isn't done yet: a file that list names is kept.
+            let saved = try JSONDecoder().decode([Document].self, from: Data(contentsOf: engine.documentsStorageURL))
+            try JSONEncoder().encode(saved.filter { $0.id != document.id }).write(to: engine.documentsStorageURL, options: .atomic)
             engine.ingestionTaskUnwinding = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(400))
                 if arrives { engine.documents.append(document) }

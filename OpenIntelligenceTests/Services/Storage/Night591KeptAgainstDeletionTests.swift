@@ -299,6 +299,26 @@ final class Night591KeptAgainstDeletionTests: Night591SyncTestCase {
         }
     }
 
+    /// The two become one document, under iCloud's id. The pass gave the Mac's passage that id only in memory: the file kept
+    /// the old one, which no document has, and the app clears such passages away.
+    func testAFileAddedOnTwoDevicesHasItsPassagesOnBoth() async throws {
+        try await makeSyncedDevices()
+        let first = try await add("same.txt", hashed: true, to: papers, on: phone.root)
+        try await sync(phone)
+        let second = try await add("same.txt", hashed: true, to: papers, on: mac.root)
+        XCTAssertNotEqual(first.id, second.id)
+
+        try await sync(mac)
+        try await sync(phone)
+
+        for side in [iCloud, mac.root, phone.root] {
+            let name = side.lastPathComponent
+            XCTAssertEqual(documents(on: side).filter { $0.filename == "same.txt" }.map(\.id), [first.id], name)
+            let passages = try await passages(of: papers.id, on: side).allChunks()
+            XCTAssertEqual(passages.filter { $0.content == "same.txt" }.map(\.documentId), [first.id], name)
+        }
+    }
+
     // MARK: - A library
 
     /// 5.9 removed the library with a document no other device ever had.

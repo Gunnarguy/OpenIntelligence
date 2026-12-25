@@ -204,8 +204,8 @@ extension WorkspaceSyncService {
         }
 
         let localStamp = stamp(of: container.id, in: localRoot)
-        let localChunks = applyingDocumentAliases(
-            to: try await passages(of: container, in: localRoot), aliases: documentAliases)
+        let localOnDisk = try await passages(of: container, in: localRoot)
+        let localChunks = applyingDocumentAliases(to: localOnDisk, aliases: documentAliases)
 
         await ensureItemsAvailableLocally(vectorStoreArtifactURLs(for: container.id, in: sharedRoot))
 
@@ -219,8 +219,8 @@ extension WorkspaceSyncService {
         }
 
         let sharedStamp = stamp(of: container.id, in: sharedRoot)
-        let sharedChunks = applyingDocumentAliases(
-            to: try await passages(of: container, in: sharedRoot), aliases: documentAliases)
+        let sharedOnDisk = try await passages(of: container, in: sharedRoot)
+        let sharedChunks = applyingDocumentAliases(to: sharedOnDisk, aliases: documentAliases)
 
         let resolvedChunks = Self.mergeVectorChunks(
             shared: sharedChunks, local: localChunks, allowedDocumentIds: allowedDocumentIds)
@@ -346,14 +346,17 @@ extension WorkspaceSyncService {
         // comments record a past incident of exactly that shape. ~557k float comparisons for the
         // largest store here costs far less than the 4 MB write it avoids.
         //
+        // Compared with what the files hold, not with the passages under their new document ids. Through 5.9 a store whose
+        // passages only needed a new id was called current, and the document had none there (found 2026-12-25).
+        //
         // iCloud's copy is written first (5.9.1). Joined passages that only this device had are then in iCloud before this
         // device's own files are touched, and an app closed in between loses none of them.
         let localAlreadyCurrent =
             vectorStoreExists(for: container.id, in: localRoot)
-            ? vectorChunksAreIdentical(resolvedChunks, localChunks) : resolvedChunks.isEmpty
+            ? vectorChunksAreIdentical(resolvedChunks, localOnDisk) : resolvedChunks.isEmpty
         let sharedAlreadyCurrent =
             vectorStoreExists(for: container.id, in: sharedRoot)
-            ? vectorChunksAreIdentical(resolvedInICloud, sharedChunks) : resolvedInICloud.isEmpty
+            ? vectorChunksAreIdentical(resolvedInICloud, sharedOnDisk) : resolvedInICloud.isEmpty
 
         // An import that added a document to this library since the pass read it: written now, the store would lose that
         // document's passages (found 2026-12-25). Another device's index that arrived meanwhile is one more reason.

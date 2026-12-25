@@ -612,11 +612,18 @@ final class Night591OneQuestionEngineTests: XCTestCase {
         XCTAssertTrue(notTranslatedYet)
         XCTAssertTrue(engine.librariesNeedingIndexRebuild.contains(library))
         UserDefaults.standard.removeObject(forKey: Self.checkKey(library))
+        engine.clearSelfHealingSuppression(for: library)
         let refused = await engine.someVectorsAreAnotherModels(in: library, service: service)
+        engine.suppressSelfHealing(for: [library])
         XCTAssertTrue(refused, "an action searched a half-finished rebuild")
+        // The person stopped the app's repairs, so nothing would finish it: an action searches what there is.
+        let afterStop = await engine.someVectorsAreAnotherModels(in: library, service: service)
+        XCTAssertFalse(afterStop)
         // The app's one repair was tried and the person has the Rebuild button, so an action isn't refused for good.
         UserDefaults.standard.set("attempted|\(revision)", forKey: Self.checkKey(library))
+        engine.clearSelfHealingSuppression(for: library)
         let afterTheRepair = await engine.someVectorsAreAnotherModels(in: library, service: service)
+        engine.suppressSelfHealing(for: [library])
         XCTAssertFalse(afterTheRepair)
 
         // With no rebuild cut short, neither says anything.

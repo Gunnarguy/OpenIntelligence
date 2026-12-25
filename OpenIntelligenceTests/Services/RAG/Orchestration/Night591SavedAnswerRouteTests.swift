@@ -155,7 +155,8 @@ final class Night591SavedAnswerRouteTests: XCTestCase {
 
     /// A question asked while search is being set up waits first. On-Device picked during the wait is what it runs with,
     /// for a question that names no route and for the chat's, which names one. The wait is a stand-in that makes the
-    /// pick, so the real reranker isn't loaded.
+    /// pick, so the real reranker isn't loaded. Only a library with a passage in it waits, and the stand-in takes that
+    /// passage out again, so the greeting is still one model call and no search.
     func testOnDevicePickedWhileTheQuestionWaitsIsApplied() async throws {
         let empty = try makeEmptyLibrary()
         let setup = RerankerSetupStatus.shared
@@ -177,9 +178,15 @@ final class Night591SavedAnswerRouteTests: XCTestCase {
             let engine = RAGService(llmService: model)
             var waited = false
             let pickKey = pick
+            let store = try await engine.dbForContainer(empty.id)
+            let passage = DocumentChunk(
+                documentId: UUID(), content: "A note", embedding: [Float](repeating: 0.05, count: empty.embeddingDim),
+                metadata: ChunkMetadata(chunkIndex: 0))
+            try await store.storeBatch(chunks: [passage])
             setup.waitUntilReady = {
                 waited = true
                 UserDefaults.standard.set(FoundationModelPreference.core3B.rawValue, forKey: pickKey)
+                try? await store.deleteChunks(forDocument: passage.documentId)
             }
             setup.setPreparing(true)
             _ = try await within(Self.answerLimit) {

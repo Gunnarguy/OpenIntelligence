@@ -105,6 +105,12 @@ final class Night591UnreadableIndexTests: XCTestCase {
         try await engine.dbForContainer(library).chunkCount(forDocument: document.id)
     }
 
+    /// Without the overview, which is stored a moment after the import is done.
+    private func passagesOfItsText(_ document: Document) async throws -> Set<UUID> {
+        let all = try await engine.dbForContainer(library).allChunks()
+        return Set(all.filter { $0.documentId == document.id && $0.metadata.chunkIndex >= 0 }.map(\.id))
+    }
+
     /// Cuts the vectors file short, so its size no longer fits the list of passages.
     private func damageTheFiles() throws {
         let vectors = try XCTUnwrap(files.first { $0.lastPathComponent.hasSuffix("_vectors.bin") })
@@ -325,7 +331,8 @@ final class Night591UnreadableIndexTests: XCTestCase {
     func testALargePDFsRebuildCutShortLeavesTheDocumentAsItWas() async throws {
         let document = try await openLibraryWithANote(parts: 4)
         let text = await SQLiteFullTextService.shared.retrieve(for: document.id)
-        let before = try await passages(of: document)
+        let before = try await passagesOfItsText(document)
+        XCTAssertGreaterThan(before.count, 1)
         let url = try pdf(pages: 45)
         defer { try? FileManager.default.removeItem(at: url) }
         let container = try XCTUnwrap(engine.containerService.containers.first { $0.id == library })
@@ -348,7 +355,7 @@ final class Night591UnreadableIndexTests: XCTestCase {
         }
         cutShort.cancel()
         if case .success = await cutShort.result { throw XCTSkip("it ended before it could be stopped") }
-        let after = try await passages(of: document)
+        let after = try await passagesOfItsText(document)
         XCTAssertEqual(after, before)
         let kept = await SQLiteFullTextService.shared.retrieve(for: document.id)
         XCTAssertEqual(kept, text)
