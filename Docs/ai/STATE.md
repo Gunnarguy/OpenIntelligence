@@ -2,7 +2,7 @@
 
 Updated: 2026-12-24 (whole-app audit and a wording pass; the app changes are in this working tree, uncommitted on purpose)
 Branch/worktree: `main`, primary checkout
-Last verified commit: 8c47d287
+Last verified commit: 37a5e8b3
 
 ## Objective
 
@@ -36,14 +36,14 @@ Two requests of 2026-12-24, both finished except for what needs his word:
 - **Wording, documentation:** README, What's New, Release Notes, the changelogs, the technical pages, the study guide, the
   course, the issue templates and the agent pages were checked against 5.9's code and reworded. Old wrong statements moved
   word for word to a `## Corrections` section or to `Docs/Archive/*_corrections_through_2026-12-24.md`. Dated records (`Docs/Archive`, `Docs/AuditArtifacts`, `Docs/AUDIT`, `Docs/Research`, `BenchmarkRuns`) were left as records.
-- **Commits not pushed:** 4cb84df0, 3d823136, ff0cdfc8, fb16b601, 8c47d287 and the one that holds this file.
+- **Pushed at his word, 2026-12-24:** the documentation commits 4cb84df0 through 37a5e8b3.
 - **Kept back with the app code, because they describe it:** `Docs/ai/codemap/`, `scripts/privacy_policy.py`, the
   passages of `Docs/INGESTION_PIPELINE.md` marked "against the working tree" and one in `Docs/BILLING_AND_LIMITS.md`. 21 of the codemap's 46 slices are
   stamped. The other 25 list files that changed after the slice was read, so read the changes before stamping them.
-- **Prepared and waiting for his yes:** the push, a new GitHub description, and new text for 12 of the 16 GitHub releases
-  (`~/OpenIntelligence-Backups/2026-12-24-tidy/github/`).
+- **GitHub page, updated at his word, 2026-12-24:** the description and the text of 12 of the 16 releases, each compared with
+  its draft afterwards. The old texts are in `~/OpenIntelligence-Backups/2026-12-24-tidy/github/live-before-push/`.
 - **Approvals he gave (question card, 2026-12-24):** "Fix everything proven"; `RAGAppIntents.swift`, the
-  `WorkspaceSyncService` files and `ChatMessage.swift` when a proven fix needs them; doc commits not pushed.
+  `WorkspaceSyncService` files and `ChatMessage.swift` when a proven fix needs them. He approved the push later that day.
 - **A crash report on 5.9, answered 2026-12-22:** iPhone 11 Pro without Apple Intelligence, `0x8BADF00D` scene-update
   watchdog in the background. Notion row 43e49a74d54f816b8debc2d04f061160 has the evidence and the next step.
 
@@ -112,10 +112,9 @@ Two requests of 2026-12-24, both finished except for what needs his word:
 
 ## Exact Next Action
 
-1. If he hasn't answered yet: ask whether to push the documentation commits and update the GitHub page.
-2. Ask him for the decisions in `NEEDS-YOUR-WORD.md`, in the file's order.
-3. Then build the working tree to his iPhone and a Mac copy, and re-measure the benchmark sets (`measure-answers` skill).
-4. Then continue `STILL-OPEN.md` from the top.
+1. Ask him for the decisions in `NEEDS-YOUR-WORD.md`, in the file's order.
+2. Then build the working tree to his iPhone and a Mac copy, and re-measure the benchmark sets (`measure-answers` skill).
+3. Then continue `STILL-OPEN.md` from the top.
 
 Older follow-ups, each in a fresh session: website copy (`site-release`), release posts (`post-desk`), and the iPad
 scanned-PDF fix, which closes when a long scanned PDF on an 8 GB iPad finishes after leaving the app partway (Notion row
