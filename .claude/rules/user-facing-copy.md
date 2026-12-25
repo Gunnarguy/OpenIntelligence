@@ -52,7 +52,7 @@ Notion roadmap row titles are published on the public roadmap page. A row title 
 unmeasured figure ships that figure to everyone. Correct historical entries in place with a dated
 note rather than deleting them, so the record shows what was claimed and when it was withdrawn.
 
-## One structure, every release — the drift this fixes
+## One structure, every release, and the drift this fixes
 
 **The reference is `Docs/Release/APP_STORE_METADATA_HISTORY.md`.** It holds every version of the App Store copy this
 repository has pushed since 2.1.1, per platform, with the commit and the date it went live. Read
@@ -71,7 +71,7 @@ Past releases used at least three different shapes for the same information: `v4
 `### Section` headings with `*   ` (asterisk, three spaces) bullets; `v4.7`/`v4.6` used no section
 headings at all, just a flat list of `**Bold Label:** explanation` bullets; spacing between the
 intro paragraph and the first heading, and between sections, was inconsistent release to release and
-sometimes missing entirely. None of that was a deliberate choice — it drifted because each release
+sometimes missing entirely. None of that was a deliberate choice. It drifted because each release
 was written without looking at the last one. `v5.0` is the reference shape; match it exactly:
 
 ```
@@ -90,11 +90,11 @@ One or two sentences of plain prose: what this release is about, no bullets, no 
 - Bullet marker is always `-`, never `*` and never a bare bold label with no leading hyphen.
 - Section names are short nouns (`Speed`, `Libraries`, `Answers`, `Settings`) or `Your <thing>` when
   the section is specifically about the user's own content (`Your Documents`, `Your Sample
-  Documents`) — both forms are correct, pick whichever fits the section, but don't invent a third
+  Documents`). Both forms are correct, so pick whichever fits the section, but don't invent a third
   shape.
 - Exactly one blank line: after the intro paragraph, before each `###` heading, and after the last
   bullet of a section. Never a double blank line, never zero.
 - This governs new releases going forward. Past releases (`v4.9` and earlier) are not being
-  retroactively reformatted — that would rewrite published history for no reader benefit — but if a
+  retroactively reformatted, because that would rewrite published history for no reader benefit, but if a
   past release needs a correction anyway, bring its touched section in line with this shape at the
   same time.

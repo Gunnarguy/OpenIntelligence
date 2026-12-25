@@ -1,69 +1,143 @@
 # Audio edition of the study guide
 
-> **Corrected 2026-09-29** against the code, in the five passes, `STUDY_GUIDE_AUDIO_FULL.txt` and
-> word bank files 00, 06, 08, 10, 13, 15, 16 and 18. Private Cloud Compute has shipped since 5.2 on 2026-09-10 and
-> is no longer called dormant. The fusion weights are 0.50 and 0.50 on a default library's first pass, not 0.7 and 0.3; in
-> Standard a weak-retrieval cascade and a keyword retry lean keyword, the retry at 0.3 and 0.7.
-> The GPU profile does gate Metal vector search: only Performance and Maximum use it. Citations
-> carry a chunk, its page and a quote, not byte or character offsets. The consent sheet shows how
-> much would be sent and why, not exactly what, and after Always Allow it stops asking. Embedding concurrency reaches 128 on a Mac, not 64.
-> Adaptive generation profiles are opt-in, not dormant, and for lookup answers a source-only check can
-> run two more on-device sessions, one drafting claims and one rating them, whose result can replace
-> the answer; no pass says there are only two generative stages. Pass 4 no longer says generation always runs: the extractor answers
-> value questions whose best span clears the precision lock. Audio rendered before this date says the
-> old facts.
-> `[evidence_level: code_verified, confidence: high, evidence_source: Docs/STUDY_GUIDE.md header note and the lines it cites]`
->
-> **Corrected 2026-10-20 against the working tree (`b868fc0` plus the 5.7 work in progress)**, in passes 1 to 5 and
-> `STUDY_GUIDE_AUDIO_FULL.txt`, which is still the five passes joined. The wrong sentences were rewritten in place, in
-> the passes' spoken style. Deep Think's chain reads windows cut from one search, at most eight rounds on every device,
-> and searches again only in research rounds after the chain. Maximum's own loop never searches again. Planner
-> escalation is off while Apple's model writes the answers, and a lookup can be answered by the extractor before any
-> round. Deep Think takes its numbers from the device, not from the four named profiles. The gates label the answer,
-> leave its words alone (the claims Gate B could not support drop off the fact-check list), and run on no Deep Think
-> or Maximum answer in the shipped 5.6. Under the default hybrid setting only
-> the write-ups can reach Private Cloud Compute, and with it picked in the model picker the rounds can go too. The
-> evidence budget is worked out per question, not fixed at 3,200. MMR's lambda is the library's in every mode. HyDE runs
-> in no mode. The agentic step cooldown and minimal mode's limit on agentic steps are read by nothing, and the
-> optimizer's own step cooldown delays only Standard's answer. No plan is deterministic in this build, and one would
-> still let the model write. A second review that evening added the planning call every question gets, the research
-> retries (at most two), the ultra tier's chips, the cloud window the app assumes, the lookup's lead passage and the
-> rule that neither loop reads heat, memory, the battery or Low Power Mode. The Speech Analyzer branch, dormant through 5.6, runs first from 5.7. The word count below
-> was 12,043 before this pass, and the full file is now 14,837 words by `wc -w`, about 99 minutes at 150 words a
-> minute. Audio rendered before this date
-> says the old facts. In `Reference_word_bank/`, file 11 had its opening paragraphs rewritten, and files 00 (both),
-> 02, 07, 08, 09, 10, 11, 12, 15, 16 and 18 gained a spoken sentence, "Corrected on 20 October 2026", after the lines
-> that were wrong. Sentences nine and eleven of the twelve were rewritten in place. Files 01, 03 to 06, 13 and 14 were
-> searched for the same claims and not otherwise re-read.
-> `[evidence_level: code_verified, confidence: high, evidence_source: Docs/CANONICAL_OPENINTELLIGENCE_SOURCE_OF_TRUTH.md section 19 and the file:line tags it cites]`
+> **These texts describe version 5.9, checked 2026-12-24.** That day the parts that changed between 5.4 and 5.9 were
+> read again in 5.9's source and corrected in all five passes, `STUDY_GUIDE_AUDIO_FULL.txt` and the word bank: the
+> embedding model, the reranker, speech, large files, the Compute Profile and the device numbers, the model's window,
+> packing, the rounds behind Deep Think and Maximum, the checks, and what a citation does when you tap it. The word bank
+> entries that no release changed were not read again. This was reading the code and the text. Nothing was run on a
+> device, and nobody listened to the result. Audio rendered before this date says the old facts. What the texts said
+> before is under Corrections, at the end.
+> `[evidence_level: code_verified, confidence: high, evidence_source: tag v5.9.0]`
 
 Plain text written to be read aloud by a text-to-speech app such as ElevenLabs Reader. No tables,
 no file paths or line numbers, identifiers spoken as words, abbreviations spelled out, and a pause
 cue before every quiz answer.
 
-## The course: five passes, about 75 to 90 minutes
+## The course: five passes, about 100 minutes
 
 Each pass tells the whole machine end to end, one level deeper than the last. Stop after any pass
 and you have a complete picture at that depth.
 
 | Pass | File | Voice | About |
 |---|---|---|---|
-| 1 | `PASS_1_The_story.txt` | Explained like you're five, one analogy carried all the way through, no technical words | 11 min |
-| 2 | `PASS_2_The_beginner_tour.txt` | The same route with the real names of every part and why each exists | 18 min |
-| 3 | `PASS_3_The_engineer_to_a_newcomer.txt` | The numbers, the decisions, where it runs, what each stage drops | 24 min |
-| 4 | `PASS_4_The_researcher_to_an_expert.txt` | Formulas, exact thresholds, loop internals, dormant paths, corrections to the earlier documents | 18 min |
-| 5 | `PASS_5_Tie_it_together.txt` | The thread through all of it, the three spoken versions, a ten-question self-test | 9 min |
+| 1 | `PASS_1_The_story.txt` | Explained like you're five, one analogy carried all the way through, no technical words | 12 min |
+| 2 | `PASS_2_The_beginner_tour.txt` | The same route with the real names of every part and why each exists | 22 min |
+| 3 | `PASS_3_The_engineer_to_a_newcomer.txt` | The numbers, the decisions, where it runs, what each stage drops | 32 min |
+| 4 | `PASS_4_The_researcher_to_an_expert.txt` | Formulas, exact thresholds, loop internals, dormant paths, corrections to the earlier documents | 26 min |
+| 5 | `PASS_5_Tie_it_together.txt` | The thread through all of it, the three spoken versions, a ten-question self-test | 10 min |
 
-`STUDY_GUIDE_AUDIO_FULL.txt` is the five passes in one paste: 12,043 words, about 80 minutes at 150 words a minute.
+`STUDY_GUIDE_AUDIO_FULL.txt` is the five passes in one paste: 15,492 words by `wc -w`, about 103 minutes at 150 words a minute.
 
 ## The reference: the word bank, not for listening end to end
 
 `Reference_word_bank/` holds the 612-concept word bank read aloud, one file per module (00 to 16),
 plus the introduction and the drills from the first audio edition. It is a dictionary. Use it to
-look up a term you heard in a pass, not as a listening path; end to end it is three and a half
+look up a term you heard in a pass, not as a listening path; end to end it is about 4
 hours of definitions, which is what the first edition was and why it was replaced.
 
-Every number in the passes was read from source and is cited with its line in
-`Docs/Engineering/FULL_SYSTEM_TRACE.md`, except the 2026-09-29 corrections, which were read from the
-code; the trace was corrected the same day. `Docs/STUDY_GUIDE.md` is the written course with the
+Every number in the passes was read from the source. `Docs/Engineering/FULL_SYSTEM_TRACE.md` gives the line for most of
+them; the ones corrected on 2026-09-29 and later were read from the code itself. `Docs/STUDY_GUIDE.md` is the written course with the
 same content plus the full word bank, checklists and quizzes; it wins where the two differ.
+
+## Corrections
+
+What the texts said before, word for word, newest first. The files themselves hold the corrected version.
+
+- **2026-12-24, pass 1, the building.** Nothing you put in it ever leaves the building unless you personally carry it out the door. That is the first and most important thing about this app. Everything happens inside the building.
+- **2026-12-24, pass 1, tables.** And the library never cuts a table in half, for the reason we just talked about.
+- **2026-12-24, pass 1, the desk.** The desk is small. It only fits so many cards, and that limit is real and fixed. So the librarian arranges the strongest cards first and last, because the writer, like all of us, pays less attention to the middle of a pile.
+- **2026-12-24, pass 1, when the outside room is used.** But sometimes the pile is too big for this desk, or the question is genuinely hard.
+- **2026-12-24, pass 1, the fact-checker and the slow answers.** For the slow, many-round answers, the fact-checker only started reading them in the newest version of the app.
+- **2026-12-24, pass 1, the final say.** And that is why the fact-checker exists and has the final say.
+- **2026-12-24, pass 1, the last word.** a fact-checker with the last word, and one outside room you must approve.
+- **2026-12-24, pass 2, the generative stages.** In Standard there are two generative stages: rewriting your question, which happens only when the question is unclear and never for a lookup, and writing the answer. Before either, every question gets a short planning call to the model on the phone, which suggests searches and says whether documents are needed at all.
+- **2026-12-24, pass 2, how tables are read.** A separate pass reads tables as rows and columns so that a number keeps its column heading.
+- **2026-12-24, pass 2, speech.** Audio and video are transcribed by Apple's speech recogniser, with on-device recognition required, so the audio never leaves the phone.
+- **2026-12-24, pass 2, tables.** Tables and lists are kept whole. And each chunk
+- **2026-12-24, pass 2, the embedding model.** The model is a small one that runs on the device.
+- **2026-12-24, pass 2, the extras and when the import is complete.** On top of the two indexes, the app derives a few extra things: a one-paragraph summary of each document, so a question like summarise this can be answered from summaries rather than from forty similar chunks; and a list of names and entities, so a question about a specific name can be expanded to every chunk that mentions it. Corrected on 20 October 2026: the entity list is never filled in this build, so nothing expands through it, and the summaries are what runs. When both indexes are written and saved, the item is complete.
+- **2026-12-24, pass 2, the M M R history.** The balance it strikes comes from the library's own setting, not from the mode, and in the shipped five point six it was handed no coordinates, so it removed nothing. From five point seven it works.
+- **2026-12-24, pass 2, the desk.** The language model on the device has a fixed window of about four thousand tokens, and every token spent on evidence is one not available for the answer. So there is a budget. The app subtracts the instructions, the question, a safety margin and the space reserved for the answer, and fills what is left with the best chunks, strongest first and last. Chunks that do not fit are set aside and recorded, so the diagnostics can show you what was left out. Corrected on 20 October 2026: the window is the one the device reports, four thousand and ninety-six tokens on the owner's iPhone and eight thousand one hundred and ninety-two on his Mac, and when the hybrid route can reach Private Cloud Compute the first pass is sized for the larger cloud window the app assumes. Strongest first and last is the order for every question except a lookup and a procedure. A lookup's best passage goes first, and from five point seven whole, up to three fifths of the budget, and then the sentences that match the question.
+- **2026-12-24, pass 2, the typed answer.** The answer is not free text. It is a structured answer: a list of claims, each with the identifiers of the chunks that support it. That structure is what makes the next step possible. Corrected on 20 October 2026: the typed answer is used only when the request fits about three thousand six hundred tokens, and otherwise the answer streams as plain text.
+- **2026-12-24, pass 2, Gate B.** Gate B asks whether every claim cites evidence.
+- **2026-12-24, pass 2, the gates on Deep Think and Maximum.** Deep Think and Maximum answers get no gates in the shipped five point six, and from five point seven the gates only label them, verified only when all nine pass.
+- **2026-12-24, pass 2, what a citation does.** A typed answer with citations that point to the exact chunk in the source, with its page and a short quote.
+- **2026-12-24, pass 2, the last step.** Only then, if parts of the question are still open, does it search again, with a three-minute timer.
+- **2026-12-24, pass 2, the G P U.** The app can explicitly use the G P U for one thing: comparing your question's coordinates against a very large library, using a small program called a Metal kernel. It does that when the library has a thousand or more chunks and the G P U profile is set to performance or maximum.
+- **2026-12-24, pass 3, where the numbers come from.** Every number I say here was read from the source and is written down with its line in the full system trace document, so you can check any of them.
+- **2026-12-24, pass 3, the reranker at launch.** The only model load at launch is the reranker, and that runs in a detached task with all compute units permitted.
+- **2026-12-24, pass 3, the idle timer.** Two timers matter. Workspace changes are debounced two seconds before a sync pass. And there is a known defect: a timer in the workspace sync service fires every one point six eight seconds while the app is idle, because a container's orphaned state never resolves. It used to reload every vector store on every tick, which produced nearly three thousand loads in under three minutes of sitting still. The router now compares an on-disk signature first, so the tick is cheap. The tick itself is still there. That is the open item in the state file.
+- **2026-12-24, pass 3, large files.** Files over five hundred megabytes that cannot be streamed are rejected outright, because loading them into a string would take up to two gigabytes.
+- **2026-12-24, pass 3, the scan resolution.** Pages are rendered at three hundred and sixty D P I, which is the point size times five.
+- **2026-12-24, pass 3, which request does O C R.** O C R is V N Recognize Text Request, accurate level, language correction on, and the recognition languages narrowed to the ones detected for this document. The structure pass is a different request, Recognize Documents Request, which reads rows and columns, and it runs at half resolution unless the page is flagged high risk.
+- **2026-12-24, pass 3, speech.** Audio is transcribed by S F Speech Recognizer with on-device recognition required, in segments of at most ten minutes. There is a newer Speech Analyzer code path in the source. It never compiles. It is behind a can-import check for a module that does not exist, and it calls an A P I shape the S D K does not declare. Every build takes the legacy path. That is a finding from this week, and it is the kind of thing you should expect to find in a codebase this size: a branch that looks live and is dead.
+- **2026-12-24, pass 3, the embedding model.** Embedding. The default provider is Core M L with a Mini L M model producing three hundred and eighty-four dimensions. On i O S twenty-seven and mac O S twenty-seven, a Core A I provider becomes the default, loading the same model through Apple's newer compilation path; saved Core M L defaults are migrated to it automatically. Same vector space, same width. One inference is: tokenise, fill three pre-allocated input arrays of length five hundred and twelve, run prediction, mean-pool the token states under the attention mask, and L two normalise.
+- **2026-12-24, pass 3, the compute units.** Which processor? The Core M L path sets compute units from the user's G P U execution profile. Efficiency and Balanced request C P U plus Neural Engine, deliberately excluding the G P U because the Neural Engine is the efficient unit for this. Performance and Maximum request all units. Core M L then places each layer. Until late August, Maximum requested C P U plus G P U, which excluded the Neural Engine and made the top profile slower than the one below it. The Core A I path exposes no placement control at all.
+- **2026-12-24, pass 3, the order after storing.** Then vocabulary and entity learning, then the optional document summary, one model call, then a second persist, then content tags.
+- **2026-12-24, pass 3, steps one and two.** Step one, optional model-driven query understanding if rewriting is enabled, then corpus-aware expansion and intent classification. Step two, the query is embedded with the same provider; a semantic cache hit skips this.
+- **2026-12-24, pass 3, the profile names, vector search.** the G P U profile is performance or maximum, and a Metal device
+- **2026-12-24, pass 3, the profile names, vector search, second mention.** the user's G P U profile does gate this path, so on the default balanced profile vector search
+- **2026-12-24, pass 3, the reranker.** Step four, rerank. The reranker is a Core M L cross-encoder loaded with all compute units and low-precision G P U accumulation allowed. Query and passage are tokenised together to five hundred and twelve tokens and scored concurrently in a task group. It is called with top K times three and trimmed to that.
+- **2026-12-24, pass 3, the M M R lambda.** Step four point five, M M R with lambda zero point six zero, zero point five five, zero point five zero by mode;
+- **2026-12-24, pass 3, contextual compression.** Then optional contextual compression, followed by a one-second sleep to let the Foundation Models rate budget recover.
+- **2026-12-24, pass 3, the window.** Start from the window the device reports: four thousand and ninety-six tokens on the owner's iPhone and eight thousand one hundred and ninety-two on his Mac.
+- **2026-12-24, pass 3, the measured budget.** On that iPhone it came to three thousand one hundred and ninety tokens, about four thousand four hundred and seventy characters.
+- **2026-12-24, pass 3, the advanced route.** There is an advanced on-device route in the code; it executes the default model, because the S D K exposes no advanced model, and it corrects the telemetry so no one is told a tier ran that did not.
+- **2026-12-24, pass 3, the margin.** a margin of zero point zero three between the top two scores, though Gate A now reads the top score alone and nothing checks the margin,
+- **2026-12-24, pass 3, the gates on Deep Think and Maximum.** Deep Think and Maximum answers get no gates in the shipped five point six, and from five point seven the gates only label them: verified only when all nine pass,
+- **2026-12-24, pass 3, the Deep Think numbers.** Deep Think takes its numbers from the device instead: five steps and zero point eight five on an A seventeen Pro, eight and zero point nine on an A eighteen, ten and zero point nine two on an A nineteen, and on the ultra tier twelve steps for each sixteen gigabytes of memory, never fewer than twelve and at most thirty-two, with zero point nine five. The ultra tier is a Mac with an M one Ultra or an M two or later, an iPad Pro with an M two or later, and an iPhone with an A twenty or later.
+- **2026-12-24, pass 3, passages in a window.** four passages a window on a four thousand and ninety-six token window, so it never searches again.
+- **2026-12-24, pass 3, the number of windows.** and fewer when the windows run out: five for twenty passages.
+- **2026-12-24, pass 3, what extraction drops.** Extraction drops files over five hundred megabytes, duplicates,
+- **2026-12-24, pass 3, what verification drops.** Verification removes uncited and ungrounded claims.
+- **2026-12-24, pass 3, the device numbers.** From the tier and memory it derives everything else: agentic step concurrency from three to thirty-two, step cooldown from one hundred milliseconds to zero, vector batch size from one hundred and twenty-eight to sixteen thousand three hundred and eighty-four, embedding batch from eight to five hundred and twelve, Vision concurrency from two to sixty-four, P D F render concurrency from one to sixty-four capped by a per-page memory estimate, and embedding concurrency from two to one hundred and twenty-eight. The first two are never applied: the step concurrency is only printed in a diagnostic summary, and nothing calls that agentic step cooldown. A different cooldown, the pipeline optimiser's, does run: before each Standard answer it waits two hundred milliseconds on an A seventeen Pro, down to none on the ultra tier, and longer when memory is critically low or the phone is critically hot.
+- **2026-12-24, pass 3, the profile.** The user's G P U execution profile sits on top: efficiency, balanced, performance, maximum. It sets the Core M L compute units for the query-side models and the ingestion embedder, whether Metal may be used for the M M R matrix and for vector search, and the concurrency ceilings. Only performance and maximum let either one use Metal.
+- **2026-12-24, pass 3, the list of places.** the embedding model, the reranker, the Y O L O detector, the region detector, the document classifier, and a dormant extractive Q A model, all through Core M L compute units.
+- **2026-12-24, pass 4, the M M R history.** The per-mode values zero point six zero, zero point five five and zero point five zero are defined and read by nothing. In the shipped five point six the call passed no stored vectors, so every pair measured zero alike, and from five point seven it passes them.
+- **2026-12-24, pass 4, the context size.** The context size is read from the system model at runtime on i O S twenty-six and later, with four thousand and ninety-six as the fallback,
+- **2026-12-24, pass 4, the tie-break.** Ties are broken deterministically by chunk identifier,
+- **2026-12-24, pass 4, the rerank counts.** Rerank over K times three, keep K times three.
+- **2026-12-24, pass 4, compression in the flow.** Parent, sibling and cross-reference expansion. Compression. Budget trim.
+- **2026-12-24, pass 4, the reranker.** A cross-encoder Core M L model with its own Rust-backed tokenizer. Pairs are encoded to a maximum length of five hundred and twelve. Prediction is called per pair inside a task group, on the basis that the Core M L prediction call is thread-safe with internal synchronisation. Compute units all, low-precision accumulation on G P U allowed. Loaded once at engine initialisation in a detached task; if the load fails, rerank is skipped and heuristic scoring applies. The model file is the re-ranker model package in the app's M L models directory. The architecture name is not stated in code; the word bank calls it Tiny BERT and that name was not verified here.
+- **2026-12-24, pass 4, Gate A.** Gate A, retrieval confidence: top rerank score at least tau, and top-one minus top-two margin at least mu.
+- **2026-12-24, pass 4, mu and Gate B.** Mu zero point zero three. Gate B, every claim cites at least one evidence identifier.
+- **2026-12-24, pass 4, Gate I.** Gate I, domain isolation, applied before synthesis.
+- **2026-12-24, pass 4, the note on the gates.** Corrected on 20 October 2026: Gate A now reads the top score alone, and the margin is checked by nothing. Gate I runs with the others, after the answer is written. The mode-level thresholds decide only Standard's abstention. From five point seven Deep Think and Maximum answers are labelled verified only when all nine gates pass, with tau raised to zero point four five and zero point five zero and the grounding floor to zero point five two five and zero point five five.
+- **2026-12-24, pass 4, the planner.** Target deterministic when a rule-based extractor can answer. Target Private Cloud Compute when capability dot can use P C C, and constraints dot network available, and constraints dot is foreground interactive or constraints dot consent granted, and not local budget dot fits or complexity requests P C C. Reason recorded as local context exceeded or complex synthesis. Otherwise on device, with reason network unavailable, consent unavailable, or local context fits. Fallback target on device for every cloud plan. Corrected on 20 October 2026: the hybrid cloud rung also needs P C C budget dot fits, measured on the prompt and evidence before minimising, and complexity means a Deep Think or Maximum answer from more than one document. A rung before it sends the answer to Private Cloud Compute when the picker requires it and P C C is usable. No caller asks for exact extraction, so no plan is deterministic.
+- **2026-12-24, pass 4, the name of the cloud check.** the cloud is allowed, and is P C C available returns true. Is P C C available requires
+- **2026-12-24, pass 4, the Deep Think configuration.** Deep Think takes the device's configuration: baseline five steps, twenty thousand tokens, zero point eight five, zero point three five. Enhanced eight, thirty-two thousand, zero point nine, zero point four. Advanced ten, forty thousand, zero point nine two, zero point four five. Ultra advanced twelve steps and fifty-six thousand tokens for each sixteen gigabytes of memory, never fewer than twelve and fifty-six thousand, at most thirty-two and one hundred and twenty-eight thousand, zero point nine five, zero point five.
+- **2026-12-24, pass 4, the early stop.** The early stop needs confidence at the device's target,
+- **2026-12-24, pass 4, the stride.** Rotating contexts of routed chunks with stride equal to chunks per session; the earlier stride of half that, described as fifty percent overlap for continuity, is gone.
+- **2026-12-24, pass 4, multi-chain.** Multi-chain reasoning has no caller.
+- **2026-12-24, pass 4, the agentic step cooldown.** Agentic step cooldown one hundred milliseconds on baseline down to zero on ultra advanced, though nothing calls it, and minimal mode's zero agentic steps is read by nothing,
+- **2026-12-24, pass 4, TOPS.** TOPS are looked up per chip: thirty-five for A seventeen Pro, thirty-five and thirty-eight for A eighteen and A eighteen Pro, thirty-eight for every M four, forty-five for every M five. A new Mac was once tiered as M three era because the lookup did not know M five; fixed late August.
+- **2026-12-24, pass 4, the compute units.** Compute units by profile. Query-side models: efficiency and balanced C P U and Neural Engine; performance and maximum all. Ingestion embedder: efficiency C P U and Neural Engine; balanced, performance, maximum all. The historical maximum returned C P U and G P U on both, excluding the Neural Engine.
+- **2026-12-24, pass 4, the profile names, the G P U gate.** is true only on the performance and maximum profiles,
+- **2026-12-24, pass 4, the dormant list.** Dormant through five point six: the Speech Analyzer transcription branch, guarded by can-import of a module that does not exist, calling results for U R L on an actor that declares analyze sequence instead. From five point seven it compiles and runs first. Dormant in the working tree: multi-chain reasoning, Maximum's expansion, H Y D E and contextual compression in every mode, planner escalation with Apple's model, the chain link and reasoned insight types, the entity index, the Vectura store, and the per-mode M M R lambda. The Apple Foundation Models embedding provider, a one thousand and twenty-four dimension placeholder. The neural extractive Q A span model, a stub returning nil.
+- **2026-12-24, pass 4, which extractor.** the heuristic extractor answers value questions when a span clears the precision lock,
+- **2026-12-24, pass 4, H N S W as future.** no public A P I. H N S W; exact scan over mapped vectors is used instead. L two
+- **2026-12-24, pass 4, the newer path.** The newer path is real and is the default on the twenty-seven systems, but on the Neural Engine is a request, made only on the Core M L path, and only on the lower two profiles as C P U plus Neural Engine; the upper two request all units.
+- **2026-12-24, pass 4, O C R.** O C R is V N Recognize Text Request; Recognize Documents Request is the structure parser.
+- **2026-12-24, pass 4, the note on the newer path.** Corrected on 20 October 2026: the newer path was the default on the twenty-seven systems through five point six, and from five point seven it is the default on the Mac only, with Core M L the default on iPhone and iPad.
+- **2026-12-24, pass 4, transcription and Core A I in the word bank.** It anchors transcription to the S F Speech Recognizer service, which is correct and better than the Opus page. It calls the Core A I provider conditional; on the twenty-seven systems it is the default. Corrected on 20 October 2026: that held through five point six, and from five point seven Core A I is the default on the Mac only, with Core M L the default on iPhone and iPad.
+- **2026-12-24, pass 4, neural extractive Q A.** It labels neural extractive Q A dormant, correct.
+- **2026-12-24, pass 4, the reranker name.** It names the reranker Tiny BERT, unverified.
+- **2026-12-24, pass 5, the count of generative stages.** In Standard, two generative stages besides a short planning call, and nine deterministic gates aimed at the answer,
+- **2026-12-24, pass 5, the gates on Deep Think and Maximum.** Deep Think and Maximum make many more model calls, and in the shipped five point six their answers get no gates.
+- **2026-12-24, pass 5, citations.** Citations to the exact chunk, with its page and a quote, so every claim can be checked. And an honest label of which model actually completed the answer.
+- **2026-12-24, pass 5, sentence four.** on Core M L or Core A I, with the unit chosen by the G P U profile.
+- **2026-12-24, pass 5, sentence five.** a memory-mapped vector file; summaries and entities are derived on top.
+- **2026-12-24, pass 5, sentence nine.** Nine. Evidence is packed under the real token budget, strongest first and last.
+- **2026-12-24, pass 5, sentence eleven.** Eleven. The model streams a typed answer with citations; nine deterministic gates decide what survives.
+- **2026-12-24, pass 5, sentence twelve.** claims, chunk-level citations with page and quote, the completed route, and a trace.
+- **2026-12-24, pass 5, the ninety seconds, first sentence.** OpenIntelligence turns your files into a private, searchable knowledge base on the device.
+- **2026-12-24, pass 5, the ninety seconds, last sentence.** Nine deterministic checks then label the answer, and when they fail it says so or holds the answer back.
+- **2026-12-24, pass 5, the five minutes.** Four thousand and ninety-six and three thousand two hundred.
+- **2026-12-24, pass 5, self-test four.** the performance or maximum G P U profile, and a Metal device with a command queue. Efficiency and balanced
+- **2026-12-24, pass 5, self-test six.** Accurate on ninety, impossible on a library.
+- **2026-12-24, pass 5, self-test seven.** Capability allows it, the network is up, the user is present or has consented, and either the local budget does not fit or the complexity asks for it.
+- **2026-12-24, pass 5, self-test nine.** Through five point six, S F Speech Recognizer with on-device recognition required, because the Speech Analyzer branch never compiled. From five point seven, Speech Analyzer runs first, and S F Speech Recognizer is the fallback.
+- **2026-12-24, the word bank.** 198 corrections, in all 19 files: the introduction 7, file 00 7, file 01 3, file 02 13, file 03 8, file 04 5, file 05 17, file 06 5, file 07 11, file 08 15, file 09 12, file 10 15, file 11 22, file 12 10, file 13 6, file 14 6, file 15 14, file 16 12, file 18 10. They follow the same entries in `Docs/STUDY_GUIDE.md`, whose Corrections section quotes what each one said before, in the written form. The sentences that began "Corrected on 20 October 2026" are gone, and what they said is in the entries.
+- **2026-12-24, this page.** The status block, the minutes and the word counts. The table gave 11, 18, 24, 18 and 9 minutes, and the full file was given as 12,043 words, about 80 minutes. Every number in the passes was read from source and is cited with its line in `Docs/Engineering/FULL_SYSTEM_TRACE.md`, except the 2026-09-29 corrections, which were read from the code; the trace was corrected the same day.
+- **Corrected 2026-10-20 against the working tree (`b868fc0` plus the 5.7 work in progress)**, in passes 1 to 5 and `STUDY_GUIDE_AUDIO_FULL.txt`, which is still the five passes joined. The wrong sentences were rewritten in place, in the passes' spoken style. Deep Think's chain reads windows cut from one search, at most eight rounds on every device, and searches again only in research rounds after the chain. Maximum's own loop never searches again. Planner escalation is off while Apple's model writes the answers, and a lookup can be answered by the extractor before any round. Deep Think takes its numbers from the device, not from the four named profiles. The gates label the answer, leave its words alone (the claims Gate B could not support drop off the fact-check list), and run on no Deep Think or Maximum answer in the shipped 5.6. Under the default hybrid setting only the write-ups can reach Private Cloud Compute, and with it picked in the model picker the rounds can go too. The evidence budget is worked out per question, not fixed at 3,200. MMR's lambda is the library's in every mode. HyDE runs in no mode. The agentic step cooldown and minimal mode's limit on agentic steps are read by nothing, and the optimizer's own step cooldown delays only Standard's answer. No plan is deterministic in this build, and one would still let the model write. A second review that evening added the planning call every question gets, the research retries (at most two), the ultra tier's chips, the cloud window the app assumes, the lookup's lead passage and the rule that neither loop reads heat, memory, the battery or Low Power Mode. The Speech Analyzer branch, dormant through 5.6, runs first from 5.7. The word count below was 12,043 before this pass, and the full file is now 14,837 words by `wc -w`, about 99 minutes at 150 words a minute. Audio rendered before this date says the old facts. In `Reference_word_bank/`, file 11 had its opening paragraphs rewritten, and files 00 (both), 02, 07, 08, 09, 10, 11, 12, 15, 16 and 18 gained a spoken sentence, "Corrected on 20 October 2026", after the lines that were wrong. Sentences nine and eleven of the twelve were rewritten in place. Files 01, 03 to 06, 13 and 14 were searched for the same claims and not otherwise re-read. `[evidence_level: code_verified, confidence: high, evidence_source: Docs/CANONICAL_OPENINTELLIGENCE_SOURCE_OF_TRUTH.md section 19 and the file:line tags it cites]`
+- **Corrected 2026-09-29** against the code, in the five passes, `STUDY_GUIDE_AUDIO_FULL.txt` and word bank files 00, 06, 08, 10, 13, 15, 16 and 18. Private Cloud Compute has shipped since 5.2 on 2026-09-10 and is no longer called dormant. The fusion weights are 0.50 and 0.50 on a default library's first pass, not 0.7 and 0.3; in Standard a weak-retrieval cascade and a keyword retry lean keyword, the retry at 0.3 and 0.7. The GPU profile does gate Metal vector search: only Performance and Maximum use it. Citations carry a chunk, its page and a quote, not byte or character offsets. The consent sheet shows how much would be sent and why, not exactly what, and after Always Allow it stops asking. Embedding concurrency reaches 128 on a Mac, not 64. Adaptive generation profiles are opt-in, not dormant, and for lookup answers a source-only check can run two more on-device sessions, one drafting claims and one rating them, whose result can replace the answer; no pass says there are only two generative stages. Pass 4 no longer says generation always runs: the extractor answers value questions whose best span clears the precision lock. Audio rendered before this date says the old facts. `[evidence_level: code_verified, confidence: high, evidence_source: Docs/STUDY_GUIDE.md header note and the lines it cites]`

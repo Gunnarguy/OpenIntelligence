@@ -4,9 +4,9 @@
 
 Source: https://huggingface.co/ibm-granite/granite-embedding-small-english-r2, revision 2ab6fa8e
 License: Apache 2.0 (Copyright IBM), text at https://www.apache.org/licenses/LICENSE-2.0
-Training data: the model card says IBM leaves out MS MARCO for its non-commercial licence, and lists permissively licensed public data, IBM-internal data and IBM-generated synthetic data; it also names "select proprietary data", which rests on IBM's statement.
+Training data: the model card says IBM leaves out MS MARCO for its non-commercial license, and lists permissively licensed public data, IBM-internal data and IBM-generated synthetic data; it also names "select proprietary data", which rests on IBM's statement.
 Used for: on-device sentence embeddings, since 5.8
-Bundled artifact: OpenIntelligence/Resources/MLModels/EmbeddingModel.mlpackage (converted to Core ML with two fixed-length functions, 256 and 512 tokens, CLS pooling and L2 normalisation in the graph, weights quantized to 8 bits per channel; otherwise IBM's weights unchanged)
+Bundled artifact: OpenIntelligence/Resources/MLModels/EmbeddingModel.mlpackage (converted to Core ML with two fixed-length functions, 256 and 512 tokens, CLS pooling and L2 normalization in the graph, weights quantized to 8 bits per channel; otherwise IBM's weights unchanged)
 Built by: scripts/build_embedding_model.py
 Replaced: sentence-transformers/all-MiniLM-L6-v2 (Apache 2.0 weights, trained on 9,144,553 MS MARCO triplets, whose terms are for non-commercial research), bundled through 5.7 in a Core ML copy and a Core AI copy (OpenIntelligence/Resources/MLModels/EmbeddingModel.bundle, which since 5.8 holds only a README)
 
@@ -14,7 +14,7 @@ Replaced: sentence-transformers/all-MiniLM-L6-v2 (Apache 2.0 weights, trained on
 
 Source: https://huggingface.co/ibm-granite/granite-embedding-reranker-english-r2, revision d09d3d6971b689bf9c23839e45a470874d46e13a
 License: Apache 2.0 (Copyright IBM), text at https://www.apache.org/licenses/LICENSE-2.0
-Training data: the model card says IBM does not use MS MARCO "due to its non-commercial license", and lists web title-body pairs, public data under permissive licences, IBM-internal data and IBM-generated synthetic data (read 2026-11-09 at the revision above).
+Training data: the model card says IBM does not use MS MARCO "due to its non-commercial license", and lists web title-body pairs, public data under permissive licenses, IBM-internal data and IBM-generated synthetic data (read 2026-11-09 at the revision above).
 Used for: on-device reranking, since 5.8
 Bundled artifact: OpenIntelligence/Resources/MLModels/ReRankerModel.mlpackage (converted to Core ML, two fixed-shape functions, weights palettized to 4 bits, which rounds each weight to one of 16 values per group; otherwise IBM's weights unchanged)
 Built by: scripts/build_reranker_model.py
@@ -26,7 +26,7 @@ Source: https://github.com/DePasqualeOrg/swift-tokenizers
 License: Apache 2.0 (Copyright 2022 Hugging Face SAS; Copyright © Anthony DePasquale)
 Version: 0.7.1, revision e4e01cb59fb77c4753c6db38b4a539d624d44ce3
 Used for: on-device tokenization for the two embedding providers, chunk token counts and the reranker. A Swift wrapper around Hugging Face's Rust `tokenizers` crate, linked as a prebuilt static library.
-Pinned in: Package.resolved and OpenIntelligence.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+Pinned in: OpenIntelligence.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 Verified: 2026-09-29, version from both Package.resolved files, license from the package's LICENSE at that revision
 
 ## huggingface/swift-transformers (vendored, reduced to a wrapper)
@@ -53,4 +53,4 @@ Used for: the Swift-to-Rust bridge of swift-tokenizers, linked as a prebuilt sta
 
 About 150 further crates (Hugging Face `tokenizers` and its dependencies) are under MIT and/or Apache 2.0, with a few under Unlicense, Zlib, BSD-2-Clause, BSL-1.0 or Unicode-3.0, all permissive. The per-crate list was read on 2026-11-12 from the package's Cargo.lock; their copyright notices are not yet shown in the app (Future Backlog).
 
-Verified 2026-11-12 (licence audit, read-only): no bundled model, package or asset is under a non-commercial licence. One image in the asset catalogue, LogicBoard_A18Pro, had no recorded source or licence and no code read it; it was removed the same day.
+Verified 2026-11-12 (license audit, read-only): no bundled model, package or asset is under a non-commercial license. One image in the asset catalog, LogicBoard_A18Pro, had no recorded source or license and no code read it; it was removed the same day.

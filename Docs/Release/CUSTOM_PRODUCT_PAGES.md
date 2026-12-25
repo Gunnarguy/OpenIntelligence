@@ -1,8 +1,9 @@
 # Custom product pages for 5.8
 
-App Store custom product pages for OpenIntelligence (app id 6756559175), built 2026-11-21 at the owner's word
-("custom pages" means App Store custom product pages, and the work may be submitted for review without showing him
-first). This file is the plan, then the record: each page's id, link, state, copy and where each screenshot came from.
+This is the plan and the record of four App Store custom product pages for OpenIntelligence (app id 6756559175). They were
+made on 2026-11-21 and Apple approved them by 2026-11-22, so the work is finished. The owner asked for them ("custom
+pages" means App Store custom product pages, and the work may be submitted for review without showing him first). The
+record holds each page's id, link, state, copy and where each screenshot came from.
 
 ## 1. What Apple allows (read 2026-11-21)
 
@@ -35,8 +36,8 @@ So the evidence supports one thing: a page that matches why the visitor came doe
 amount nobody has measured for an app this size. Everything below about order and wording is judgment.
 `[evidence_level: documented, confidence: low for the size of any effect]`
 
-This app's own numbers set the limit on how many pages are worth having: the rule in `~/ASC/EXPERIMENTS-2026-11.md`
-(#5) is 300 views per page before a page is read against the default page's 4.4%. More pages means fewer views each.
+This app's own numbers set the limit on how many pages are worth having: the rule is
+300 views per page before a page is read against the default page. More pages means fewer views each.
 
 ## 3. What exists already
 
@@ -45,7 +46,7 @@ Offline (named CPP1), Research across files (CPP2), Chat with PDFs offline, Ques
 is shown by a live Apple Ads ad, Questions across PDFs by the Google Ads App Store ad, and the guides on
 openintelligence.me link all four. They are left exactly as they are: a new version of any of them changes what a
 running ad shows, which is outside this work.
-`[evidence_level: measured, confidence: exact, evidence_source: GET /v1/apps/6756559175/appCustomProductPages, 2026-11-21; ~/ASC/CHANGES-2026-11-06.md sections 14 and 19]`
+`[evidence_level: measured, confidence: exact, evidence_source: GET /v1/apps/6756559175/appCustomProductPages, 2026-11-21]`
 
 ## 4. The pages
 
@@ -151,7 +152,7 @@ Ready links, with the X tag (swap `ct=` for the place a link is posted, section 
 - Hard questions: `https://apps.apple.com/app/apple-store/id6756559175?pt=127101782&ct=X_OI&mt=8&ppid=57dc5a5d-19be-4321-a3f2-d2254424eaf0`
 - New look: `https://apps.apple.com/app/apple-store/id6756559175?pt=127101782&ct=X_OI&mt=8&ppid=d14d52c9-31f3-412a-a48b-c3e8a157bf39`
 
-Contact sheet (private to the owner): `https://claude.ai/artifact/BWJTTV15wVQyAuhyGH5vtD`, built by
+The contact sheet is a private page, built by
 `Growth/custom-pages-5.8/make_sheet.py`.
 
 **Every write made to App Store Connect:** four custom product pages created (each with one version and an en-US
@@ -162,7 +163,7 @@ four older pages.
 
 **How it was made, and what was not done.** A subtask of the main session did the research, the strategy, the
 captures, the pages and the submission, at the owner's word of 2026-11-21 ("Submit for review too"). It then stopped
-at a permission prompt nobody was awake to answer, and the main session finished this record, the read-back and the
+at a permission prompt that went unanswered overnight, and the main session finished this record, the read-back and the
 contact sheet. Not done: a page for research papers and tables (it needs a table scene first, section 4); keywords on
 a page; the links are not yet used anywhere (a site, a post or an ad is the owner's to place). Not verified: how the
 pages look on the App Store itself, which only exists after approval.

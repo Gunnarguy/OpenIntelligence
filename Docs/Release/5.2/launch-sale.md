@@ -32,11 +32,10 @@ Two independent reasons, both verified against Apple's documentation on 2026-09-
 - **A subscription price cut creates a price increase later.** When the price reverts, everyone
   who subscribed at the sale price faces an increase at renewal. Apple requires consent in
   several cases, and a subscriber who does not consent has their subscription **expire** at the
-  end of the current cycle. Paying for that a year from now to discount 5% of revenue is a bad
-  trade.
+  end of the current cycle. Paying for that a year from now, for a discount on the smaller part of the sales,
+  is a bad trade.
 
-Lifetime is a non-consumable. It reverts with no consequence to anyone who already bought, and
-it is 83% of revenue.
+Lifetime is a non-consumable. It reverts with no consequence to anyone who already bought.
 
 ---
 
@@ -202,8 +201,8 @@ the price is no longer below regular. Two things do not revert themselves.
 ## Afterwards: offer codes, not another price cut
 
 Offer codes now cover non-consumables, so the same discount can go to a named group without
-touching the list price, and every redemption is attributable. That is the right tool for the
-roughly 270 people who downloaded and did not buy.
+touching the list price, and every redemption is attributable. That is the right tool for
+people who downloaded and did not buy.
 
 Limits: 10 active offers per app, 1,000,000 codes per app per quarter, one-time-use batches of
 500 to 25,000, 6-month maximum expiry, one redemption per customer per offer. Promo codes for
@@ -213,21 +212,8 @@ Run it a week or two **after** the public sale ends so the two never overlap.
 
 ---
 
-## What the numbers say to expect
+## What to expect
 
-Measured over the ten Lifetime sales to date: blended net is **66.4%** of list, not the 85% US
-rate, because several storefronts quote VAT-inclusive prices. Conversion from first-time
-download to Lifetime is **3.5%** (10 of 285).
-
-| Price | Net per unit | Units needed to match full-price revenue |
-|---|---|---|
-| $59.99 | $39.56 | 1.00× |
-| $39.99 | $26.55 | 1.49× |
-
-The sale pays for itself at roughly **1.5× the Lifetime units** it would otherwise have sold. On
-a launch-traffic spike that is a reasonable bet; on flat traffic it is not, which is why it is
-tied to the iOS 27 window and time-boxed.
-
-The larger lever remains traffic, not price. At 3.5% and full price a download is worth $1.39 in
-Lifetime revenue alone, so 500 launch downloads at full price would exceed the app's entire
-revenue to date with no discount at all.
+At $39.99 a Lifetime sale brings in about two thirds of what it does at $59.99, so the sale has to sell about 1.5 times
+as many to earn the same. That's a reasonable bet on a launch-traffic spike and not on flat traffic, which is why it's
+tied to the iOS 27 window and has an end date. The sales figures this was worked out from are kept privately.

@@ -1,8 +1,12 @@
-# v5.0 Embedding Arc — Working Ledger
+# v5.0 Embedding Arc: Working Ledger
 
-> **Purpose:** durable state for the embedding, reranking, and measurement arc. A fresh session
-> should be able to read this file and resume without re-deriving anything.
-> **Status, 2026-09-29.** From 2026-08-07 this line read "audit complete, implementation not started. Nothing below is implemented", which no longer holds. Landed on `main`, each confirmed with `git show`: track 2, per-stage retrieval metrics (`cb82471`, 2026-08-07; wired in by `493d577` and corrected in `6e5937e`, 2026-08-08); task 8, the three Core AI stub files deleted (`cb82471`); the tokenizer padding removed and truncation raised from 128 to 512 (`2753d15`, 2026-08-17); an embedding fingerprint that flags a library whose embedder changed (`3b48c88`, 2026-08-18); and the Core AI export of the same MiniLM weights re-made with attention-masked mean pooling in place of the CLS token (`3ea5cd9`, 2026-08-18). Not found in commits or in `BenchmarkRuns/LEDGER.md`: track 5 (reranker bake-off), track 6 (three-way embedder bake-off) and track 7 (migration). In §2's table, the `response.usage` row predates `a4a8c6d` (2026-09-10), which reads the same four counters from `session.usage` in `AppleFoundationLLMService.readUsage(from:)` (`AppleFoundationLLMService.swift`, split from `LLMService.swift` 2026-11-05), and the `DynamicProfile` row predates `f26dc5b` (2026-09-11), which gave the app's own registry call sites without adopting Apple's protocol. The Notion roadmap holds the schedule. `[evidence_level: code_verified, confidence: high, evidence_source: git show of cb82471, 493d577, 6e5937e, 2753d15, 3b48c88, 3ea5cd9, a4a8c6d, f26dc5b; AppleFoundationLLMService.swift:380-392; grep of BenchmarkRuns/LEDGER.md for NLContextual, Gemma and bake-off; checked 2026-09-29]`
+This is the working record for replacing the app's embedder and reranker, and for the measurements that had to come first.
+It was written on 2026-08-07 and its status was last checked on 2026-09-29. The work is finished: 5.8 replaced both models
+with IBM Granite ones (`THIRD_PARTY_NOTICES.md`), so the models below are the ones the app had before that.
+
+> **Purpose:** the state of the embedding, reranking, and measurement work, kept so that a fresh session
+> can read this file and resume without working anything out again.
+> **Status, 2026-09-29.** Landed on `main`, each confirmed with `git show`: track 2, per-stage retrieval metrics (`cb82471`, 2026-08-07; wired in by `493d577` and corrected in `6e5937e`, 2026-08-08); task 8, the three Core AI stub files deleted (`cb82471`); the tokenizer padding removed and truncation raised from 128 to 512 (`2753d15`, 2026-08-17); an embedding fingerprint that flags a library whose embedder changed (`3b48c88`, 2026-08-18); and the Core AI export of the same MiniLM weights re-made with attention-masked mean pooling in place of the CLS token (`3ea5cd9`, 2026-08-18). Not found in commits or in `BenchmarkRuns/LEDGER.md`: track 5 (reranker bake-off), track 6 (three-way embedder bake-off) and track 7 (migration). In §2's table, the `response.usage` row predates `a4a8c6d` (2026-09-10), which reads the same four counters from `session.usage` in `AppleFoundationLLMService.readUsage(from:)` (`AppleFoundationLLMService.swift`, split from `LLMService.swift` 2026-11-05), and the `DynamicProfile` row predates `f26dc5b` (2026-09-11), which gave the app's own registry call sites without adopting Apple's protocol. The Notion roadmap holds the schedule. `[evidence_level: code_verified, confidence: high, evidence_source: git show of cb82471, 493d577, 6e5937e, 2753d15, 3b48c88, 3ea5cd9, a4a8c6d, f26dc5b; AppleFoundationLLMService.swift:380-392; grep of BenchmarkRuns/LEDGER.md for NLContextual, Gemma and bake-off; checked 2026-09-29]`
 > **Research basis:** `Docs/Research/EMBEDDING_AND_INGESTION_UPGRADE_2026-08.md`,
 > `Docs/Engineering/RETRIEVAL_UPGRADE_PLAN_2026-08.md`.
 > **Live task list:** harness task IDs 1-11 (see summary table below).
@@ -10,11 +14,11 @@
 
 ---
 
-## 0. Honest preamble
+## 0. What is measured
 
-**No retrieval claim in this arc is measured on this corpus.** That is the entire reason the
+**No retrieval claim in this arc is measured on this corpus.** That is why the
 harness comes first. Published leaderboard figures (MTEB, MS MARCO) are general-corpus numbers;
-this corpus is manuals, policies, and spec sheets. They do not decide anything here.
+this corpus is manuals, policies, and spec sheets. They don't decide anything here.
 
 Where a statement below is directional rather than measured, it says so.
 
@@ -30,7 +34,7 @@ Where a statement below is directional rather than measured, it says so.
 | Core AI embedder | **Same MiniLM weights**, same 384d. ANE-native runtime, not a better model. Opt-in per container, not default. | `CoreAISentenceEmbeddingProvider.swift:21`, `EmbeddingService.swift:78-79`, research doc §1.1 `[evidence_level: code_verified, confidence: exact]` |
 | Core AI asset | `EmbeddingModel.bundle`, 86 MB, `main.mlirb`, producer `coreai-core 1.0.0b2` | `metadata.json` `[evidence_level: code_verified, confidence: exact]` |
 
-**The headline: 2021 weights through a 2027 runtime, and the 2027 runtime is off by default.**
+**So the app runs 2021 weights, and the 2027 runtime that can also run them is off by default.**
 
 ### 1.1 The CoreAI name collision
 
@@ -74,7 +78,7 @@ already what ships. `[evidence_level: doc_verified, confidence: exact, evidence_
 closures for rule-based metrics, `Metric`, `ScoreDimension`, Swift Testing integration via the
 `.evaluates` trait. `[evidence_level: doc_verified, confidence: exact, evidence_source: https://developer.apple.com/videos/play/wwdc2026/298/]`
 
-**`apple/coreai-models`** — catalog enumerated 2026-08-07. **No pre-converted embedding model, no
+**`apple/coreai-models`**, catalog enumerated 2026-08-07. **No pre-converted embedding model, no
 cross-encoder, no reranker, no EmbeddingGemma.** It ships export *recipes*, not shipped models.
 Registry presets are Qwen3, `gemma-3-*-it` (instruct LLMs, not EmbeddingGemma), T5, Mistral,
 Mixtral, gpt-oss, CLIP, CLAP, Whisper, wav2vec2, SAM3, YOLOS, Depth Anything, Stable Diffusion,
@@ -111,11 +115,11 @@ was legitimate, and it correctly traced the "Model Judges" Settings copy back to
 origin.
 
 The claim that it was wrongly corrected came from reading the previous handoff's summary of the
-row rather than the row itself. That is precisely the failure
-`.claude/skills/oi-claim-audit/SKILL.md` exists to prevent, committed three turns after the skill
-was written. **Read the artifact, not the summary of the artifact.**
+row rather than the row itself. That is the failure
+`.claude/skills/oi-claim-audit/SKILL.md` exists to prevent, and it happened three turns after the skill
+was written. **Read the row itself and not a summary of it.**
 
-What was genuinely wrong is narrower: the corrected body says "there is no Apple 'Evaluations
+What was wrong is narrower: the corrected body says "there is no Apple 'Evaluations
 framework' import either", which reads as though none exists to import. One does, new in Xcode 27,
 postdating that row. Fixed 2026-08-07 with a dated addendum bounding that sentence; the row keeps
 Completed and no property changed. The adoption work had no tracking at all, so it now has its own
@@ -152,7 +156,7 @@ tokenizer behind an unchanged interface, and it is revertable.
 The embedder is the opposite. `KnowledgeContainer.embeddingDim` is persisted per library and
 `BNNSVectorDatabase` mmaps fixed-stride vectors. **Additive-then-swap, never
 destructive-then-rebuild.** Most of the 4.9 cycle went to documents disappearing; this would
-reintroduce that class of failure with a whole library as blast radius.
+bring that kind of failure back for a whole library at once.
 
 ---
 
@@ -167,3 +171,9 @@ reintroduce that class of failure with a whole library as blast radius.
   version. Task #11.
 - `.agents/rules/00-repoos-routing.md` requires an implementation plan and an explicit
   `PROCEED: IMPLEMENT` before the first source edit.
+
+---
+
+## Corrections
+
+- **2026-09-29.** The status line at the top read "audit complete, implementation not started. Nothing below is implemented" from 2026-08-07, which no longer held. The list of what landed replaced it.

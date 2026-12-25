@@ -1,4 +1,4 @@
-# OpenIntelligence — Repository Operating Protocol
+# OpenIntelligence: Repository Operating Protocol
 
 <!-- Context OS control plane. Detail belongs in Docs/ai/ and Docs/, not here. Keep under 200 lines. -->
 
@@ -168,7 +168,7 @@ Load these on demand. Do not read the documentation set by default. Every task r
 superseding protocol and `Docs/ai/ARCHITECTURE.md`; the preflight names the rest. Read large files by section (`grep
 -n '^## ' <file>`, then that range), never whole: `CHANGELOG.md` (only its first numbered section is the open
 release), `Docs/ai/RUNBOOK.md`, `Docs/ai/DECISIONS.md`, the Atlas, `Docs/INGESTION_PIPELINE.md`. `RAGService`,
-`AgenticOrchestrator` and fifteen more large types are split by job into extension files under 2,000 lines each
+`AgenticOrchestrator` and fifteen more large types are split by job into extension files of about 2,200 lines at most
 (`RAGService+Import.swift`, `+QueryPipeline.swift`, ...); `Docs/ai/FILE_MAP.md` says which file holds what. Find a
 symbol with `grep -n` and read that range; an old `RAGService.swift:N` citation resolves with `python3
 scripts/split_linemap.py`. Moving code between files can change which declaration a call reaches, or a member's actor

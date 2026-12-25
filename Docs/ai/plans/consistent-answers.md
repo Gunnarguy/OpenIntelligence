@@ -1,8 +1,12 @@
 # Plan: the same documents and the same question give the same, right answer
 
-Written 2026-11-20 at the owner's request ("any kind of variation in what it actually retrieves and then generates,
-if that is inaccurate then it defeats the whole purpose of the app"). Nothing in the app changes until the
-measurements below are in; app changes then go into 5.9 with his `PROCEED: IMPLEMENT`.
+This is the plan and the results of the work on why the app could answer the same question two ways. It was written on
+2026-11-20 and its last results are from 2026-12-03. The fixes it led to shipped in 5.9. The question it began with isn't
+fully answered, and the last paragraph says what is left.
+
+The owner asked for it ("any kind of variation in what it actually retrieves and then generates, if that is inaccurate
+then it defeats the whole purpose of the app"). The rule at the start was that nothing in the app changes until the
+measurements below are in, and that app changes then go into 5.9 with his `PROCEED: IMPLEMENT`.
 
 ## What was measured, and what it means
 
@@ -368,7 +372,7 @@ three read-only investigations, each finding checked by the main session against
 The app keeps a conversation memory per library and puts the last few turns in front of every question. Nothing about a
 scoped ask ("Ask About a Document", a Siri or Shortcuts ask on one document) limits it: scope narrows the search, not the
 memory. The memory goes to the model and to the "does it answer the question" checker, and that checker is given no
-passages, so it treats an earlier answer as the truth.
+passages, so it takes an earlier answer as correct.
 
 - Injection: `RAGService+QueryAnswer.swift:693-707`, gated only by the `enableConversationMemory` setting (on by
   default). `RAGQualityMode.usesConversationMemory` is true for every mode. `[code_verified]`

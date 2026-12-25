@@ -1,19 +1,15 @@
 # Re-exporting the Core AI embedding model with mean pooling
 
-**Status: DONE and DEVICE-VERIFIED 2026-08-18.** The export, the Swift mask and the model artifact
-landed in `3ea5cd9`, and `EmbeddingProviderAgreementTests` passed on an iPhone 16 Pro Max: Core AI
-and Core ML agree at **cosine > 0.99** on identical text, and two unrelated short texts stay below
-0.95 apart, which is the attention mask specifically. Verification steps 1-3 below are satisfied.
-Step 4, the 25-case benchmark, is scheduled and measures retrieval quality end to end rather than
-export correctness. The Notion row is Completed.
+This page is a record of one defect. The Core AI copy of the embedding model read the wrong output of the model. The defect was found on 2026-08-17 and fixed on 2026-08-18 in commit `3ea5cd9`, which has the new export, the attention mask in Swift and the new model file.
 
-Everything below is kept as the record of what the defect was and how it was found. Read it in the
-past tense.
+None of this runs in version 5.9. The model described here, all-MiniLM-L6-v2, was retired in 5.8 for its training data's terms, and the Core AI copy went with it. Every platform now uses IBM's Granite embedding model on Core ML, and a library built with the Core AI copy is moved to it (`EmbeddingService.swift:150` and `:615`). `[evidence_level: code_verified, confidence: high]`
 
-The rest of this document is kept as written, because the reasoning is why the fix looks the way it
-does and a future reader deserves the argument rather than the conclusion.
+What was checked, by the numbers under "How to verify, in order":
 
-Written to be executable by someone with no memory of the session that found it.
+- **Steps 1 to 3 passed.** `EmbeddingProviderAgreementTests` passed on an iPhone 16 Pro Max on 2026-08-18. Core AI and Core ML agreed at a cosine above 0.99 on the same text, and two unrelated short texts stayed below 0.95, which is what checks the attention mask.
+- **Step 4 has no result here.** It was the 25-case benchmark of the corrected Core AI copy, and it was scheduled when this page was last updated in August.
+
+Everything below was written on 2026-08-17 and 2026-08-18, so read it in the past tense. The last section was written before the test on the phone, on the same day.
 
 ---
 
@@ -28,7 +24,7 @@ it:
 - **CLS pooling** throws away all of them except the first, a special marker token called `[CLS]`
   that BERT-style models put at position 0.
 
-Neither is "correct" in general. What matters is **which one the model was trained with**, because
+Neither is right for every model. What matters is **which one the model was trained with**, because
 training is what teaches a position to carry meaning.
 
 `sentence-transformers/all-MiniLM-L6-v2` is trained with **mean pooling**. Its own model card says so,
@@ -40,8 +36,8 @@ defect.
 
 ## Why it went unnoticed
 
-The vectors it produces are not garbage. They are 384-dimensional, normalised, and stable, so every
-integrity check passes and nothing crashes. They simply encode much less about the text than they
+The vectors it produces are not garbage. They are 384-dimensional, normalized, and stable, so every
+integrity check passes and nothing crashes. They hold much less about the text than they
 should, which shows up only as poor retrieval, which looks like "the embedder is weak".
 
 ## The evidence
@@ -53,8 +49,9 @@ Same weights, same corpus, same 25 QASPER cases. Only the pooling differs:
 | Core AI, CLS token (`cmp-standard`, `tokfix`) | **0.000** |
 | Core ML, mean pooling (`coreml-provider`) | **0.500** at n=4 |
 
-`BenchmarkRuns/LEDGER.md` carries the full table. **Confirm the final number before acting**, since
-n=4 is early; the run was still going when this was written.
+`BenchmarkRuns/LEDGER.md` has the full table. The finished run gave 0.000 for the CLS token and **0.571** for mean
+pooling over 21 paired cases, 12 better and none worse (p = 0.0005). The 0.500 above was read at n=4, while the run was
+still going. That run swapped the whole provider, so the runtime and the model file differed as well as the pooling.
 
 ## Why this is urgent beyond quality
 
@@ -69,12 +66,12 @@ if #available(iOS 27.0, macOS 27.0, *) {
 }
 ```
 
-**Newer OS gets the worse path**, and the correct one is labelled the fallback. Upgrading degrades
-retrieval.
+**The newer system got the worse path**, and the correct one was labeled the fallback. Upgrading made
+retrieval worse.
 
 ## The fix
 
-**Do not** solve this by routing iOS 27 to Core ML. The owner was explicit: iOS/macOS 27 must keep
+**Do not** solve this by routing iOS 27 to Core ML. My decision was that iOS and macOS 27 keep
 Apple's newest framework. Fix the export so it is both.
 
 Edit `scripts/compile_core_ai_model.py`. Current wrapper:
@@ -125,13 +122,13 @@ already does exactly this and is the reference implementation.
 
 ## Toolchain
 
-Already installed, no downloading required. The owner is on a slow connection, so do not reinstall.
+Already installed, so nothing needs downloading.
 
 ```
 /private/tmp/oi-export-venv/bin/python
 ```
 
-Contains torch 2.11.0, transformers 5.15.0, coreai-torch 0.4.1. Note the script pulls the MiniLM
+Contains torch 2.11.0, transformers 5.15.0, coreai-torch 0.4.1. The script pulls the MiniLM
 weights from HuggingFace on first run, roughly 90MB, which is the only network cost.
 
 ## How to verify, in order
@@ -155,7 +152,7 @@ python3 scripts/run_quality_matrix.py \
   --output-dir BenchmarkRuns/coreai-meanpool
 ```
 
-Attach `scripts/watch_benchmark_defects.sh` to it. Never run a build or the test suite while a
+Attach `scripts/watch_benchmark_defects.sh` to it. Don't run a build or the test suite while a
 benchmark is measuring: doing so once cost a 25 minute misdiagnosis.
 
 ## After it works
@@ -163,27 +160,19 @@ benchmark is measuring: doing so once cost a 25 minute misdiagnosis.
 **Every existing library must be re-embedded**, because stored vectors were produced by CLS pooling
 and new ones will not be comparable.
 
-**Superseded 2026-08-18: the app now detects this.** `EmbeddingFingerprint` (commit `3b48c88`) hashes
-the tokenizer bytes, the pooling recipe and the model revision, and `CoreAISentenceEmbeddingProvider`
-now declares `mean-attention-masked/l2` and `MiniLM-L6-v2/coreai-mlirb-meanpool`, so the fingerprint
-moves and the mismatch fires. The response is deliberately a **flag, not a wipe**: old vectors are
-stale rather than incompatible, so the library keeps working and surfaces the rebuild banner instead
-of going offline. The paragraph below was written when none of that existed:
-
-> Nothing in the app detects this: `KnowledgeContainer` persists
-only `embeddingProviderId` and `embeddingDim`, and neither changes. See the Notion row *"Existing
-libraries keep truncated vectors because nothing detects the embedding change"*, which also lists the
-eight display sites that a provider-id bump would break.
-
-The owner's own library is 15 documents; deleting and re-importing is faster and safer than shipping
-a migration.
+The app detects this since 2026-08-18. `EmbeddingFingerprint` (commit `3b48c88`) hashes
+the tokenizer bytes, the pooling recipe and the model revision. `CoreAISentenceEmbeddingProvider`
+declared `mean-attention-masked/l2` and `MiniLM-L6-v2/coreai-mlirb-meanpool` from then on, so the
+fingerprint changed and the mismatch showed. The app marks the library and keeps its vectors: old
+vectors are stale rather than incompatible, so the library keeps working and shows the rebuild
+banner.
 
 ## What must not be done first
 
 **Do not benchmark bge-small-en-v1.5 or any replacement embedder until this is fixed.** Every
 `vector` number recorded before this date came from the CLS path. Comparing a candidate against a
-misconfigured incumbent would make the candidate look better than it is and would repeat the exact
-confound this arc spent a day removing.
+misconfigured one would make the candidate look better than it is, and it would repeat the
+mix-up that took a day to remove.
 
 `[evidence_level: measured, confidence: high_for_mechanism, confirm_final_numbers_in_LEDGER]`
 
@@ -213,9 +202,9 @@ xcodebuild test -scheme OpenIntelligence \
   -only-testing:OpenIntelligenceTests/EmbeddingProviderAgreementTests
 ```
 
-A skip means unverified, not fine.
+A skipped test means it was not checked.
 
-Steps 2, 3 and 4 have **not** been done:
+Steps 2, 3 and 4 had **not** been done when this was written (steps 2 and 3 passed later that day):
 
 - A short string and a long string embedding differently.
 - Cosine similarity against `CoreMLSentenceEmbeddingProvider` on identical text being very high.
@@ -225,6 +214,38 @@ Steps 2, 3 and 4 have **not** been done:
   Core AI should **match** correct Core ML, not merely beat CLS.
 
 Until step 3 or 4 runs, the claim is "the graph accepts a mask and the app passes one", not "the
-vectors are right". Those are different claims and only the second one is the fix.
+vectors are right". Only the second one is the fix.
 
 `[evidence_level: code_verified+artifact_verified, confidence: exact_for_the_graph_shape, vectors_unverified]`
+
+## Corrections
+
+### 2026-12-24
+
+- **2026-12-24, the opening.** The old status, with the lines that introduced the page. Was: **Status: DONE and DEVICE-VERIFIED 2026-08-18.** The export, the Swift mask and the model artifact
+  landed in `3ea5cd9`, and `EmbeddingProviderAgreementTests` passed on an iPhone 16 Pro Max: Core AI
+  and Core ML agree at **cosine > 0.99** on identical text, and two unrelated short texts stay below
+  0.95 apart, which is the attention mask specifically. Verification steps 1-3 below are satisfied.
+  Step 4, the 25-case benchmark, is scheduled and measures retrieval quality end to end rather than
+  export correctness. The Notion row is Completed.
+
+  Everything below is kept as the record of what the defect was and how it was found. Read it in the
+  past tense.
+
+  The rest of this document is kept as written, because the reasoning is why the fix looks the way it
+  does and a future reader deserves the argument rather than the conclusion.
+
+  Written to be executable by someone with no memory of the session that found it.
+- **2026-12-24, The evidence.** The run has finished; `BenchmarkRuns/LEDGER.md` has the result under "VERDICT, 25/25 complete". Was: `BenchmarkRuns/LEDGER.md` carries the full table. **Confirm the final number before acting**, since
+  n=4 is early; the run was still going when this was written.
+- **2026-12-24, After it works.** The app has detected the change since commit `3b48c88`; the quoted paragraph was from before it. Was: **Superseded 2026-08-18: the app now detects this.** `EmbeddingFingerprint` (commit `3b48c88`) hashes
+  the tokenizer bytes, the pooling recipe and the model revision, and `CoreAISentenceEmbeddingProvider`
+  now declares `mean-attention-masked/l2` and `MiniLM-L6-v2/coreai-mlirb-meanpool`, so the fingerprint
+  moves and the mismatch fires. The response is deliberately a **flag, not a wipe**: old vectors are
+  stale rather than incompatible, so the library keeps working and surfaces the rebuild banner instead
+  of going offline. The paragraph below was written when none of that existed:
+
+  Nothing in the app detects this: `KnowledgeContainer` persists
+  only `embeddingProviderId` and `embeddingDim`, and neither changes. See the Notion row *"Existing
+  libraries keep truncated vectors because nothing detects the embedding change"*, which also lists the
+  eight display sites that a provider-id bump would break.

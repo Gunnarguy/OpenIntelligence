@@ -1,4 +1,8 @@
-# iPad scanned-PDF import crashes (Richard Hesketh, 5.8 build 509): plan for 5.9 build 518
+# iPad scanned-PDF import crashes (reported by email on 5.8 build 509): plan for 5.9 build 518
+
+This is the plan for three crashes that happened while an iPad imported a long scanned PDF on 5.8. It was written and built on
+2026-12-10, and the fix shipped in 5.9. What was built and what wasn't is at the end. As of 2026-12-24 the fix has not run
+on an 8 GB iPad, which is where the crashes were reported.
 
 Approved 2026-12-10 by the owner, in his words: "Proceed: implement, all 5.9". The approval covers parts A and B below,
 in 5.9 (build 518, replacing 517 on both 5.9 records). It names no hard-boundary file; none is needed. Submitting stays his.
@@ -70,7 +74,7 @@ Not changed: recognition level, languages, language correction, `minimumTextHeig
   path: rule 6), with each set's run-to-run spread in mind (`measure-the-spread-before-chasing-a-drop` memory). Check disk
   first (10 GiB free on 2026-12-10).
 - Build: `~/.agents/bin/buildlock -- bash scripts/build_simulator_smoke.sh`, no new warnings.
-- On a device: his iPhone, a long scanned PDF, app sent to the background halfway. The real close is Richard's iPad.
+- On a device: his iPhone, a long scanned PDF, app sent to the background halfway. The real close is the iPad it was reported from.
 
 ## Not in scope
 

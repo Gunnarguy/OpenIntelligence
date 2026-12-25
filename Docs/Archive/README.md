@@ -1,9 +1,11 @@
 # Docs/Archive
 
-Historical one-off reports and agent directives, moved here from the repository
-root on 2026-07-28. They are **kept tracked** because other governance documents
-(`ZeroRegressionAudit_2026-07/DECISION_LOG.md` and `ZeroRegressionAudit_2026-07/FINAL_REPORT_DRAFT.md`, formerly under `.agent/`, and the risk register, which stays at `.agent/RISK_REGISTER.md`)
-cite them as evidence sources — this project does not delete evidence, it files it.
+Old reports, plans and earlier versions of documents. Nothing here is kept up to date, so for how the app works today
+start at [the documentation index](../README.md).
+
+They stay in the repository because other records cite them as evidence:
+`ZeroRegressionAudit_2026-07/DECISION_LOG.md`, `ZeroRegressionAudit_2026-07/FINAL_REPORT_DRAFT.md` and
+`.agent/RISK_REGISTER.md`. The first files moved here from the repository root on 2026-07-28.
 
 | File | What it was |
 | :--- | :--- |
@@ -25,6 +27,17 @@ cite them as evidence sources — this project does not delete evidence, it file
 | `Docs/Release/CONVERSION_AND_REVIEWS_2026-09.md` (not kept here) | Moved out of the repository on 2026-09-29 into the owner's private workspace, `~/ASC/`, where `scripts/asc_winback_offers.rb` now points |
 | `ROADMAP_record_through_2026-09-29.md` | The body of `Docs/ROADMAP.md` until 2026-09-29, written before 5.0; that file is now a pointer to the Notion roadmap |
 | `RepoOS_02_AGENT_PROMPT_COMPILER_superseded_2026-09-29.md` | Formerly `Docs/RepoOS/02_AGENT_PROMPT_COMPILER.md`; the RepoOS preflight replaced its prompt templates |
+| `FULL_REPO_EVIDENCE_THREADS_ARCHITECTURE_AUDIT.md`, `FULL_REPO_EVIDENCE_THREADS_AUDIT_VERIFICATION.md`, `FULL_REPO_LINE_BY_LINE_AUDIT.md` | Three June 2026 audits of the whole repository, written before Evidence Threads (saved conversations) was built, archived 2026-11-07 |
+| `PRODUCT_POSITIONING_AND_EVIDENCE_THREADS_AUDIT.md` and `..._V2.md` | June 2026 reports on how to describe the app and who buys it, archived 2026-11-07 |
+| `PCC_Dynamic_Routing_Audit_Spec.md` | The July 2026 audit plan for Private Cloud Compute routing, archived 2026-11-07 |
+| `STATE_record_through_2026-10-10.md` | `Docs/ai/STATE.md` as it stood on 2026-10-10, before it was rewritten to its short form |
+| `INGESTION_PIPELINE_corrections_through_2026-12-24.md` | The dated corrections and withdrawn sentences from `Docs/INGESTION_PIPELINE.md`, moved word for word on 2026-12-24 when they were folded into the page |
+| `OPENINTELLIGENCE_ARCHITECTURE_ATLAS_corrections_through_2026-12-24.md` | The dated corrections and withdrawn sentences from the Architecture Atlas, moved word for word on 2026-12-24 |
+| `ARCHITECTURE_corrections_through_2026-12-24.md` | The same, from `Docs/ai/ARCHITECTURE.md` |
+| `RETRIEVAL_PIPELINE_corrections_through_2026-12-24.md` | The same, from the retrieval pipeline page |
+| `RAG_TECHNICAL_corrections_through_2026-12-24.md` | The same, from the RAG technical notes |
+| `HOW_IT_WORKS_corrections_through_2026-12-24.md` | The dated corrections and withdrawn sentences from `Docs/HOW_IT_WORKS.md`, moved word for word on 2026-12-24 when they were folded into the page |
+| `v4.1-audit/` | Three documents from the June 2026 audit of version 4.1: entry points, components, and claims, archived 2026-09-29 |
 
 Console dumps formerly at the root (`macosconsole.txt`, `THis.md`,
 `DeepThinkConsole&Trace.txt`) were removed from HEAD in the same cleanup; they

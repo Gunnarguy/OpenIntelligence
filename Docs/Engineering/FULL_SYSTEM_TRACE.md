@@ -1,59 +1,55 @@
 # OpenIntelligence Full System Trace
 
-> **Documentation status:** Written 2026-09-01 against commit `4840078` (main, working tree clean
-> apart from this file). Every file:line below was read from that tree on that date, either
-> directly or through a delegated inventory that was then re-checked line by line. Line numbers
-> drift; the symbol names do not, so re-verify with the commands in §11 before quoting a number.
-> `[evidence_level: code_verified, confidence: exact_for_symbols_high_for_line_numbers]`
->
-> **Since then (note of 2026-10-12).** The trace below is the tree of 2026-09-01. Two of its statements about the
-> embedder no longer describe the open release. Where it says Core AI is the default on iOS 27 and macOS 27
-> (the claims audit rows on the embedding sentence and on OI-0126): from 5.7 a new library on iPhone and iPad
-> uses the Core ML copy and only macOS 27 defaults to Core AI (`EmbeddingProviderDefaults`). Where it says Core
-> AI exposes no placement: that is still what the API offers, and the placement has since been measured. The
-> Core AI copy fails Neural Engine validation when loaded and runs on the GPU (iPhone 16 Pro Max 2026-10-10,
-> M3 Pro Mac 2026-10-12; figures in `Docs/ai/DECISIONS.md`, 2026-10-10). Nothing else below was re-read.
-> `[evidence_level: measured for the placement, code_verified for the default, confidence: medium]`
->
-> **Since then (note of 2026-10-20).** The query, verification and agentic sections were read against
-> the working tree (`b868fc0` plus the 5.7 work in progress), and where today's code differs a dated
-> note follows the section: after the stage table of §4.2, after §4.4, after the token budget in §4.5,
-> after §4.6, a new §5.4 for the loop, and after the ladder in §6.3. A second review that evening
-> corrected §4.4, §4.6 and §5.4 again and re-pinned `RAGService.swift` lines to the working tree read
-> at 22:17. The text of 2026-09-01 is kept as it was.
+This page is a record of one commit. I traced `4840078` (main) on 2026-09-01, the day before version 5.1 came out, and every file and line below was read from that tree. It isn't kept up to date. For how the app works now, read the [Architecture Atlas](../OPENINTELLIGENCE_ARCHITECTURE_ATLAS.md), [`RETRIEVAL_PIPELINE.md`](../RETRIEVAL_PIPELINE.md) and [`INGESTION_PIPELINE.md`](../INGESTION_PIPELINE.md).
 
-This is the execution trace: what actually runs, in what order, on which thread, on which piece
+Two kinds of notes were added to the text of 2026-09-01. "Corrected 2026-09-29" marks a statement that was wrong when it was written. "Since then (note of 2026-10-20)" says where the code of 5.7, still in progress then, had moved on. Some line numbers were moved to newer trees, so they don't all match `4840078`. The symbol names hold better, and section 11 has the commands that find them. `[evidence_level: code_verified, confidence: exact_for_symbols_high_for_line_numbers]`
+
+**What has changed by version 5.9, where I can show it:**
+
+| Here | In 5.9 | Where |
+|---|---|---|
+| Core AI is the default embedder on iOS 27 and macOS 27 (§3.4, §9) | IBM's Granite embedding model on Core ML, on every platform. The Core AI copy was retired in 5.8 | `EmbeddingService.swift:615` |
+| The reranker's architecture wasn't checked (§9.2); it was TinyBERT | IBM's Granite reranker, since 5.8 | `RAGEngine.swift:44` |
+| `ContentView.init` builds the services (§1.1) | `AppServices` builds them once per launch, for every window (5.8) | `App/AppServices.swift` |
+| iOS and macOS share one tab view (§2) | The Mac has its own split-view window (5.8) | `ContentView.swift:534` |
+| Idle reloads every 1.68 s, trigger untouched (§1.2) | A sync pass that changed nothing writes nothing, so it no longer starts the next one (5.8) | `WorkspaceSyncService+FileCoordination.swift:492` |
+| Audio goes through `SFSpeechRecognizer` in every build (§3.2) | `SpeechTranscriber` first, since 5.7 | `SpeechAnalyzerService.swift:197` |
+| Seventeen App Intents (§2) | 28 | Atlas, section 12 |
+| Deep Think's target and steps depend on the chip (§5.4) | The same on every supported device, and memory only raises the ceilings (5.8) | `DeviceCapabilityService.swift:1227` |
+
+Nothing else below was read again for 5.9.
+
+The trace says what runs, in what order, on which thread, on which piece
 of silicon, with what data volume, and what each stage throws away. It covers process launch,
 navigation, ingestion, a Standard query, the agentic modes, the hardware and concurrency map, the
-platform split, and a claims audit of the two documents that came before it.
+platform split, and a check of the claims in the two documents that came before it.
 
-Two earlier documents describe this app and this one is meant to be read after them:
+Two earlier documents describe the app, and this one is meant to be read after them:
 
 - **How OpenIntelligence Works** (Claude Opus 5, 2026-08-10, republished 2026-08-22). The
-  explanation of *why* each part exists, written for a walkthrough. About 10,900 words. Its
+  explanation of why each part exists, written for a walkthrough. About 10,900 words. Its
   hardware placement is thin and one of its claims is wrong (§9).
 - **OpenIntelligence Audio Study Guide, Version 2** (GPT-5.6 Terra, 2026-08-27). The controlled
   vocabulary: 612 concepts, each with a status label and code anchors. About 94,000 words. All
   153 source paths it cites exist. It is a glossary in pipeline order, not an execution trace.
 
-What neither does is say which unit executes a stage and how the code decides that. That is the
-spine of this document.
+Neither says which unit executes a stage and how the code decides that. This one does.
 
 ---
 
 ## 0. How to read hardware placement claims
 
-Code on Apple platforms does not place work on a unit. It *requests* one, and four different
-mechanisms exist in this app, with very different evidentiary weight:
+Code on Apple platforms doesn't place work on a unit. It requests one, and four different
+mechanisms exist in this app. They prove different amounts:
 
 | Mechanism | What the code can actually control | Where it appears | Evidence weight |
 |---|---|---|---|
 | `MLModelConfiguration.computeUnits` | A permitted set: `.cpuOnly`, `.cpuAndGPU`, `.cpuAndNeuralEngine`, `.all`. Core ML then places each layer where it will run; the Neural Engine is never guaranteed. | Embedding model, reranker, classifiers, region detector, extractive QA stub | Strong. The line exists and can be read. |
-| Metal compute pipeline | Explicit. If a command buffer is committed, the GPU ran it. | Vector similarity, batch normalisation, MMR diversity matrix | Exact. |
+| Metal compute pipeline | Explicit. If a command buffer is committed, the GPU ran it. | Vector similarity, batch normalization, MMR diversity matrix | Exact. |
 | Accelerate (`vDSP_*`, `BNNS`) | CPU SIMD. Never leaves the CPU. | Cosine similarity below the GPU threshold, norms, pooling | Exact. |
 | Framework-decided | None. Vision, Speech, NaturalLanguage and FoundationModels choose internally and expose no placement API. | OCR, structured document parsing, transcription, NER, every LLM call | Only "the framework decides". Any document that says "OCR runs on the Neural Engine" is repeating an Apple marketing claim or a code comment, not reading a placement. |
 
-The app has no way to measure Neural Engine occupancy either. The hardware HUD's "Neural Engine"
+The app can't measure how busy the Neural Engine is either. The hardware HUD's "Neural Engine"
 pulse is a synthetic activity signal, not a reading
 (`Services/Infrastructure/Monitoring/HardwareTelemetryState.swift`).
 `[evidence_level: code_verified, confidence: high]`
@@ -99,7 +95,7 @@ opens on first access. `[evidence_level: code_verified, confidence: high]`
 | `BGAppRefreshTask` | Earliest 30 min | `…/BackgroundTaskService.swift:216` | App refresh | code_verified / exact |
 | Chat UI clock | `Timer.publish(every: 0.2)` | `Features/Chat/Conversation/ChatScreen.swift:110` | Streaming UI tick | code_verified / exact |
 | Thermal, memory, battery, low-power observers | Notification | `Services/Infrastructure/Monitoring/SystemStateMonitor.swift:523, 599` | Feeds `AdaptivePipelineOptimizer` | code_verified / exact |
-| **Idle churn** | **1.68 s, indefinitely, while idle** | Trigger in `WorkspaceSyncService`; damage bounded in `Services/VectorStore/VectorStoreRouter.swift:248-262` | `reloadWorkspaceData()` fires every 1.68 s when a container's orphaned state never resolves. On 2026-08-29 it produced 2,848 vector loads in 164 idle seconds. The router now compares an on-disk signature first, so idle reloads are free. **The trigger itself is untouched**, which is the open item in `Docs/ai/STATE.md` | code_verified / exact |
+| **Idle churn** | **1.68 s, indefinitely, while idle** | Trigger in `WorkspaceSyncService`; damage bounded in `Services/VectorStore/VectorStoreRouter.swift:248-262` | `reloadWorkspaceData()` fires every 1.68 s when a container's orphaned state never resolves. On 2026-08-29 it produced 2,848 vector loads in 164 idle seconds. The router now compares an on-disk signature first, so idle reloads are free. **The trigger itself was untouched** at this commit | code_verified / exact |
 
 ---
 
@@ -115,7 +111,7 @@ Root is `TabView(selection:)` at `App/ContentView.swift:259`, each tab in its ow
 | Chat | `ChatScreen` (`Features/Chat/Conversation/ChatScreen.swift:59`) | The full query pipeline (§4) via `sendMessage(_:)` (`ChatScreen+Sending.swift:190`) → `ragService.query(text, topK:, config:)` (`:414-489`); Writing Tools transforms; cloud-consent sheet (`ChatScreen+Body.swift:602`) | `Task` off the main actor, streaming back through `LLMStreamingContext` |
 | Documents | `DocumentLibraryView` (`Features/Documents/Library/DocumentLibraryView.swift:50`) | Ingestion (§3) via `reviewAndEnqueueDocuments(urls)` (`DocumentLibraryView+Body.swift:448`) → `RAGService.enqueueDocuments` (`RAGService+ImportQueue.swift:33`); sample import; reindex and re-embed of a whole container (`ContainerSettingsSheet+Chunking.swift:93`); wipe | `MainActor` enqueue, then the serial ingestion loop (§3.1) |
 | Atlas | `AdaptiveVisualizationsView` (`Features/Telemetry/Visualizations/AdaptiveVisualizationsView.swift:125`) | `LibraryVisualizationEngine.shared.analyze(containerId:)` on appear: dimensionality reduction over every vector in the container, then SceneKit for the 3D atlas (`Embedding3DView.swift`) | Background `Task`; SceneKit renders on the GPU |
-| Database | `DatabaseDashboardView` (`Features/Database/DatabaseDashboardView.swift:13`) | FTS5 statistics, optimize, rebuild, vacuum, integrity check, search benchmark, K-means cluster labelling with LLM naming (`:155-167`) | Background `Task` with a watchdog |
+| Database | `DatabaseDashboardView` (`Features/Database/DatabaseDashboardView.swift:13`) | FTS5 statistics, optimize, rebuild, vacuum, integrity check, search benchmark, K-means cluster labeling with LLM naming (`:155-167`) | Background `Task` with a watchdog |
 | Settings | `SettingsView` (`Features/Settings/SettingsView.swift:21`) | GPU profile change (`DeviceCapabilityService.shared.setGPUProfile`, `:105`), iCloud sync toggle (`SettingsView+ModelAndCloud.swift:243`), model configuration sheet, developer diagnostics hub with benchmark and validation runs | `MainActor`, then whatever the service does |
 
 Seven settings keys have a UI and no reader in the service layer:
@@ -148,7 +144,7 @@ to `RAGService.query`, so a Siri question runs the same §4 pipeline in the back
 | 6 | Auto-adapt configuration | Step 1.5 at `RAGService+Import.swift:782-995`, stage `.analyzing` | | code_verified / exact |
 | 7 | Embed | Step 2 at `RAGService+Import.swift:293`, stage `.embedding` (`:1040`) | See §3.4 | code_verified / exact |
 | 8 | Build chunk records | Step 3 at `RAGService+Import.swift:1453` | | code_verified / exact |
-| 9 | Store vectors | Step 4 at `RAGService+Import.swift:317`: `db.storeBatch(chunks:)` (`:339`), `db.persist()` (`:340`) | Actor-serialised | code_verified / exact |
+| 9 | Store vectors | Step 4 at `RAGService+Import.swift:317`: `db.storeBatch(chunks:)` (`:339`), `db.persist()` (`:340`) | Actor-serialized | code_verified / exact |
 | 10 | Spotlight chunks | Step 4.0.0 at `RAGService+Import.swift:1122` (if enabled) | | code_verified / exact |
 | 11 | Store chunk rows in FTS5 | Step 4.0.1 at `RAGService+Import.swift:1160`, `SQLiteFullTextService.shared.storeChunks` (`:1205`), stage `.indexing` | Actor | code_verified / exact |
 | 12 | Learn vocabulary and Vision entities | Steps 4.1 and 4.1b at `RAGService+Import.swift:1216, 1234` | | code_verified / exact |
@@ -195,8 +191,8 @@ switch. Files over 500 MB that cannot be streamed are rejected before reading (`
 | Reserved for the contextual prefix | 80 tokens | `:33` | code_verified / exact |
 | Enforced per chunk | 430 tokens (`safeTokenLimit`) | `:36`, enforced by `enforceTokenLimitOnChunks` (`:79`) using the real tokenizer (`CoreMLSentenceEmbeddingProvider.countTokens`, `:283-288`) | code_verified / exact |
 
-The reason this exists is in the ledger: a padding block once made the token counter a constant,
-and 55% of every document was silently truncated at embedding while every log line read healthy.
+The ledger has the reason: a padding block once made the token counter a constant,
+and 55% of library content never reached the embedder while every log line read healthy.
 The counter now goes through the same tokenizer the model uses. Chunks that are still oversized
 after splitting are logged at `DocumentProcessor+TokenLimits.swift:226` and will be truncated by the model.
 `[evidence_level: code_verified, confidence: high]`
@@ -208,13 +204,13 @@ after splitting are logged at `DocumentProcessor+TokenLimits.swift:226` and will
 | Provider selection | Default `coreml_sentence_embedding`. On iOS 27 and macOS 27 with `CoreAI` importable, `SettingsStore` resolves the default to `coreai_sentence_embedding` and auto-migrates a saved Core ML default | `Services/Infrastructure/Configuration/SettingsStore.swift:531-544`; `EmbeddingService.swift:127-146` | code_verified / exact |
 | Core AI provider | `@available(iOS 27, macOS 27)`, loads `EmbeddingModel.bundle/main.mlirb` through `AIModel(contentsOf:)`. `CoreAI.framework` is present in the installed iOS 27 SDK. Pooling reads the CLS row; the Core ML path mean-pools. The vector space is the same 384 dimensions | `Services/Embedding/Providers/CoreAISentenceEmbeddingProvider.swift:11-16, 104`; `CoreMLSentenceEmbeddingProvider.swift:70-73` | code_verified / exact |
 | Core ML provider load | Lazy, on first `embed()`. `MLModel(contentsOf: EmbeddingModel.mlmodelc, configuration:)` with `computeUnits` from `DeviceCapabilityService.preferredComputeUnits`; during ingestion the model is reloaded with `embeddingComputeUnitsDuringIngestion` (`enableIngestionMode`, `:137-165`) | `CoreMLSentenceEmbeddingProvider.swift:183-232` | code_verified / exact |
-| Compute units by profile | Query and reranker path: Efficiency and Balanced → `.cpuAndNeuralEngine`; Performance and Maximum → `.all`. Ingestion embedding: Efficiency → `.cpuAndNeuralEngine`; everything else → `.all`. Maximum used to return `.cpuAndGPU`, which **excluded** the Neural Engine and was slower than Performance; fixed 2026-08-26 | `DeviceCapabilityService.swift:812-821, 844-851` | code_verified / exact |
-| One inference | Tokenise (`Tokenizers`), fill pooled `MLMultiArray` triples (`input_ids`, `attention_mask`, `token_type_ids`, sequence length 512, pool at `:21-54`), `model.prediction(from:)` (`:350`), attention-masked mean pool over `last_hidden_state` (`:364-368`), L2 normalise with vDSP, clamped so a zero vector cannot divide by zero | `CoreMLSentenceEmbeddingProvider.swift:300-430` | code_verified / exact |
+| Compute units by profile | Query and reranker path: Efficiency and Balanced → `.cpuAndNeuralEngine`; Performance and Full Power (`maximum`) → `.all`. Ingestion embedding: Efficiency → `.cpuAndNeuralEngine`; everything else → `.all`. Maximum used to return `.cpuAndGPU`, which **excluded** the Neural Engine and was slower than Performance; fixed 2026-08-26 | `DeviceCapabilityService.swift:812-821, 844-851` | code_verified / exact |
+| One inference | Tokenize (`Tokenizers`), fill pooled `MLMultiArray` triples (`input_ids`, `attention_mask`, `token_type_ids`, sequence length 512, pool at `:21-54`), `model.prediction(from:)` (`:350`), attention-masked mean pool over `last_hidden_state` (`:364-368`), L2 normalize with vDSP, clamped so a zero vector cannot divide by zero | `CoreMLSentenceEmbeddingProvider.swift:300-430` | code_verified / exact |
 | Batch | `embedBatch`: sequential for four or fewer texts, else `withThrowingTaskGroup` with width `DeviceCapabilityService.embeddingConcurrency` (§6.3) | `:442-480` | code_verified / exact |
 | Data shape | Chunk text plus contextual prefix in; 384 `Float` out per chunk | | code_verified / exact |
 
-Where does an embedding actually run? For the Core ML path the honest answer is: on whatever Core
-ML picks within the permitted set. On the lower two GPU profiles the GPU is excluded, so it is CPU
+An embedding on the Core ML path runs on whatever Core
+ML picks from the permitted set. On the lower two GPU profiles the GPU is excluded, so it is CPU
 or Neural Engine. On the upper two it may be any of the three. For Core AI the code has no
 placement control at all. `[evidence_level: code_verified, confidence: high]`
 
@@ -232,7 +228,7 @@ is what reconciles it. `[evidence_level: code_verified, confidence: high]`
 `documents`, `chunks`, `document_pages` (FTS5), `documents_vocab` (fts5vocab), and the plain
 tables `chunk_structured`, `chunk_table_rows`, `document_content`, `document_meta`,
 `semantic_query_cache` (`SQLiteFullTextService.swift:191-347, SQLiteFullTextService+Statistics.swift:336`). The `chunks` table indexes
-`section_title`, `section_path` and `content`, tokenised `porter unicode61`, and leaves the IDs,
+`section_title`, `section_path` and `content`, tokenized `porter unicode61`, and leaves the IDs,
 page number and structure type `UNINDEXED` (`:242-254`). `[evidence_level: code_verified, confidence: exact]`
 
 ### 3.7 What ingestion drops silently
@@ -247,8 +243,8 @@ page number and structure type `UNINDEXED` (`:242-254`). `[evidence_level: code_
 | Chunk tail | Anything past 510 tokens after prefix, if a chunk is still oversized after the split pass | `DocumentProcessor+TokenLimits.swift:226` |
 | Whole document | iCloud placeholder not materialised within 20 s | `WorkspaceSyncService+Bootstrap.swift:509` |
 
-Each of these is logged; none of them is surfaced as a count the user can see, which is the
-failure class the ledger keeps recording. The `IngestionStageLedger`
+Each of these is logged, and none of them is shown to the user as a count. The ledger keeps
+recording that kind of failure. The `IngestionStageLedger`
 (`Services/Document/Processing/IngestionStageLedger.swift`) now names the stage that dropped text.
 `[evidence_level: code_verified, confidence: high]`
 
@@ -280,15 +276,15 @@ Line numbers are in `RAGService.swift` unless a path is given.
 | 0 | Corpus vocabulary | Build or fetch the container's vocabulary (`RAGService+QueryPreparation.swift:228`) | CPU | | code_verified / exact |
 | 1 | Query understanding | Optional LLM rewrite when `enableQueryRewriting` (`RAGService+QueryPreparation.swift:302`, reader at `:308`), then corpus-aware expansion (`:431-495`) and answer-intent classification (`:559`) | FoundationModels, framework-decided | | code_verified / exact |
 | 2 | Query embedding | Same provider as ingestion, one text (`RAGService+QueryPreparation.swift:604-634`) | Core ML or Core AI, as §3.4 | 1 vector | code_verified / exact |
-| 3 | Hybrid search | `HybridSearchService.searchWithFTS5` (`Services/RAG/Retrieval/HybridSearchService.swift:1007-1060`): `async let` vector search and FTS5 search **in parallel**. Vector side asks for `topK × 3` (`× 2` when `topK > 50`, `:250`); FTS5 side `min(topK × 3, 60)` (`:1030`); structured rows `min(topK × 3, 36)` (`:1036`). Fusion is Reciprocal Rank Fusion with `k = 60` (`:293-299`) and the weights the caller passes; on the first pass, vector 0.50 and keyword 0.50 in a default library, moved by the query's intent to 0.45 and 0.55 for keyword questions or 0.60 and 0.40 for conceptual ones, each clamped to 0.35 to 0.65 (corrected 2026-09-29: this said "weights vector 0.7, keyword 0.3", which is only the initialiser's default at `:208`; every `RAGService` construction passes explicit weights, e.g. `RAGService.swift@8be003a:10490, 10562`, from `QueryProfileService.swift:39-52` over `RetrievalConfig.default` at `KnowledgeContainer.swift:266-273`, with the intent deltas at `QueryEnhancementService.swift:37-50`, all read at `8be003a`). Two later Standard searches re-fuse leaning keyword: the retrieval cascade (`RAGService.swift@8be003a:11051-11067`, weights from `RetrievalPolicyService.swift:119-130`: lexical = min(0.65, lexicalWeight + 0.20 or 0.12), vector = max(0.35, 1 - lexical), so 0.35 and 0.65 or 0.38 and 0.62 in a default library) when retrieval looks weak, and a keyword retry at vector 0.3, keyword 0.7 (`RAGService.swift@8be003a:11145-11166`) when the top reranked score is below 0.45 and the cleaned keyword query differs from the question. No path fuses at vector 0.7, keyword 0.3; only `HybridSearchServiceTests.swift:70` uses the initialiser's default. The FTS5 path fuses at `:1186-1192` with the same caller weights. Keyword hits that would fall below the cut are re-attached up to `max(4, topK / 6)` survivors (`:377`). Section-title and path boosts are applied afterwards (`:10453`) | See 4.3 | `initialTopK` is 30 in Standard (`Core/Models/RAGQualityMode.swift:74-80`), so 90 vector + up to 60 lexical candidates in, a fused ranked list out | code_verified / exact |
-| 4 | Rerank | `RAGEngine.rerank` (`Services/RAG/Orchestration/RAGEngine.swift:294`) → `rerankWithCrossEncoder` (`:1404`): query and passage tokenised together to 512 tokens (`:1412`), `MLModel.prediction` per pair, concurrent via `withTaskGroup` (`:1516`). Called with `topK: effectiveTopK × 3` and trimmed to that (`:10502, 10535`) | Core ML, `computeUnits = .all`, low-precision GPU accumulation allowed (`RAGEngine.swift:86-87`) | Up to 90 pairs scored | code_verified / exact |
+| 3 | Hybrid search | `HybridSearchService.searchWithFTS5` (`Services/RAG/Retrieval/HybridSearchService.swift:1007-1060`): `async let` vector search and FTS5 search **in parallel**. Vector side asks for `topK × 3` (`× 2` when `topK > 50`, `:250`); FTS5 side `min(topK × 3, 60)` (`:1030`); structured rows `min(topK × 3, 36)` (`:1036`). Fusion is Reciprocal Rank Fusion with `k = 60` (`:293-299`) and the weights the caller passes; on the first pass, vector 0.50 and keyword 0.50 in a default library, moved by the query's intent to 0.45 and 0.55 for keyword questions or 0.60 and 0.40 for conceptual ones, each clamped to 0.35 to 0.65 (corrected 2026-09-29: this said "weights vector 0.7, keyword 0.3", which is only the initializer's default at `:208`; every `RAGService` construction passes explicit weights, e.g. `RAGService.swift@8be003a:10490, 10562`, from `QueryProfileService.swift:39-52` over `RetrievalConfig.default` at `KnowledgeContainer.swift:266-273`, with the intent deltas at `QueryEnhancementService.swift:37-50`, all read at `8be003a`). Two later Standard searches re-fuse leaning keyword: the retrieval cascade (`RAGService.swift@8be003a:11051-11067`, weights from `RetrievalPolicyService.swift:119-130`: lexical = min(0.65, lexicalWeight + 0.20 or 0.12), vector = max(0.35, 1 - lexical), so 0.35 and 0.65 or 0.38 and 0.62 in a default library) when retrieval looks weak, and a keyword retry at vector 0.3, keyword 0.7 (`RAGService.swift@8be003a:11145-11166`) when the top reranked score is below 0.45 and the cleaned keyword query differs from the question. No path fuses at vector 0.7, keyword 0.3; only `HybridSearchServiceTests.swift:70` uses the initializer's default. The FTS5 path fuses at `:1186-1192` with the same caller weights. Keyword hits that would fall below the cut are re-attached up to `max(4, topK / 6)` survivors (`:377`). Section-title and path boosts are applied afterwards (`:10453`) | See 4.3 | `initialTopK` is 30 in Standard (`Core/Models/RAGQualityMode.swift:74-80`), so 90 vector + up to 60 lexical candidates in, a fused ranked list out | code_verified / exact |
+| 4 | Rerank | `RAGEngine.rerank` (`Services/RAG/Orchestration/RAGEngine.swift:294`) → `rerankWithCrossEncoder` (`:1404`): query and passage tokenized together to 512 tokens (`:1412`), `MLModel.prediction` per pair, concurrent via `withTaskGroup` (`:1516`). Called with `topK: effectiveTopK × 3` and trimmed to that (`:10502, 10535`) | Core ML, `computeUnits = .all`, low-precision GPU accumulation allowed (`RAGEngine.swift:86-87`) | Up to 90 pairs scored | code_verified / exact |
 | 4.3 | Confidence filter | Drop below the mode's `minSimilarity`: 0.28 Standard, 0.25 Deep Think, 0.20 Maximum (`RAGQualityMode.swift:85-92`); procedural queries raise the bar (`:10822`); lenient mode lowers it (`:10784`) | CPU | | code_verified / exact |
 | 4.4 | Document spread | Ensure more than one document is represented before diversifying (`RAGService+QueryRetrieval.swift:1365`) | CPU | | code_verified / exact |
 | 4.5 | MMR | `RAGEngine.applyMMR` with `mmrLambda` 0.60 / 0.55 / 0.50 by mode (`RAGQualityMode.swift:210-217`). The pairwise similarity matrix goes to Metal when there are more than 50 candidates **and** `useMetalForVectorOps` **and** a GPU device exists (`RAGEngine.swift:155-160`), else CPU | GPU or CPU, decided at `RAGEngine.swift:158` | Diversified set | code_verified / exact |
 | 4.6 | Expansion | Parent document retrieval when enabled (`RAGService+QueryRetrieval.swift:990`, reader `:996`), cross-reference resolution (`:1058`), targeted spec retrieval (`RAGService+QueryContext.swift:1032`) | CPU + SQLite | | code_verified / exact |
 | 4.7 | Contextual compression | Optional extractive sentence filtering (`RAGService+QueryContext.swift:1070`, reader `:1085`), followed by a one-second cooldown to protect the Foundation Models rate budget (`:189`) | FoundationModels when enabled | | code_verified / exact |
 | 4.9 | Graph-based packing | `ContextPackingService` (`RAGService+QueryContext.swift:198`; `Services/RAG/Retrieval/ContextPackingService.swift`) | CPU | | code_verified / exact |
-| 5 | Context assembly | Off-main string build (`:12066`); extractive summarisation (`:12650`); step 5.10's extractive QA block is commented out (`:12731`) (corrected 2026-09-29: this said "extractive QA is disabled, generation always runs"; the same extractor answers value questions without generation through `highPrecisionLookupOverrideAnswer`, live at `RAGService.swift@8be003a:8705, 8734, 9199, 14383, 15192` at `8be003a`) | CPU | Chunks that do not fit the token budget are trimmed and their IDs recorded (`ContextPackingService.swift:208-218`) | code_verified / exact |
+| 5 | Context assembly | Off-main string build (`:12066`); extractive summarization (`:12650`); step 5.10's extractive QA block is commented out (`:12731`) (corrected 2026-09-29: this said "extractive QA is disabled, generation always runs"; the same extractor answers value questions without generation through `highPrecisionLookupOverrideAnswer`, live at `RAGService.swift@8be003a:8705, 8734, 9199, 14383, 15192` at `8be003a`) | CPU | Chunks that do not fit the token budget are trimmed and their IDs recorded (`ContextPackingService.swift:208-218`) | code_verified / exact |
 | Plan | Post-retrieval model plan | `makePostRetrievalModelPlan` (`RAGService+QueryRetrieval.swift:122`, defined `RAGService+Generation.swift:1138`) → `ModelExecutionPlanner.makePlan` (§4.4) | CPU | | code_verified / exact |
 | 6 | Generation | `switch plan.synthesisTarget` (`RAGService+QueryRetrieval.swift:134`): `.privateCloudCompute` (`:135`), `.onDevice` and `.deterministic` (`:206`), `.abstain` (`:233`). Local generation goes through `LLMService` (§4.5) | FoundationModels, framework-decided; or PCC | | code_verified / exact |
 | Gates | Verification | `VerificationGateService` (§4.6) | CPU, plus one embedding call for Gate E | Claims in, supported and unsupported claims out | code_verified / exact |
@@ -314,7 +310,7 @@ never reaches it (`RAGService+QueryContext.swift:1080-1086`, `RAGService+QueryPi
 
 1. `gpuThreshold = 1000` (`:501`). If the container holds at least 1,000 vectors,
    `DeviceCapabilityService.useMetalForVectorOps` is true (`:503`; true only on the Performance and
-   Maximum profiles and never during background CPU-only ingestion,
+   Full Power profiles and never during background CPU-only ingestion,
    `DeviceCapabilityService.swift:923-934`), **and**
    `GPUComputeService.isGPUAvailable` (`:505-507`; `isGPUAvailable` is "a Metal device and a
    command queue exist", `GPUComputeService.swift:196`), the whole memory-mapped buffer is handed
@@ -327,10 +323,10 @@ never reaches it (`RAGService+QueryContext.swift:1080-1086`, `RAGService+QueryPi
    `DeviceCapabilityService.batchMatrixMultiplyThreshold` (16 on M-series, `Int.max` on
    unsupported devices, `DeviceCapabilityService.swift:619`), one `vDSP_mmul` over the mapped
    buffer (`:536`), else one `vDSP_dotpr` per vector against the mapped pointer (`:365`).
-3. Scores are normalised by the stored norms and the top `min(topK, count)` are selected.
+3. Scores are normalized by the stored norms and the top `min(topK, count)` are selected.
 
-So the sentence "GPU above a thousand chunks" has three hidden conditions (the Performance or
-Maximum GPU profile, a Metal device, and a successful kernel compile) and the CPU path has its own
+So "GPU above a thousand chunks" leaves out three conditions (the Performance or
+Full Power GPU profile, a Metal device, and a successful kernel compile) and the CPU path has its own
 two-tier switch. The user's GPU execution profile gates this path through `useMetalForVectorOps`,
 the same flag that gates MMR (`RAGEngine.swift:155-160`), and it also sets Core ML compute units;
 on the default Balanced profile (`DeviceCapabilityService.swift:950`) vector search stays on the
@@ -357,7 +353,7 @@ order, each cut to `min(remaining, max(240, maximumCharacters / min(count, 8)))`
 truncation is silent in the payload; the plan records the budget it used.
 `[evidence_level: code_verified, confidence: exact]`
 
-Consent is asked only after retrieval, once the planner has selected PCC and built the minimised
+Consent is asked only after retrieval, once the planner has selected PCC and built the minimized
 payload (`RAGService+QueryPipeline.swift:469-470`). A denied consent forces `executionContext = .onDeviceOnly`
 (`RAGService+QueryRetrieval.swift:168-200`). `[evidence_level: code_verified, confidence: exact]`
 
@@ -611,9 +607,9 @@ Line numbers are in `Services/Agentic/AgenticOrchestrator.swift` unless a path i
 | `Services/Document/Classification/CoreMLRegionDetector.swift:177` | `.all` | Region detection | Any | |
 | `Services/Document/Classification/CoreMLDocumentClassifier.swift:223` | `.cpuAndNeuralEngine` | Document classification | CPU or ANE | |
 | `Services/RAG/Extraction/ExtractiveQAService.swift:139` (removed in 5.7 on 2026-10-20: nothing referenced it) | `.cpuAndNeuralEngine` | Span model, **dormant**: the placeholder returns nil, and step 5.10's extractive block is commented out (`RAGService+QueryPipeline.swift:556`) (corrected 2026-09-29: this said "generation always runs"; the heuristic extractor still answers value questions without generation, §4.2 step 5) | | |
-| `Services/Infrastructure/Compute/GPUComputeService.swift:258-280, 701, 764` | Metal kernels `batchCosineSimilarity`, `…SIMD`, `…Threadgroup`, `batchNormalize`, `mmrDiversityMatrix` | Vector similarity, normalisation, MMR matrix | GPU | CPU `vDSP` (`:26` in `batchCosineSimilarity`) |
+| `Services/Infrastructure/Compute/GPUComputeService.swift:258-280, 701, 764` | Metal kernels `batchCosineSimilarity`, `…SIMD`, `…Threadgroup`, `batchNormalize`, `mmrDiversityMatrix` | Vector similarity, normalization, MMR matrix | GPU | CPU `vDSP` (`:26` in `batchCosineSimilarity`) |
 | `Services/VectorStore/BNNSVectorDatabase.swift:365, 536` | `vDSP_dotpr`, `vDSP_mmul` | Similarity below 1,000 vectors | CPU SIMD | |
-| `Services/Infrastructure/Compute/BNNSGraphService.swift` (removed in 5.7 on 2026-10-20: nothing referenced it) | Accelerate BNNS and vDSP | Batch normalisation, cosine matrices, softmax, fusion arithmetic | CPU SIMD | |
+| `Services/Infrastructure/Compute/BNNSGraphService.swift` (removed in 5.7 on 2026-10-20: nothing referenced it) | Accelerate BNNS and vDSP | Batch normalization, cosine matrices, softmax, fusion arithmetic | CPU SIMD | |
 | `Services/Document/Processing/DocumentProcessor+ImagesAndOCR.swift:419` | `VNRecognizeTextRequest` | OCR | Framework-decided | PDFKit text layer |
 | `StructuredDocumentParser.swift:680`, `IntelligentDocumentProcessor.swift:847`, `CoreMLRegionDetector.swift:429` | `RecognizeDocumentsRequest` | Layout and tables | Framework-decided | Plain OCR |
 | `Services/Document/Extraction/AudioTranscriptionService.swift:215-217` | `SFSpeechURLRecognitionRequest`, on-device required | Transcription | Framework-decided, on device | None; the `SpeechAnalyzer` path is compiled out (§3.2) |
@@ -690,8 +686,8 @@ insights" task group belonged to `executeMultiChainReasoning`, which nothing cal
 | Presentation | `fullScreenCover` for camera and the 3D atlas | `sheet` | `ChatComposerV2.swift:178, 187`; `AdaptiveVisualizationsView.swift:275-281` |
 
 `RAGService.swift` has six `canImport(UIKit)` blocks and `DocumentProcessor.swift` three; none of
-the platform seams in this document are `#if os(macOS)`. The ledger's note stands: the `#else`
-half of a `canImport(UIKit)` pair is where macOS has historically received the worse or missing
+the platform branches in this document are `#if os(macOS)`. The ledger's note applies: the `#else`
+half of a `canImport(UIKit)` pair is where macOS has often had the worse or missing
 implementation, and it still builds and still logs healthy.
 `[evidence_level: code_verified, confidence: high]`
 
@@ -699,8 +695,8 @@ implementation, and it still builds and still logs healthy.
 
 ## 8. The failure class, stage by stage
 
-Every serious defect in this app's history had the same shape: a stage discards data and every
-log line still reads healthy. This is where each stage can do that today.
+Several defects in this app had the same shape: a stage dropped data and every
+log line still read healthy. This is where each stage could do that at this commit.
 
 | Stage | Drop | Visible to the user? |
 |---|---|---|
@@ -719,7 +715,7 @@ log line still reads healthy. This is where each stage can do that today.
 
 ## 9. Claims audit of the two earlier documents
 
-Per `oi-claim-audit`: nothing here is withdrawn from either document; these are the places where
+Following `oi-claim-audit`, nothing here is withdrawn from either document. These are the places where
 the source disagrees or adds a condition.
 
 ### 9.1 How OpenIntelligence Works (Opus 5)
@@ -728,7 +724,7 @@ the source disagrees or adds a condition.
 |---|---|
 | "Audio and video go through SpeechAnalyzer" | **Wrong in every build.** The branch is behind `#if canImport(SpeechAnalyzer)`, a module that does not exist, and calls an API shape the SDK does not declare. Transcription runs on `SFSpeechRecognizer` with on-device recognition required (§3.2). |
 | "384-dimensional sentence embeddings, generated on the Neural Engine through Apple's newer on-device inference path where available, falling back to Core ML" | The Core AI path exists and is the default on iOS 27 and macOS 27, so "where available" is right. "On the Neural Engine" is a request, and only on the Core ML path: the lower two GPU profiles request `.cpuAndNeuralEngine`, the upper two `.all`, and Core ML decides. Core AI exposes no placement at all. |
-| "Below 1,000 chunks vDSP_dotpr; at or above 1,000 a Metal compute shader" | Right, with three conditions omitted: the GPU profile must be Performance or Maximum, a Metal device must exist, and the CPU path itself switches to `vDSP_mmul` above the device's batch threshold (§4.3; corrected 2026-09-29 from "two conditions", which left out the profile). |
+| "Below 1,000 chunks vDSP_dotpr; at or above 1,000 a Metal compute shader" | Right, with three conditions omitted: the GPU profile must be Performance or Full Power, a Metal device must exist, and the CPU path itself switches to `vDSP_mmul` above the device's batch threshold (§4.3; corrected 2026-09-29 from "two conditions", which left out the profile). |
 | "Vision's RecognizeDocumentsRequest handles scans, photos and camera captures" | OCR is `VNRecognizeTextRequest`; `RecognizeDocumentsRequest` is the structure and table parser used on pages the complexity triage selects. Both exist; the roles are split. |
 | "the nine SQLite tables" | Confirmed, nine (§3.6). |
 | "Page rendering is zero-copy, converting CIImage straight to CGImage without a PNG round trip" | The render itself is a Quartz raster into a bitmap context at 360 DPI; there is no PNG step, but a full-page bitmap is allocated per page. "Zero-copy" describes the vector store's mmap, not page rendering. |
@@ -744,7 +740,7 @@ the source disagrees or adds a condition.
 | OI-0155 1,000-chunk GPU threshold, caveat "the actual route also depends on device and user GPU policy" | Correct. Device, yes (`isGPUAvailable`), and the user GPU profile, yes (`useMetalForVectorOps`, true only for Performance and Maximum); the profile also gates MMR and Core ML units (§4.3, §6.2; corrected 2026-09-29 from "Half right" and "does **not** gate this path", `BNNSVectorDatabase.swift:503-507`). |
 | OI-0551 Core ML compute units "derived from GPU execution profile and provider policy" | Correct (§3.4). |
 | OI-0570 Neural Engine, status "Core" | The status is a category claim. No line in the app places work on the Neural Engine; five lines permit it (§6.1). "Core" is defensible only as "requested on the default path". |
-| OI-0601 live Neural Engine utilisation, "Future" | Correct; the HUD pulse is synthetic. |
+| OI-0601 live Neural Engine utilization, "Future" | Correct; the HUD pulse is synthetic. |
 | OI-0605 neural extractive QA, "Dormant" | Correct (`RAGService+QueryPipeline.swift:556`). |
 | OI-0185 Metal residency set | Exists (`GPUComputeService.swift:345`). |
 | Pipeline recitation, Standard Query step 10 "post-retrieval ModelExecutionPlan" | Matches the source order (`RAGService+QueryRetrieval.swift:122` after Step 5 at `RAGService+QueryContext.swift:1121`). |
@@ -765,7 +761,7 @@ this document is the one that was checked.
 
 ## 10. What this trace does not cover
 
-- Runtime measurements. Nothing here is a timing or a utilisation figure; the ledger
+- Runtime measurements. Nothing here is a timing or a utilization figure; the ledger
   (`BenchmarkRuns/LEDGER.md`) is the only source for those, and its evidence is uneven.
 - Which unit actually executed a framework-decided call on a given device. No public API
   reports it; Instruments' Core ML and Neural Engine templates on the connected device do.
@@ -788,4 +784,30 @@ ls /Applications/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Develo
 ```
 
 The second command shows that `CoreAI.framework` and `Speech.framework` exist and that no
-`SpeechAnalyzer.framework` does, which is the whole of the §3.2 finding.
+`SpeechAnalyzer.framework` does, which is what §3.2 found.
+
+## Corrections
+
+### 2026-12-24
+
+- **2026-12-24, the opening.** The two notes said what had changed by 5.7; the table replaces them. Was: **Documentation status:** Written 2026-09-01 against commit `4840078` (main, working tree clean
+  apart from this file). Every file:line below was read from that tree on that date, either
+  directly or through a delegated inventory that was then re-checked line by line. Line numbers
+  drift; the symbol names do not, so re-verify with the commands in §11 before quoting a number.
+  `[evidence_level: code_verified, confidence: exact_for_symbols_high_for_line_numbers]`
+
+  **Since then (note of 2026-10-12).** The trace below is the tree of 2026-09-01. Two of its statements about the
+  embedder no longer describe the open release. Where it says Core AI is the default on iOS 27 and macOS 27
+  (the claims audit rows on the embedding sentence and on OI-0126): from 5.7 a new library on iPhone and iPad
+  uses the Core ML copy and only macOS 27 defaults to Core AI (`EmbeddingProviderDefaults`). Where it says Core
+  AI exposes no placement: that is still what the API offers, and the placement has since been measured. The
+  Core AI copy fails Neural Engine validation when loaded and runs on the GPU (iPhone 16 Pro Max 2026-10-10,
+  M3 Pro Mac 2026-10-12; figures in `Docs/ai/DECISIONS.md`, 2026-10-10). Nothing else below was re-read.
+  `[evidence_level: measured for the placement, code_verified for the default, confidence: medium]`
+
+  **Since then (note of 2026-10-20).** The query, verification and agentic sections were read against
+  the working tree (`b868fc0` plus the 5.7 work in progress), and where today's code differs a dated
+  note follows the section: after the stage table of §4.2, after §4.4, after the token budget in §4.5,
+  after §4.6, a new §5.4 for the loop, and after the ladder in §6.3. A second review that evening
+  corrected §4.4, §4.6 and §5.4 again and re-pinned `RAGService.swift` lines to the working tree read
+  at 22:17. The text of 2026-09-01 is kept as it was.

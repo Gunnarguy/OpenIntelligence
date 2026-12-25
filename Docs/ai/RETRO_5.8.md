@@ -1,8 +1,9 @@
 # 5.8 workflow retrospective, and what to build before 5.9
 
-Written 2026-11-20 at the owner's request ("look for the gaps, look for the frustrations, look for the things that
-you might've missed at first but then eventually caught"). This is about how the work was done, not what shipped;
-what shipped is `Docs/USER_CHANGELOG.md`, `## v5.8`.
+This is a review of how the work on 5.8 was done, written on 2026-11-20 after it was submitted. It lists ten gaps. Something
+was built for nine of them the same day, and the tenth is the owner's call ("Built so far", at the end). What shipped in 5.8 is in
+`Docs/USER_CHANGELOG.md`, `## v5.8`. The owner asked for it ("look for the gaps, look for the frustrations, look for the
+things that you might've missed at first but then eventually caught").
 
 Method: every message the owner typed in this repository's Claude Code sessions from 2026-10-23 to 2026-11-20 was
 extracted from the transcripts (859 messages, 58 sessions), 332 with a frustration, repeat or correction marker were
@@ -29,7 +30,7 @@ has two meanings, and they under-count because the extraction left out messages 
 | 1 | Nothing checked the store record before submitting. | The 3.1.2 rejection cost about 15 hours of review queue. `scripts/asc_prepare_release.rb` checks lengths only. The paywall already linked Apple's Terms; the description did not. | A submit gate: one script that reads App Store Connect and refuses to submit until every automated-review requirement holds (Terms and privacy links when subscriptions exist, lengths, build attached and processed, review notes under 4,000, screenshots per required size, age-rating answers, tag commit equals build commit). |
 | 2 | The owner was the test harness for his phone. | About 40 "check trace" or "just ran" messages on 10 days; 522 trace pulls. | A phone watch: a background poll of the phone's journal and crash logs that wakes the agent on each new question, answer or crash, so it reports without being told. |
 | 3 | No way to tell which build is on the phone. | About 27 "is it on my phone" or "was this the new build" messages on 13 days. The app carries no commit stamp. | Commit hash and build time in Settings, About and in every journal line; install after every green build of a Swift change when the phone is reachable; one line back saying what was installed. |
-| 4 | App-lifecycle behaviour had no test. | Answers failing after leaving the app were raised 2026-11-04 and were still being fixed on submission day (about 27 messages on 9 days); 14 crash or freeze reports. The unit suite covers no backgrounding. | Scenario tests: leave during an answer, leave during an import, lock, kill and reopen, first launch after an install. Simulator on every pre-submit; the phone through Xcode 27's device interaction tools, whose description says they drive a physical device (read 2026-11-20, not yet tried on his iPhone). |
+| 4 | App-lifecycle behavior had no test. | Answers failing after leaving the app were raised 2026-11-04 and were still being fixed on submission day (about 27 messages on 9 days); 14 crash or freeze reports. The unit suite covers no backgrounding. | Scenario tests: leave during an answer, leave during an import, lock, kill and reopen, first launch after an install. Simulator on every pre-submit; the phone through Xcode 27's device interaction tools, whose description says they drive a physical device (read 2026-11-20, not yet tried on his iPhone). |
 | 5 | One conversation carried the release. | 49 compactions; "I just had to compact please make sure that you understand everything"; the 4K and 8K window came up on 9 days although a memory marks it settled. | One session per workstream, started fresh from `STATE.md`. A single release page (scope, definition of done, measured numbers, open device checks) that the session brief prints. Consolidate the 120 memory files. |
 | 6 | Quality work started before its baseline existed. | 2026-11-11 "youre saying none of hte changes made make this any better"; 2026-11-12 "only for this thing to basically be just as bad". `Docs/ai/MEASUREMENTS.md` still lists all 11 answer questions as Partly or Open. | A paired-run command: record the baseline, make the change, run the same set, print the difference. Retrieval sets need no Apple model, so they can run on Xcode Cloud in a manual-only test workflow (needs his approval to create). |
 | 7 | UI went to his phone before he saw it. | About 35 messages on 11 days (noisy count): "tacky", "jumps around", "looks the exact same just renamed". | A design sheet from his rulings (`Docs/ai/DESIGN.md`), and before and after screenshots sent to him before any install of a UI change (Simulator, or Xcode's preview rendering). |
@@ -43,7 +44,7 @@ has two meanings, and they under-count because the extraction left out messages 
 - Roadmap rows as a list of 149: the `device-pass` skill, five phone steps and seven Mac steps (2026-11-04).
 - Asking before every edit and push: standing approvals (2026-11-18).
 - Recording a release when Apple approves it: `~/.agents/bin/oi_release_watch.py` (2026-11-19).
-- Replies to the thesis student that repeated or misstated things: the `reply-check` and `thesis-student` skills.
+- Replies to people that repeated or misstated things: the `reply-check` skill.
 
 ## Order to build
 

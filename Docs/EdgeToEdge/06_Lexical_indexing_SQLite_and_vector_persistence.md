@@ -1,6 +1,6 @@
 # Module 06. Lexical indexing, SQLite, and vector persistence
 
-Forty-nine concepts. Two filing systems for the same cards, plus the machinery that searches the vectors, and the honest answer about the GPU.
+Forty-nine concepts. Two filing systems for the same cards, plus the machinery that searches the vectors, and what the GPU does and doesn't do.
 
 ## The ladder
 
@@ -10,24 +10,24 @@ Forty-nine concepts. Two filing systems for the same cards, plus the machinery t
 
 **Like less of an idiot.** Neither index is enough alone, which is why both exist. FTS5 keeps nine tables; the `chunks` table indexes section title, section path and content with weights 10, 5 and 1, so a match in a heading beats the same word in prose. The Porter stemmer makes "run" match "running." Write-ahead logging lets the UI read while ingestion writes, and a three-second busy timeout stops normal contention from becoming an error. Vectors are memory-mapped, so a library of tens of thousands of chunks costs almost no heap to search. Searching is an exact scan over every vector; there's no approximate index, because at phone-library scale exact is fast enough and never loses recall.
 
-**Average Joe.** Where does the GPU come in? For search, in two jobs behind one switch: comparing your question's vector against a big library, here, and building the similarity matrix for the diversity step in module 08, above 50 candidates. If the library has a thousand or more vectors, the GPU profile is Performance or Maximum, and a Metal device exists, the mapped buffer is handed to a small Metal program with no copy. Otherwise it's the CPU with Accelerate, which is what Efficiency and the default, Balanced, always get. That's the entire honest GPU story for search. The user's GPU profile setting does decide this, and other things too; until 2026-09-29 this paragraph said it did not, and that the GPU came in only here, for one job.
+**Average Joe.** Where does the GPU come in? For search, in two jobs behind one switch: comparing your question's vector against a big library, here, and building the similarity matrix for the diversity step in module 08, above 50 candidates. If the library has a thousand or more vectors, the Compute Profile is Performance or Full Power, and a Metal device exists, the mapped buffer is handed to a small Metal program with no copy. Otherwise it's the CPU with Accelerate, which is what Efficiency and the default, Balanced, always get. That's all the GPU does for search. The profile decides other things too: which processors Core ML may use, how many passages the reranker reads, and how much of a page is read again.
 
-**Dot-connector.** The two stores have different failure shapes. SQLite is transactional inside itself. The vector store is atomic inside itself. Nothing is transactional across the two, which is why the ingestion module talks about a window where a document is in one and not the other. Also, the `VectorStoreRouter` keeps one live store instance per container file on purpose: two instances mapping the same file would be two truths about one library. And "persistentJSON" in a settings file is a historical name that now means the BNNS binary store, kept so old libraries keep working.
+**Dot-connector.** The two stores have different failure shapes. SQLite is transactional inside itself. The vector store is atomic inside itself. Nothing is transactional across the two, which is why the ingestion module talks about a window where a document is in one and not the other. Also, the `VectorStoreRouter` keeps one live store instance per container file on purpose: two instances mapping the same file could disagree about one library. And "persistentJSON" in a settings file is a historical name that now means the BNNS binary store, kept so old libraries keep working.
 
-**Expert.** `SQLiteFullTextService` is the actor owning the connection. Nine tables: FTS5 virtual tables `documents`, `chunks`, `document_pages`, `documents_vocab`; ordinary tables `chunk_structured`, `chunk_table_rows`, `document_content`, `document_meta`, `semantic_query_cache`. `chunks` uses `tokenize='porter unicode61'`; unindexed columns get weight 0 in the `bm25()` call; `PRAGMA journal_mode=WAL` and `busy_timeout=3000`. Fallback BM25 in `HybridSearchService`: k1 1.5, b 0.5, lowered from 0.75 because chunks are near-uniform in length. `BNNSVectorDatabase`: `_vectors.bin` (contiguous Float32), `_norms.bin`, metadata JSON, mmap on load; `search` switches at `count >= 1000 && useMetalForVectorOps && isGPUAvailable` (the Performance or Maximum profile with no CPU-only background ingestion running; a Metal device and command queue) to `GPUComputeService.batchCosineSimilarityFlatBuffer`, which picks a threadgroup kernel at 1,000 or more documents when safe, else a SIMD kernel; below that, CPU: one `vDSP_mmul` over the mapped buffer when the count is at least the device's batch threshold (16 on M-series, `Int.max` on unsupported), else per-vector `vDSP_dotpr`. Partial top-k selection avoids sorting the whole corpus. Metal buffers come from a size-bucketed pool with a residency set on supporting OS versions; the pool clears under memory warnings on iOS. `[evidence_level: code_verified, confidence: exact, evidence_source: BNNSVectorDatabase.swift:975, 1122-1130, 1145, 1158-1165, 508-511; DeviceCapabilityService.swift:985-990, 1007-1012; GPUComputeService.swift:196, 741-770; corrected 2026-09-29 from a switch on count and isGPUAvailable alone, and from batchCosineSimilarity, which search does not call]`
+**Expert.** `SQLiteFullTextService` is the actor owning the connection. Nine tables: FTS5 virtual tables `documents`, `chunks`, `document_pages`, `documents_vocab`; ordinary tables `chunk_structured`, `chunk_table_rows`, `document_content`, `document_meta`, `semantic_query_cache`. `chunks` uses `tokenize='porter unicode61'`; unindexed columns get weight 0 in the `bm25()` call; `PRAGMA journal_mode=WAL` and `busy_timeout=3000`. Fallback BM25 in `HybridSearchService`: k1 1.5, b 0.5, lowered from 0.75 because chunks are near-uniform in length. `BNNSVectorDatabase`: `_vectors.bin` (contiguous Float32), `_norms.bin`, metadata JSON, mmap on load; `search` switches at `count >= 1000 && useMetalForVectorOps && isGPUAvailable` (the Performance or Full Power profile with no CPU-only background ingestion running; a Metal device and command queue) to `GPUComputeService.batchCosineSimilarityFlatBuffer`, which picks a threadgroup kernel at 1,000 or more documents when safe, else a SIMD kernel; below that, CPU: one `vDSP_mmul` over the mapped buffer when the count is at least the device's batch threshold (16 on M-series, `Int.max` on unsupported), else per-vector `vDSP_dotpr`. Partial top-k selection avoids sorting the whole corpus. Metal buffers come from a size-bucketed pool with a residency set on supporting OS versions; the pool clears under memory warnings on iOS. `[evidence_level: code_verified, confidence: exact, evidence_source: BNNSVectorDatabase.swift:975, 1122-1130, 1145, 1158-1165, 508-511; DeviceCapabilityService.swift:985-990, 1007-1012; GPUComputeService.swift:196, 741-770; corrected 2026-09-29 from a switch on count and isGPUAvailable alone, and from batchCosineSimilarity, which search does not call]`
 
-**Expert's expert.** The bank's caveat on the GPU threshold is right: the route depends on the user's GPU policy, through the same "use Metal for vector ops" switch that gates the MMR similarity matrix (above 50 candidates). Until 2026-09-29 this paragraph called the caveat wrong, although the switch has been in `BNNSVectorDatabase.search` since `fcb61d2` (2026-07-15), before this module was written. The profile also gates Core ML compute units, ingestion embedding units and concurrency ceilings. The word bank's "nine-column chunks FTS schema" is real and the column order is part of the scoring contract: a missing weight shifts every later weight silently. The `Vectura` adapter and its HNSW are kept only for libraries configured that way; they are not the default and not maintained as the architecture. `[evidence_level: code_verified, confidence: exact, evidence_source: BNNSVectorDatabase.swift:1124-1130 and RAGEngine.swift:155-160, both reading DeviceCapabilityService.useMetalForVectorOps (:985-990, 1007-1012); git merge-base puts fcb61d2 in the history of 9c6fcbc, the commit this module was written against]`
+**Expert's expert.** The bank's caveat on the GPU threshold is right: the route depends on the user's GPU policy, through the same "use Metal for vector ops" switch that gates the MMR similarity matrix (above 50 candidates). It has been in `BNNSVectorDatabase.search` since `fcb61d2` (2026-07-15). The profile also gates Core ML compute units, ingestion embedding units and concurrency ceilings. The word bank's "nine-column chunks FTS schema" is real and the column order is part of the scoring contract: a missing weight shifts every later weight silently. The `Vectura` adapter and its HNSW are in the source and never compile, because the app doesn't include the package they need. `[evidence_level: code_verified, confidence: exact, evidence_source: BNNSVectorDatabase.swift:1124-1130 and RAGEngine.swift:155-160, both reading DeviceCapabilityService.useMetalForVectorOps (:985-990, 1007-1012); git merge-base puts fcb61d2 in the history of 9c6fcbc, the commit this module was written against]`
 
 ## Every concept
 
 ### 1,000-chunk GPU threshold (Conditional, verified)
-- **Idiot:** small library, CPU; big library, graphics chip, if your GPU profile allows it.
+- **Idiot:** small library, CPU; big library, graphics chip, if your Compute Profile allows it.
 - **Dot-connector:** GPU setup costs fixed time; below a thousand vectors the CPU wins.
-- **Expert:** `count >= 1000` in `BNNSVectorDatabase.search`; the other two conditions are `useMetalForVectorOps` (the Performance or Maximum profile) and `isGPUAvailable`. Until 2026-09-29 this line said the profile is not consulted.
+- **Expert:** `count >= 1000` in `BNNSVectorDatabase.search`; the other two conditions are `useMetalForVectorOps` (the Performance or Full Power profile) and `isGPUAvailable`.
 
 ### _norms.bin (Core, verified)
 - **Idiot:** the file of arrow lengths.
-- **Dot-connector:** precomputed so the CPU batch path can normalise after one big multiply.
+- **Dot-connector:** precomputed so the CPU batch path can normalize after one big multiply.
 - **Expert:** written with persistence, mapped beside the vectors.
 
 ### _vectors.bin (Core, verified)
@@ -102,7 +102,7 @@ Forty-nine concepts. Two filing systems for the same cards, plus the machinery t
 
 ### document_meta table (Core, verified)
 - **Idiot:** counts, dates, size, which library.
-- **Dot-connector:** typed metadata needs exact access, not full-text tokenisation.
+- **Dot-connector:** typed metadata needs exact access, not full-text tokenization.
 - **Expert:** written with the document commit.
 
 ### document_pages table (Core, verified)
@@ -132,15 +132,15 @@ Forty-nine concepts. Two filing systems for the same cards, plus the machinery t
 
 ### FTS5 (Core, verified)
 - **Idiot:** SQLite's built-in search engine.
-- **Dot-connector:** substring `LIKE` is too slow and has no ranking; FTS5 has an inverted index, tokenisation, corpus statistics.
+- **Dot-connector:** substring `LIKE` is too slow and has no ranking; FTS5 has an inverted index, tokenization, corpus statistics.
 - **Expert:** four virtual tables in the schema.
 
 ### GPU vector path (Conditional, verified)
 - **Idiot:** the graphics-chip search.
-- **Dot-connector:** at a thousand or more vectors, under the Performance or Maximum profile with Metal present, the mapped buffer goes to a kernel with no copy.
-- **Expert:** `GPUComputeService.batchCosineSimilarityFlatBuffer`; threadgroup kernel at 1,000+ when safe, else SIMD kernel; the bank's "enabled execution profile" condition is right, as `useMetalForVectorOps`. Until 2026-09-29 this line called it wrong and named `batchCosineSimilarity`, which the search does not call.
+- **Dot-connector:** at a thousand or more vectors, under the Performance or Full Power profile with Metal present, the mapped buffer goes to a kernel with no copy.
+- **Expert:** `GPUComputeService.batchCosineSimilarityFlatBuffer`; threadgroup kernel at 1,000+ when safe, else SIMD kernel; the bank's "enabled execution profile" condition is right, as `useMetalForVectorOps`.
 
-### HNSW (Historical, verified only in the Vectura adapter)
+### HNSW (Dormant, in the Vectura adapter, which never compiles)
 - **Idiot:** a shortcut index the app doesn't use.
 - **Dot-connector:** approximate graphs trade recall for speed at scales this app doesn't reach.
 - **Expert:** associated with `VecturaVectorDatabase`; not part of the default pipeline.
@@ -197,8 +197,8 @@ Forty-nine concepts. Two filing systems for the same cards, plus the machinery t
 
 ### SQLite (Core, verified) and SQLiteFullTextService (Core, verified)
 - **Idiot:** the database and the one object allowed to touch it.
-- **Dot-connector:** one serialised owner prevents connection races and keeps schema and ranking policy in one place.
-- **Expert:** an actor; 3,759 lines across 6 files after the 2026-11-05 split; opens on first use, not at launch.
+- **Dot-connector:** one serialized owner prevents connection races and keeps schema and ranking policy in one place.
+- **Expert:** an actor; 3,759 lines across 6 files at 5.9; opens on first use, not at launch.
 
 ### SQLite transaction (Core, verified)
 - **Idiot:** all the rows go in together or not at all.
@@ -223,17 +223,17 @@ Forty-nine concepts. Two filing systems for the same cards, plus the machinery t
 ### VectorDatabase protocol (Core, verified)
 - **Idiot:** the plug shape for pin stores.
 - **Dot-connector:** store, load, search, delete, audit; lets the physical store change under a stable contract.
-- **Expert:** `VectorDatabase.swift`, beneath the router, above BNNS or Vectura.
+- **Expert:** `VectorDatabase.swift`, beneath the router, above BNNS.
 
 ### VectorStoreRouter (Core, verified)
 - **Idiot:** picks the right pin store for the library.
 - **Dot-connector:** one library, one store implementation, one live instance; the controlled switch point for migrations.
-- **Expert:** consulted before persistence and every dense retrieval; compares an on-disk signature before reloading, which is what made the idle churn cheap.
+- **Expert:** consulted before persistence and every dense retrieval; compares an on-disk signature before reloading, so a check that finds nothing new costs almost nothing.
 
-### VecturaVectorDatabase (Conditional, verified)
+### VecturaVectorDatabase (Dormant, verified)
 - **Idiot:** the alternative pin store some old libraries use.
 - **Dot-connector:** kept for compatibility, not the architecture.
-- **Expert:** selected only when the library's vector kind requests it. **Corrected 2026-10-20:** it never compiles: it sits behind `#if canImport(VecturaKit)`, VecturaKit is not a dependency of the app, and a library whose kind requests it falls back to the BNNS store. Read it as Dormant (`VectorStoreRouter.swift:167-172`).
+- **Expert:** it sits behind `#if canImport(VecturaKit)`, and VecturaKit is not a dependency of the app, so it never compiles. A library whose kind requests it gets the BNNS store (`VectorStoreRouter.swift:196`, `:232`).
 
 ### Virtual table (Core, verified)
 - **Idiot:** a table whose insides are run by a plugin.
@@ -244,3 +244,21 @@ Forty-nine concepts. Two filing systems for the same cards, plus the machinery t
 - **Idiot:** write changes to a log first, merge later.
 - **Dot-connector:** readers keep reading while ingestion writes; better crash recovery.
 - **Expert:** `journal_mode=WAL` at open.
+
+## Corrections
+
+What this page said before, word for word, newest first. Each entry has the note that corrected it. The text above is the corrected version.
+
+- **2026-12-24, the threadgroup kernel, Expert.** as `useMetalForVectorOps`. Until 2026-09-29 this line called it wrong and named `batchCosineSimilarity`, which the search does not call.
+- **2026-12-24, the ladder, Average Joe.** the GPU profile is Performance or Maximum, and a Metal device exists, the mapped buffer is handed to a small Metal program with no copy. Otherwise it's the CPU with Accelerate, which is what Efficiency and the default, Balanced, always get. That's the entire honest GPU story for search. The user's GPU profile setting does decide this, and other things too; until 2026-09-29 this paragraph said it did not, and that the GPU came in only here, for one job. **Corrected 2026-12-24:** the profile is called the Compute Profile since 5.8, and its top setting, which was Maximum, is Full Power.
+- **2026-12-24, the ladder, Expert.** (the Performance or Maximum profile with no CPU-only background ingestion running; a Metal device and command queue) **Corrected 2026-12-24:** the profile is called the Compute Profile since 5.8, and its top setting, which was Maximum, is Full Power.
+- **2026-12-24, the ladder, Expert's expert.** Until 2026-09-29 this paragraph called the caveat wrong, although the switch has been in `BNNSVectorDatabase.search` since `fcb61d2` (2026-07-15), before this module was written.
+- **2026-12-24, the ladder, Expert's expert.** The `Vectura` adapter and its HNSW are kept only for libraries configured that way; they are not the default and not maintained as the architecture.
+- **2026-12-24, the 1,000-vector switch, Expert.** are `useMetalForVectorOps` (the Performance or Maximum profile) and `isGPUAvailable`. Until 2026-09-29 this line said the profile is not consulted.
+- **2026-12-24, HNSW, heading.** ### HNSW (Historical, verified only in the Vectura adapter)
+- **2026-12-24, the mapped buffer, Dot-connector.** under the Performance or Maximum profile with Metal present
+- **2026-12-24, SQLiteFullTextService, Expert.** 3,759 lines across 6 files after the 2026-11-05 split; **Corrected 2026-12-24:** the count is the same.
+- **2026-12-24, VectorStoreRouter, Expert.** which is what made the idle churn cheap. **Corrected 2026-12-24:** the wording only.
+- **2026-12-24, the storage protocol, Expert.** - **Expert:** `VectorDatabase.swift`, beneath the router, above BNNS or Vectura.
+- **2026-12-24, VecturaVectorDatabase, heading.** ### VecturaVectorDatabase (Conditional, verified)
+- **2026-12-24, VecturaVectorDatabase, Expert.** - **Expert:** selected only when the library's vector kind requests it. **Corrected 2026-10-20:** it never compiles: it sits behind `#if canImport(VecturaKit)`, VecturaKit is not a dependency of the app, and a library whose kind requests it falls back to the BNNS store. Read it as Dormant (`VectorStoreRouter.swift:167-172`).

@@ -1,4 +1,4 @@
-# Docs/ai — agent context index
+# Docs/ai: agent context index
 
 OpenIntelligence is a local-first, on-device RAG app for Apple platforms, shipping on the App Store.
 Ask questions of your own documents and get answers that cite the excerpt they came from.

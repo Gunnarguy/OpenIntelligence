@@ -60,7 +60,7 @@ It gets the active release only if it passes one of three tests, and the row mus
 3. **It blocks shipping.** The build cannot go out, or cannot go out honestly, until this is done.
 
 Performance, retrieval quality, refactors, features, tooling and test coverage do **not** qualify,
-however valuable. They are real work and they belong on the board — in `Future Backlog`, where they
+however valuable. They are real work and they belong on the board, in `Future Backlog`, where they
 do not inflate a release that is trying to close.
 
 If a row is genuinely ambiguous, file it `Future Backlog` and say in the body why it might belong in
@@ -107,8 +107,8 @@ Never invent an option. These are the complete lists.
 The platforms diverged on 2026-08-26, when macOS reached 5.0.2 while iOS stayed on 5.0, so macOS
 carried fixes iOS had not received. They re-converged with 5.2 on 2026-09-10 and have shipped together since; `Docs/SHIPPED_VERSION.json` has the live version of each
 platform, but they can diverge again. Before this property existed a row for
-such a fix had no honest state — `Completed` lied to an iPhone user, `In Progress` lied to a Mac
-user — and two rows silently drifted for exactly that reason.
+such a fix had no honest state (`Completed` lied to an iPhone user, `In Progress` lied to a Mac
+user), and two rows silently drifted for exactly that reason.
 
 Set `Shipped On` to the platforms where users can actually install the fix, which is not the same as
 where it was written. `Target Release` stays the version it landed in; `Shipped On` is where that

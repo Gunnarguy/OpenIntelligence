@@ -8,7 +8,7 @@ A comprehensive documentation scan was executed using a high-velocity reasoning 
 ## Detailed Pronoun & Style Violations
 In accordance with the communication rules, all documentation, changelogs, and release notes must use objective, passive, or purely factual language, avoiding personal pronouns ("I", "we", "our", "us") and informal greetings. The following exact violations were identified during the scan:
 
-1. **[Docs/ARCHITECTURE.md:L9](../../ARCHITECTURE.md#L9)**:
+1. **[Docs/ARCHITECTURE.md:L9](https://github.com/Gunnarguy/OpenIntelligence/blob/8be003a95511ddffedb280089c2cd69908521036/Docs/ARCHITECTURE.md#L9)**:
    - *Text*: `"I designed the codebase to expose the entire RAG pipeline..."`
    - *Rule Violation*: First-person singular pronoun `"I"`.
 2. **[Docs/PRIVACY_AND_ROUTING.md:L13](../../PRIVACY_AND_ROUTING.md#L13)**:

@@ -1,5 +1,8 @@
 # Documentation Consistency Audit
 
+This is a check of the project's documents against its code, written on 2026-06-26. Some of its findings have been resolved
+and are marked with a date. The rest haven't been checked again as a whole.
+
 > **Documentation status:** Point-in-time findings from Phase 8 of the July 2026 Architecture Atlas audit (`Docs/AuditArtifacts/ArchitectureAtlas/PHASE_LEDGER.md`, Phase 8), with dated resolutions of 2026-07-01 (§2) and 2026-09-29 (§2, §3, §8), and two paths repointed to `Docs/Archive/` on 2026-09-29 (§1, §9). Not re-audited as a whole since. It is still a read-first document for documentation-governance routes (`Docs/RepoOS/01_TASK_ROUTER.md:94`), so treat each finding as a lead to re-check against the code, not as current fact. Re-checked 2026-09-24, code side only: the Sync, SQLite and Billing findings in §3 still hold; the PCC finding does not (see §3 and §8). `[evidence_level: code_verified, confidence: high, evidence_source: WorkspaceSyncService.swift:3479-3480 (NSMetadataQuery over the ubiquitous documents scope; no `import CloudKit` under OpenIntelligence/); SQLiteFullTextService.swift:87,189-195 (one fulltext.sqlite with a container_id column); EntitlementStore.swift:96,107 (UserDefaults); FoundationModelSessionFactory.swift:86-92 (native PCC model)]`
 
 ## 1. Docs Inspected
@@ -18,7 +21,7 @@
 - `CHANGELOG.md`
 
 ## 2. Stale Docs
-- ~~`Docs/RELEASE_NOTES.md` (claims Core AI sentence embeddings are active).~~ **RESOLVED 2026-07-01**: superseded — Core AI sentence embeddings ARE in production with Core ML fallback per `Docs/CANONICAL_OPENINTELLIGENCE_SOURCE_OF_TRUTH.md` §3; the release-notes claim is accurate. `[evidence: artifact_derived, high, CANONICAL_OPENINTELLIGENCE_SOURCE_OF_TRUTH.md]`
+- ~~`Docs/RELEASE_NOTES.md` (claims Core AI sentence embeddings are active).~~ **RESOLVED 2026-07-01**: superseded, because Core AI sentence embeddings ARE in production with Core ML fallback per `Docs/CANONICAL_OPENINTELLIGENCE_SOURCE_OF_TRUTH.md` §3; the release-notes claim is accurate. `[evidence: artifact_derived, high, CANONICAL_OPENINTELLIGENCE_SOURCE_OF_TRUTH.md]`
 - ~~`Docs/ARCHITECTURE.md` (violates objective tone rules).~~ **RESOLVED 2026-09-29**: archived as `Docs/Archive/ARCHITECTURE_v4.1.md`; the current component map is `Docs/ai/ARCHITECTURE.md`.
 
 ## 3. Contradictory Docs

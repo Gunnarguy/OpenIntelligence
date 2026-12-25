@@ -58,12 +58,12 @@
 *   **Impact:** Low (the code correctly specifies `sentence.utf16.count` for NSRange generation and uses `Range(match.range, in: sentence)` for safe conversion, eliminating index crash risks).
 *   **Mitigation:** Confirm via unit tests that strings containing multi-byte characters and emojis do not trigger range conversion issues or index out-of-bounds exceptions. `[evidence_level: code_verified, confidence: exact]`
 
-### RISK-13: Current-Main Defect MAIN-1 — `.onDeviceAdvanced` Telemetry Misreport
+### RISK-13: Current-Main Defect MAIN-1: `.onDeviceAdvanced` Telemetry Misreport
 *   **Description:** On current `origin/main` (not from any PR), `FoundationModelSessionFactory.swift` (~lines 56–68) runs `SystemLanguageModel.default` for the `.onDeviceAdvanced` case on OS 27+ but never downgrades `selectedRoute`, so telemetry reports an "advanced" (claimed 20B) model that does not exist in the installed SDK. Repository docs and commits `7eeee45`/`abd1e3b` overstate "local 20B" support.
 *   **Impact:** Medium (misleading telemetry and documentation; no crash).
 *   **Mitigation:** Phase B fix under named Tier-2 authorization: set `selectedRoute = .onDevice` in the 27+ branch and correct the comment; owner editorial pass on Docs/What's-New claims. Source: Independent Verification Report 2026-07-11, corroborated against the master directive PR #54 section. `[evidence_level: code_verified, confidence: exact]`
 
-### RISK-14: Current-Main Defect MAIN-2 — `EntitlementChecker.hasEntitlement` Fails Open
+### RISK-14: Current-Main Defect MAIN-2: `EntitlementChecker.hasEntitlement` Fails Open
 *   **Description:** `EngineSDKCompatibility.swift` (~lines 204–214) returns `true` when no embedded provisioning profile is found (App Store builds; all macOS builds where the profile is `embedded.provisionprofile`). With the PCC entitlement deliberately removed, distribution builds on OS 27+ can instantiate native `PrivateCloudComputeLanguageModel()` unentitled; the only safety net is `nativeModel.isAvailable`, whose unentitled device behavior has never been observed.
 *   **Impact:** Critical for distribution builds (potential crash class documented in `03_FORBIDDEN_EDIT_BOUNDARIES.md`).
 *   **Mitigation:** Phase B fix under named Tier-2 authorization: fail closed when the profile cannot be proven, or additionally check `embedded.provisionprofile`; PCC route must keep throwing `LLMError.modelUnavailable`. Physical-device validation required (OWNER_ACTION_REQUIRED). `[evidence_level: code_verified, confidence: exact]` (runtime behavior: `unknown`)
@@ -109,24 +109,24 @@
 *   **Impact:** Medium (blocks audit/implementation work unpredictably; a future eviction during a commit could corrupt perception of repo state).
 *   **Mitigation applied:** force-materialized the pack by reading it. **Owner recommendation:** exclude the repo (or at least `.git/`) from iCloud optimization, or relocate the repo outside `~/Documents`. `[evidence_level: code_verified, confidence: exact]`
 
-### RISK-20 STATUS UPDATE (2026-07-28): MATERIALIZED — now causing hard failures, not just hangs.
+### RISK-20 STATUS UPDATE (2026-07-28): MATERIALIZED, now causing hard failures, not just hangs.
 
 Two distinct failures reproduced this session:
 
-1.  **Build failure.** iCloud writes `com.apple.FinderInfo` and `com.apple.fileprovider.fpfs#P` extended attributes onto built products. `codesign` aborts on `swift-tokenizers_TokenizersFFI.bundle` and `swift-transformers_TransformersTokenizers.bundle` with *"resource fork, Finder information, or similar detritus not allowed"*, and the test build fails. `fpfs#P` is an iCloud File Provider attribute — iCloud is writing inside the DerivedData tree. **Workaround used:** `-derivedDataPath` outside `~/Documents`, which produced a green run.
-2.  **Git object-store corruption.** `.git/refs/heads/main 2` and `.git/index 2` exist — iCloud conflict copies of a branch ref and the git index. `git branch` reports `warning: ignoring ref with broken name refs/heads/main 2`. This is the corruption class the original entry predicted, now present on disk.
+1.  **Build failure.** iCloud writes `com.apple.FinderInfo` and `com.apple.fileprovider.fpfs#P` extended attributes onto built products. `codesign` aborts on `swift-tokenizers_TokenizersFFI.bundle` and `swift-transformers_TransformersTokenizers.bundle` with *"resource fork, Finder information, or similar detritus not allowed"*, and the test build fails. `fpfs#P` is an iCloud File Provider attribute, so iCloud is writing inside the DerivedData tree. **Workaround used:** `-derivedDataPath` outside `~/Documents`, which produced a green run.
+2.  **Git object-store corruption.** `.git/refs/heads/main 2` and `.git/index 2` exist. They are iCloud conflict copies of a branch ref and the git index. `git branch` reports `warning: ignoring ref with broken name refs/heads/main 2`. This is the corruption class the original entry predicted, now present on disk.
 
 Impact revised: **High** (was Medium). `.git` is 501 MB. `[evidence_level: build_verified+code_verified, confidence: exact, evidence_source: xcodebuild codesign failure 2026-07-28, xattr -l on built bundles, ls .git/refs/heads/]`
 
-**Resolution applied 2026-07-28 — object store shielded, working tree still synced.**
+**Resolution applied 2026-07-28: object store shielded, working tree still synced.**
 
-Cleanup: removed four conflict copies (`.git/index 2`, `index 3`, `index 4`, `refs/heads/main 2` — the ref was verified an ancestor of `main`, so no unique work was lost; all four backed up before deletion) and five stray `.DS_Store` files inside `.git`, one of which sat in `.git/refs/` and made `git fsck` report `refs/.DS_Store: badRefName`. `git fsck` is now clean.
+Cleanup: removed four conflict copies (`.git/index 2`, `index 3`, `index 4`, `refs/heads/main 2`; the ref was verified an ancestor of `main`, so no unique work was lost; all four backed up before deletion) and five stray `.DS_Store` files inside `.git`, one of which sat in `.git/refs/` and made `git fsck` report `refs/.DS_Store: badRefName`. `git fsck` is now clean.
 
 Structural fix: the git directory was moved to `.git.nosync/` with a `gitdir: .git.nosync` pointer file at `.git`. macOS iCloud does not sync `.nosync`-suffixed directories, so the object store is no longer reachable by the sync daemon and cannot be conflict-copied. A relative gitdir path is used so the pointer survives a future repository move. `.git.nosync/` is excluded via `.git.nosync/info/exclude` (local-only; the tracked `.gitignore` is untouched). Verified: branch, HEAD, all 14 refs, the stash, and a byte-identical `git status` before and after.
 
-**Residual risk — the working tree is still synced.** Two consequences remain:
+**Residual risk: the working tree is still synced.** Two consequences remain:
 
 - Build inputs sourced from the tree still carry iCloud extended attributes. This is what actually broke `codesign`: `swift-transformers` is a local package at `OpenIntelligence/swift-transformers`, inside the synced tree, so its copied bundle inherited `com.apple.FinderInfo`. Continue passing `-derivedDataPath` outside `~/Documents`.
-- A conflict copy of a *source* file is still possible, and the project's synchronized file groups would compile it — a stray `Foo 2.swift` surfaces as a duplicate-symbol error that does not look like a sync problem. `scripts/check_icloud_conflicts.sh` detects these (`--fix` removes them).
+- A conflict copy of a *source* file is still possible, and the project's synchronized file groups would compile it. A stray `Foo 2.swift` surfaces as a duplicate-symbol error that does not look like a sync problem. `scripts/check_icloud_conflicts.sh` detects these (`--fix` removes them).
 
 Fully eliminating both requires relocating the repository outside `~/Documents`; the owner chose to keep the path. `[evidence_level: build_verified+code_verified, confidence: exact, evidence_source: git fsck, git show-ref, status diff before/after, scripts/check_icloud_conflicts.sh]`

@@ -1,7 +1,7 @@
 # Design rulings
 
 The owner's rulings on how OpenIntelligence looks, reads and behaves on screen, each in his own words with the local date of the message.
-Read it before any change to a screen, a control, text size, colour, spacing, or wording the user reads.
+Read it before any change to a screen, a control, text size, color, spacing, or wording the user reads.
 
 ## Before a UI change reaches his phone
 
@@ -26,7 +26,7 @@ Why: during 5.8 about 35 of his messages rejected UI that was already installed 
 
 | # | Rule | His words | Applies to |
 |---|---|---|---|
-| 1 | A pass over existing UI may change spacing, corners, alignment and layout defects. It keeps every font, bubble and colour. | memory note `ui-taste-keep-bubbles-colours-sizes`, 2026-10-22 | every screen |
+| 1 | A pass over existing UI may change spacing, corners, alignment and layout defects. It keeps every font, bubble and color. | memory note `ui-taste-keep-bubbles-colours-sizes`, 2026-10-22 | every screen |
 | 2 | One look across the app: one type scale, one card, the same elements on sibling pages. | "Ubiquity and uniformity all across" (2026-11-15); "same kinds of elements, same kind of dots and what not" (2026-11-10) | Settings, Database tab, every tab |
 | 3 | A one-off style or an abrupt change is a defect, because inconsistency is what makes the app look generated. | "inconsistency is the thing" (2026-11-04); "its like sudden and looks vibecoded" (2026-11-10) | every screen; showing and hiding the Silicon HUD |
 | 4 | The look has to be worth paying for. | "it has to look like genuinely premium level good because people aren't gonna wanna pay for tacky" (2026-11-16) | panels, setup cards, paid surfaces |
@@ -38,20 +38,20 @@ Why: during 5.8 about 35 of his messages rejected UI that was already installed 
 |---|---|---|---|
 | 6 | Content does not move when a control is tapped or a label wraps. | "I don't want it to jump around" (2026-11-16); "it jumps around when I tap each different mode and it makes it hard to follow what’s actually changing" (2026-11-10) | pickers, mode cards, Settings panels |
 | 7 | A card of options fits on one iPhone screen. | "this needs to all be pretty much like viewable in one screen" (2026-11-10); "I want it to all fit on one screen" (2026-11-10) | Compute Profile, Intelligence Mode and cards like them |
-| 8 | The processing console shows one line per row at its small size, never wrapped and never cut off (it scrolls sideways). Lines are coloured by process. | "having two lines in the console wrapping is gonna look even worse" (2026-10-22); "cut off on the right like it would be truncated before which I also didn’t like" (2026-10-22); "show different colors for different processes" (2026-11-07) | import and processing console |
+| 8 | The processing console shows one line per row at its small size, never wrapped and never cut off (it scrolls sideways). Lines are colored by process. | "having two lines in the console wrapping is gonna look even worse" (2026-10-22); "cut off on the right like it would be truncated before which I also didn’t like" (2026-10-22); "show different colors for different processes" (2026-11-07) | import and processing console |
 | 9 | A floating overlay stays small and never covers a banner or content. | "that silicon hub is kinda…in the way…I love it" (2026-11-04); "its blocking the banner for search set up" (2026-11-10) | Silicon HUD, X-Ray, banners |
 | 10 | A destination is as few taps away as possible. | "seem like too many taps deep" (2026-11-15) | Settings, plans (the Mac: ruling 29) |
 | 11 | A row or a button responds to the first tap. | "I have to like spam tap or tap very deliberately" (2026-11-04); "Tapping the X on the tip takes spam tapping" (2026-11-04) | Settings rows, tip close buttons |
 | 12 | iPhone is portrait only. iPad rotates. | "its always portrait for iphone - okay well for ipad then the rotate thing matters" (2026-11-10) | orientation |
-| 13 | The Settings list uses compact rows and no added colour. | "it doesnt need colorizing or anything but it does need to look premium and not have such large pill like page taps" (2026-11-15) | Settings list |
-| 14 | An answer that is streaming sits in the same grey box as the finished answer. | "I also kind of hate how the streams not in a box" (2026-11-17); "I do like the gray box though" (2026-11-17) | Chat |
+| 13 | The Settings list uses compact rows and no added color. | "it doesnt need colorizing or anything but it does need to look premium and not have such large pill like page taps" (2026-11-15) | Settings list |
+| 14 | An answer that is streaming sits in the same gray box as the finished answer. | "I also kind of hate how the streams not in a box" (2026-11-17); "I do like the gray box though" (2026-11-17) | Chat |
 
 ### Colour and bubbles
 
 | # | Rule | His words | Applies to |
 |---|---|---|---|
-| 15 | Chat bubbles stay, and so does the colour on the message action row. | "The chat boxes are gone. The colors are gone from the very bottom part" (2026-10-22) | Chat |
-| 16 | Colour that marks background work follows the accent colour the user picked in Settings. | "if I change my app colorizing to cyan or red or whatever, it should change these too" (2026-11-10) | Live Activity, Dynamic Island, widgets |
+| 15 | Chat bubbles stay, and so does the color on the message action row. | "The chat boxes are gone. The colors are gone from the very bottom part" (2026-10-22) | Chat |
+| 16 | Color that marks background work follows the accent color the user picked in Settings. | "if I change my app colorizing to cyan or red or whatever, it should change these too" (2026-11-10) | Live Activity, Dynamic Island, widgets |
 | 17 | Not everything is dark. A dark panel has a light counterpart. | "I want to not make everything dark mode so like there should be a light component to it as well" (2026-11-16) | status panels, setup cards |
 
 ### Text and sizes
@@ -80,7 +80,7 @@ Why: during 5.8 about 35 of his messages rejected UI that was already installed 
 |---|---|---|---|
 | 28 | The Mac app is laid out as a Mac app, not as the iPhone layout in a window. | "the entire macos app looks kinda like its not optimized at all for mac" (2026-11-18); "macosified" (2026-11-18) | every Mac window |
 | 29 | One click reaches a chat and the answer-route selector. | "i dont like that i need to click a library then hit chat, it feels weird and clunky and not intuitive" (2026-11-19); "not two clicks deep" (2026-11-17) | Mac sidebar, Chat toolbar |
-| 30 | Where a control, a colour or a name exists on both platforms, the Mac matches the iPhone. | "match the macos one to the ios one bc i like how the ios one is colored for each component" (2026-11-14); "the ios side does it so much more intuitively too" (2026-11-14) | Device & Performance, dot rows, sidebar names (he flagged Conversations against Evidence Threads on 2026-11-19; the Mac sidebar now reads Evidence Threads) |
+| 30 | Where a control, a color or a name exists on both platforms, the Mac matches the iPhone. | "match the macos one to the ios one bc i like how the ios one is colored for each component" (2026-11-14); "the ios side does it so much more intuitively too" (2026-11-14) | Device & Performance, dot rows, sidebar names (he flagged Conversations against Evidence Threads on 2026-11-19; the Mac sidebar now reads Evidence Threads) |
 | 31 | In a Mac area, toolbar items, inspectors and appear-work are gated on `macAreaIsActive`, no area uses `.searchable`, and a Mac change never alters iPhone or iPad layouts. | memory note `mac-redesign-in-5-8`, 2026-11-18 | `App/MacShell.swift`, `ContentView.macWindowContent` |
 
 ### Words on screen

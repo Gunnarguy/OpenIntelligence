@@ -1,0 +1,20 @@
+Explain-it drills.
+
+The ninety second version. OpenIntelligence lets you ask questions about your own files, on the device. Ingestion extracts, chunks and embeds every document into two indexes, one for exact words and one for meaning. A question is searched both ways in parallel, fused, reranked by a cross-encoder, and packed under a hard token budget. Apple's model writes the answer with citations, on the device or, when the evidence is too big or a Deep Think or Maximum answer spans documents, on Private Cloud Compute, but only after the app shows you how much would be sent and why and you agree. Always Allow stops it asking. Nine rule-based checks then label the answer, one more asks whether it answers the question, and when they fail the app says so or holds the answer back. Tap a citation and the document opens at the words. With Private Cloud Compute picked in the model picker, Deep Think and Maximum's sessions can leave the device too.
+
+The five minute version. The twelve sentences from the introduction, each expanded with one number: three hundred ten words, five hundred ten tokens, three hundred eighty-four dimensions, one thousand vectors, k equals sixty, zero point five zero and zero point five zero on the first pass, eight thousand one hundred ninety-two and three thousand two hundred, zero point four zero and zero point five five, nine gates, one hundred eighty seconds.
+
+At the whiteboard. Draw the two indexes, the parallel search, the fusion, the shortlist, the budget, the plan, the model, the gates. Then be asked, where does the Neural Engine run? The answer: the code asks for it when it loads each Core M L model, Apple decides, and nothing in the app can measure it.
+
+Every correction in one place.
+
+It is taught that audio goes through S F Speech Recognizer. Since 5 point 7, Speech Analyzer runs first, on the device. S F Speech Recognizer is the fallback, in six hundred second segments.
+It is taught that embeddings run on the Neural Engine. The source says they are requested, not placed. For a question, Efficiency and Balanced request C P U and Neural Engine; Performance and Full Power request all units; Core M L decides.
+It is taught that the Compute Profile decides whether vector search uses Metal. It does, with two other conditions: one thousand vectors and a Metal device. Efficiency and Balanced keep vector search on the C P U. The profile also gates Core M L units and the maximal marginal relevance matrix.
+It is taught that Recognize Documents Request only finds tables. It reads a page's words too, and returns them as paragraphs, lists and tables. A plainer text request is its fallback, and reads pictures.
+It is taught that page rendering is zero-copy. The P N G round trip is skipped; a full-page bitmap is still allocated per page.
+It is taught that the Maximum verification bar is zero point nine eight. It is zero point eight zero, and nothing reads it, because only Standard compares a score with a bar. The zero point nine eight target lives in the loop.
+It is taught that there is an advanced on-device model to choose. An app cannot choose one. The system decides which model a device runs, and Settings shows its name.
+It is taught that Core A I runs the embedder on a Mac. 5 point 8 retired that copy. Core M L runs I B M's Granite embedder on every platform.
+
+End of the study guide.

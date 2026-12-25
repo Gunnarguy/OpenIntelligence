@@ -3,7 +3,7 @@
 **Read this file by section, never whole** (it is large): `grep -n '^## ' Docs/ai/RUNBOOK.md` lists
 the sections; read the one your task needs. Build and test are `## Build` and `## Test`.
 
-Every command below is labelled. **Verified** means it was run in this repository and its output
+Every command below is labeled. **Verified** means it was run in this repository and its output
 read, with the date. **Recorded** means it comes from repository evidence but has not been re-run
 recently. Do not promote a recorded command to verified without running it.
 
@@ -316,7 +316,7 @@ The 20-case quality matrix runs the **macOS** app headlessly, once per case, aga
 full session each when rediscovered.
 
 **1. The benchmark app must be built with code signing disabled.** The normal macOS Debug build is
-sandboxed — `OpenIntelligence.entitlements` has carried `com.apple.security.app-sandbox` since
+sandboxed: `OpenIntelligence.entitlements` has carried `com.apple.security.app-sandbox` since
 `98dfa14` on 2026-07-14, with only `files.user-selected.read-only`. A sandboxed app cannot write to
 the per-case storage directory the harness creates under `$TMPDIR`, so ingestion never lands, the run
 falls through to `No documents loaded - using direct LLM chat mode`, and every case answers from
@@ -365,7 +365,7 @@ next build still hangs.
 
 **2. The first launch of a freshly built binary pays model warm-up, and it is minutes.** Do not lower
 `--timeout` to "fail fast". A cold first case exceeded 240s and was killed; warm cases on the same
-binary run 12–22s, and the harness discards all output on timeout, so a too-short timeout destroys
+binary run 12 to 22 s, and the harness discards all output on timeout, so a too-short timeout destroys
 the evidence that would explain it. Leave the 600s default.
 
 ```bash
@@ -1024,14 +1024,14 @@ and is the paragraph above. The OpenManual repository hit this first and its rel
 workflow exists for the same reason.
 
 Everything below describes the local archive mechanics. They are correct and were verified end to
-end, and they are still the right reference for what the workflow does — but the resulting binary
+end, and they are still the right reference for what the workflow does, but the resulting binary
 cannot be submitted from this machine.
 
 #### Local archive mechanics, for reference
 
 
 **Why this exists.** On 2026-08-25 Xcode Cloud hit its compute cap mid-release. Runs #376 through
-#385 were each created and cancelled 5-9 seconds later with `startedDate: null` — never scheduled.
+#385 were each created and cancelled 5-9 seconds later with `startedDate: null`, so they were never scheduled.
 That is not the workflow's `autoCancel`, because #385 had no successor push to cancel it. The last
 run to produce a build was #375.
 `[evidence_level: measured, confidence: exact, evidence_source: GET /v1/ciProducts/c6efe188/buildRuns?sort=-number]`
@@ -1545,7 +1545,7 @@ a run took about 6 GiB at its peak (17 GiB free fell to 11, 2026-11-23), so watc
 **Unattended, several runs (2026-11-23).** `scripts/ask_twice_queue.sh REF TAG "ENV=VAL ..." mode:sampling:repeat ...`
 runs each step under the build lock, skips a step already complete, waits while a game is open or under 10 GiB is free,
 tries each step three times, and logs to `~/Library/Developer/OpenIntelligence-evidence/ask-twice-queue/queue.log`
-(`OI_QUEUE_DIR` moves it). `FIXTURES_FROM=a67ae343^` in its environment runs on 5.8's unlabelled exact-value tables
+(`OI_QUEUE_DIR` moves it). `FIXTURES_FROM=a67ae343^` in its environment runs on 5.8's unlabeled exact-value tables
 (`ask_twice.py run --fixtures-from`). Start it in a Terminal tab, not with `nohup`. Unit test classes run the same way on a
 copy outside iCloud: `scripts/unit_on_copy.sh LABEL Class ...` (summary in `unit-LABEL/summary.txt` there). Never edit
 either script while it runs; bash reads a script as it goes.
@@ -1652,7 +1652,7 @@ a set of runs and the first runs after it woke read 0.24 to 0.38 s for a search 
 (every passage, or the first `OI_ANALYSIS_BENCH_LIMIT` of them) and the way 5.7 picks its sample, and the
 first question's vocabulary build. It prints lines that start `[AnalysisBench]`. It repeats the sample-picking
 steps of `RAGService.libraryAnalysisInput` and gives the analysis no documents, so it times the analysis and
-not the per-document profiles. Analysing all 144,247 passages takes over three minutes and more than a gigabyte:
+not the per-document profiles. Analyzing all 144,247 passages takes over three minutes and more than a gigabyte:
 
 ```bash
 TEST_RUNNER_OI_ANALYSIS_BENCH=144247 TEST_RUNNER_OI_ANALYSIS_BENCH_LIMIT=6000 TEST_RUNNER_OI_STORE_BENCH_DIR=/private/tmp/oi-store-bench xcodebuild test-without-building -scheme OpenIntelligence -destination "platform=iOS Simulator,id=<simulator id>" -derivedDataPath <a path outside ~/Documents> -only-testing:OpenIntelligenceTests/LibraryAnalysisScaleBenchmarkTests
@@ -1769,7 +1769,7 @@ the build attached. Record it in `Docs/SHIPPED_VERSION.json` `in_review` and the
 `{"data": {"type": "reviewSubmissions", "id": "<id>", "attributes": {"canceled": true}}}`. It answers 200 with state
 `CANCELING`, and within a minute the submission reads `COMPLETE` and each version it held reads `DEVELOPER_REJECTED`.
 A developer-rejected version takes a new build and new copy like one in preparation, so the three steps above apply
-unchanged, except that a script checking for `PREPARE_FOR_SUBMISSION` must also accept `DEVELOPER_REJECTED`. Cancelling
+unchanged, except that a script checking for `PREPARE_FOR_SUBMISSION` must also accept `DEVELOPER_REJECTED`. Canceling
 a product submission returns its subscription and in-app purchase localizations to `PREPARE_FOR_SUBMISSION`, where the
 API can edit them; the subscription images stayed `WAITING_FOR_REVIEW`. Put the products back as items in the iOS
 version's submission so they are reviewed with it.
@@ -1912,7 +1912,7 @@ text. Write the next release's copy against the two newest entries there, and ap
 `scripts/required_docs.sh` fails the commit otherwise.
 
 The platforms have diverged, so one set of notes is wrong for at least one of them. On 2026-08-31,
-macOS was coming from 5.0.2 and iOS from **5.0** — meaning iPhone and iPad had never received 5.0.1
+macOS was coming from 5.0.2 and iOS from **5.0**, meaning iPhone and iPad had never received 5.0.1
 (17 entries) or 5.0.2 (5 entries), most of which are cross-platform UI and infrastructure fixes that
 only reached the Mac. An iPhone user installing 5.1 gets roughly twenty fixes that a Mac user
 already had, and none of the macOS-only render work matters to them.
@@ -1950,7 +1950,7 @@ after. `[evidence_level: measured, confidence: exact, evidence_source: the scrip
 `JSON::ParserError: invalid number: '-----BEGIN'` before contacting Apple. The lane's
 `app_store_connect_api_key(key_id:issuer_id:key_filepath:)` is what handles the `.p8` correctly.
 
-**The durable fix is one line in the Fastfile** — give `push_metadata` a `metadata_path` derived
+**The durable fix is one line in the Fastfile**: give `push_metadata` a `metadata_path` derived
 from `platform`. `fastlane/Fastfile` is not in the `app_store_copy_update` route's allowed edits, so
 it needs the owner to name the file.
 
@@ -1963,7 +1963,7 @@ it needs the owner to name the file.
 `DEVELOPER_DIR=/Applications/Xcode.app` is Xcode 27 / **Swift 6.4**, so `#if compiler(>=6.4)`
 is **true** and every PCC path compiles in. The development provisioning profile also carries
 `com.apple.developer.private-cloud-compute`, so `EntitlementChecker.hasEntitlement` returns true and
-the routing is genuinely reachable — not dead code.
+the routing is reachable, not dead code.
 
 **The guards in the section below do not catch this.** `ci_post_clone.sh` and
 `ci_post_xcodebuild.sh` run in Xcode Cloud. A local `xcodebuild` for a device runs neither, so a
@@ -1980,9 +1980,9 @@ find "$APP" -type f -perm +111 -exec sh -c \
 ```
 
 On 2026-08-29 that reported **19** for `OpenIntelligence.debug.dylib` and **0** for
-`OpenIntelligence`, which is why the executable-only check is worth calling out.
+`OpenIntelligence`, which is why checking only the executable is not enough.
 
-**Through 5.1 only (corrected 2026-12-24: from 5.2 the shipping toolchain is Xcode 27, `27A266a`, and the count must be above 0).** **To match the shipped PCC posture, build with `/Applications/Xcode.app`** — Xcode 26.6 / Swift
+**Through 5.1 only (corrected 2026-12-24: from 5.2 the shipping toolchain is Xcode 27, `27A266a`, and the count must be above 0).** **To match the shipped PCC posture, build with `/Applications/Xcode.app`**, Xcode 26.6 / Swift
 6.3.3, the toolchain every released binary uses. `#if compiler(>=6.4)` is false there and the count
 is zero across the whole bundle. Use it for any device build whose purpose is to test something
 other than PCC, so one install does not change two variables at once.
@@ -2205,7 +2205,7 @@ answer with its sources and a refusal, the import panel, the library, a document
 run them. Rows that wrap by what fits (`WrappingRowLayout` in Chat's header and
 Settings' identity row) also want a run at `extra-extra-extra-large`, the largest size below the accessibility
 sizes, and a look at a screen narrower than the test simulator's 402 points. `[evidence_level: measured (iOS 27.0
-Simulator, 2026-10-15 and 16), confidence: high for the behaviour described, medium for why the audit sees only the
+Simulator, 2026-10-15 and 16), confidence: high for the behavior described, medium for why the audit sees only the
 X-Ray's window, which is not established]`
 
 ## Claude context system

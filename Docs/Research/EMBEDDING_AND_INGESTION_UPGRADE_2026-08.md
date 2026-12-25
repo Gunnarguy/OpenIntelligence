@@ -145,7 +145,7 @@ CREATE VIRTUAL TABLE chunks USING fts5(
 )
 ```
 
-**3.1 Porter stemming is English-only and lossy.** On the corpora this app targets — medical IFUs,
+**3.1 Porter stemming is English-only and lossy.** On the corpora this app targets — device and
 technical manuals, part numbers, model codes — Porter mangles exactly the identifiers the spec
 sniper stage exists to catch.
 

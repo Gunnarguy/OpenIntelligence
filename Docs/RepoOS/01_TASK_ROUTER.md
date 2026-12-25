@@ -1,4 +1,4 @@
-# RepoOS 01 — Task Router
+# RepoOS 01: Task Router
 
 Routes common task types to owning subsystems with read-first docs, edit zones, and verification. Machine-readable version: `Docs/AuditArtifacts/RepoOS/change_impact_matrix.csv`. It replaced the task classes of `Docs/AgentPlaybooks/07_TASK_ROUTER_AND_CHANGE_CONTROL.md`; that playbook's stop conditions live on as `AGENTS.md` rule 12.
 
@@ -32,21 +32,21 @@ Routes common task types to owning subsystems with read-first docs, edit zones, 
 - **Allowed:** `OpenIntelligence/Services/Embedding/**` (provider selection logic only)
 - **Forbidden:** Deleting/renaming existing provider files; vector storage; changing embedding dimensionality without re-index plan (breaks `BNNSVectorDatabase` mmap data)
 - **Verify:** build smoke + full test suite; manual check of AI Subsystem Diagnostics card noted in Atlas §10
-- **Approval:** REQUIRED — provider changes alter production index compatibility
+- **Approval:** REQUIRED: provider changes alter production index compatibility
 
 ### 3. Core AI / iOS 27 / Apple Foundation Models change
 - **Subsystem:** Apple Foundation Models (HIGH risk)
 - **Read first:** Atlas §10 + §17, canonical §3 and §8, `Docs/PRIVACY_AND_ROUTING.md`
 - **Allowed:** `OpenIntelligence/Services/AIPlatform/**` only with explicit user approval
-- **Forbidden:** `FoundationModelRoutePolicy.swift`, `FoundationModelSessionFactory.swift`, `EngineSDKCompatibility.swift` (EntitlementChecker), `OpenIntelligence/OpenIntelligence.entitlements` — PCC entitlement handling prevents fatal crashes
+- **Forbidden:** `FoundationModelRoutePolicy.swift`, `FoundationModelSessionFactory.swift`, `EngineSDKCompatibility.swift` (EntitlementChecker), `OpenIntelligence/OpenIntelligence.entitlements`, because PCC entitlement handling prevents fatal crashes
 - **Verify:** build smoke; confirm no `PrivateCloudComputeLanguageModel` instantiation path bypasses `EntitlementChecker` (`grep -rn "PrivateCloudComputeLanguageModel" OpenIntelligence/`)
 - **Approval:** ALWAYS
 
 ### 4. Evidence Threads change
-- **Subsystem:** chat persistence / Evidence Threads (integrated per canonical §11–12)
+- **Subsystem:** chat persistence / Evidence Threads (integrated per canonical §11 and §12)
 - **Read first:** canonical §11, Atlas §15, `Docs/AgentPlaybooks/05_EVIDENCE_THREADS_IMPLEMENTATION_GUARDRAILS.md`, `Docs/AuditArtifacts/ArchitectureAtlas/evidence_threads_design_decision.md`
 - **Allowed:** `OpenIntelligence/Core/Models/EvidenceThread.swift`, `OpenIntelligence/Services/Storage/EvidenceThreadStore.swift`, `OpenIntelligence/Features/Chat/Conversation/ThreadSidebarView.swift`, `OpenIntelligence/Features/Debug/EvidenceThread*`
-- **Forbidden:** `ChatMessage.swift` (must remain untouched — canonical §11), `WorkspaceSyncService.swift` and its `+*.swift` files, `QuotaPolicy.swift` tier limits
+- **Forbidden:** `ChatMessage.swift` (must remain untouched, canonical §11), `WorkspaceSyncService.swift` and its `+*.swift` files, `QuotaPolicy.swift` tier limits
 - **Verify:** build smoke; serialize/deserialize round-trip check; confirm thread saves respect quota gating
 - **Approval:** REQUIRED (was governance-gated; storage layout is sync-coupled)
 
@@ -62,7 +62,7 @@ Routes common task types to owning subsystems with read-first docs, edit zones, 
 - **Subsystem:** StoreKit, billing/entitlements (HIGH risk)
 - **Read first:** `Docs/BILLING_AND_LIMITS.md`, canonical §9, `Docs/AuditArtifacts/ArchitectureAtlas/billing_touchpoints.csv`
 - **Allowed:** UI-level billing views (`OpenIntelligence/Features/Billing/**`) with approval
-- **Forbidden:** `StoreKitConfiguration.storekit`, `StoreKitBillingService.swift`, `EntitlementStore.swift` (UserDefaults-backed — do not "fix" to Keychain), `QuotaPolicy.swift`
+- **Forbidden:** `StoreKitConfiguration.storekit`, `StoreKitBillingService.swift`, `EntitlementStore.swift` (UserDefaults-backed, do not "fix" to Keychain), `QuotaPolicy.swift`
 - **Verify:** build with `OpenIntelligence-StoreKitTesting` scheme; full tests
 - **Approval:** ALWAYS
 
@@ -84,7 +84,7 @@ Routes common task types to owning subsystems with read-first docs, edit zones, 
 
 ### 9. Chat UI / citations change
 - **Subsystem:** chat UI, citations/source rendering (LOW risk)
-- **Read first:** Atlas §5–6
+- **Read first:** Atlas §5 and §6
 - **Allowed:** `OpenIntelligence/Features/Chat/**`, `OpenIntelligence/UI/**`
 - **Forbidden:** `ChatMessage.swift` model shape (breaks persisted JSON histories)
 - **Verify:** build smoke; full tests
@@ -93,7 +93,7 @@ Routes common task types to owning subsystems with read-first docs, edit zones, 
 ### 10. Documentation governance change
 - **Subsystem:** docs/audits
 - **Read first:** `Docs/AgentPlaybooks/02_DOCUMENTATION_RECONCILIATION.md`, `03_CHANGE_IMPACT_DOC_UPDATE.md`, `Docs/DOCUMENTATION_CONSISTENCY_AUDIT.md`
-- **Allowed:** `Docs/**`, `README.md`, `PRIVACY.md`, `CHANGELOG.md` — additive edits and reconciliation; never delete docs
+- **Allowed:** `Docs/**`, `README.md`, `PRIVACY.md`, `CHANGELOG.md`: additive edits and reconciliation; never delete docs
 - **Forbidden:** editing canonical docs to contradict code without a new evidence-tagged atlas pass (canonical §16)
 - **Verify:** `git status --porcelain` limited to docs; all new claims carry evidence tags
 
@@ -105,7 +105,7 @@ Routes common task types to owning subsystems with read-first docs, edit zones, 
 
 ### 12. App Store / product copy update
 - **Subsystem:** release / marketing surfaces
-- **Read first:** `Docs/PRIVACY_AND_ROUTING.md`, `Docs/LIMITATIONS.md`, canonical §3 (only make claims the code supports — e.g., iCloud Drive sync, NOT CloudKit; local PCC fallback, NOT guaranteed enclave execution)
+- **Read first:** `Docs/PRIVACY_AND_ROUTING.md`, `Docs/LIMITATIONS.md`, canonical §3 (only make claims the code supports, e.g., iCloud Drive sync, NOT CloudKit; local PCC fallback, NOT guaranteed enclave execution)
 - **Allowed:** `fastlane/**` metadata, `WHATS_NEW.md`, `Docs/USER_CHANGELOG.md`, `PRIVACY.md`, `Docs/Release/APP_STORE_METADATA_HISTORY.md`
 - **Forbidden:** claims contradicting canonical §4 unsafe claims
 - **Read before writing copy:** the two newest entries in `Docs/Release/APP_STORE_METADATA_HISTORY.md`, for shape and voice; it holds every version of the store copy since 2.1.1

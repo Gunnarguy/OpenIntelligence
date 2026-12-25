@@ -1,47 +1,21 @@
-> **Documentation status:** Verified for OpenIntelligence v4.4 on 2026-06-30; dated notes below carry their own dates. Shipped and in-development versions are not restated here: `Docs/SHIPPED_VERSION.json` is the per-platform record. Corrected 2026-09-29; from 2026-06-30 this line and the Version line below said "working on v4.5".
->
-> **Corrected 2026-10-20 against the working tree (`b868fc0` plus the 5.7 work in progress):** section 5's per-device table, sample code and phases are wrong for the current code and carry a correction under the section. HyDE and contextual compression (sections 1 and 3) run in no user-selectable mode, section 4's grounding method has no caller, the 2026-08-10 note that the extractive override "no longer runs" is reversed, and the performance table's agentic row is set against a device measurement. Section 10's levels, battery handling and cooldown are wrong for the current code and carry a correction at the end of the section. Each change sits at the place it corrects.
-
 # RAG Technical Specifications
 
-**Version**: see `Docs/SHIPPED_VERSION.json` (this line read "4.4 (working on v4.5)" until 2026-09-29)
-**Updated**: June 30, 2026, for the whole document; dated notes below are later
-**Compatibility**: iOS 26+ / Apple Intelligence
+This page holds the types, parameters and algorithms behind the app's question pipeline, as of 5.9 (on iPhone and iPad since 2026-12-16, on the Mac since 2026-12-17). It was first written for 4.4 on June 30, 2026, and checked against 5.9's source on 2026-12-24. Released versions are in `Docs/SHIPPED_VERSION.json`, and `## Corrections` at the end links to what this page used to say.
 
-This document provides the technical formulas, algorithms, and deep dive specifications for the RAG pipeline.
+- **The whole path in plain words**: [HOW_IT_WORKS.md](../HOW_IT_WORKS.md)
+- **Retrieval, rule by rule**: [RETRIEVAL_PIPELINE.md](../RETRIEVAL_PIPELINE.md)
+- **The component map**: [ARCHITECTURE.md](../ai/ARCHITECTURE.md). `OpenIntelligence/Services` holds 279 Swift files at 5.9.
+- **Research notes**: [RAG_AND_RETRIEVAL_2024_2026.md](../Research/RAG_AND_RETRIEVAL_2024_2026.md) and [CAG_AND_CONTEXT_ENGINEERING_2024_2026.md](../Research/CAG_AND_CONTEXT_ENGINEERING_2024_2026.md)
 
-> **For the High-Level Flow**: See [HOW_IT_WORKS.md](../HOW_IT_WORKS.md)
-
-> **Full Architecture**: See [ARCHITECTURE.md](../ai/ARCHITECTURE.md) (repointed 2026-09-29; the v4.1 architecture document this linked is archived at `Docs/Archive/ARCHITECTURE_v4.1.md`). `OpenIntelligence/Services` held 155 tracked Swift files on 2026-09-29. This line said 107 from 2026-05-12, a figure no tracked tree matches: 115 at `6dc093c` that day, 146 at the 2026-06-30 verification (`d8217c8`). `[evidence_level: grep_verified, confidence: exact, evidence_source: git ls-files 'OpenIntelligence/Services/*.swift' | wc -l and find OpenIntelligence/Services -name '*.swift' both 155; git ls-tree -r at 6dc093c and d8217c8]`
-
-> **Current State**: See CURRENT_STATE_AND_GAPS.md *(that document no longer exists in this repository; noted 2026-08-27)*. The Swift file count under `OpenIntelligence/Services` is on the Full Architecture line above (corrected 2026-09-29; this line said 107). The 31-step pipeline below is a logical/audit view; the implementation is adaptive and does not run every step for every query.
-
-> **Research Links**: See [Docs/Research/RAG_AND_RETRIEVAL_2024_2026.md](../Research/RAG_AND_RETRIEVAL_2024_2026.md) and [Docs/Research/CAG_AND_CONTEXT_ENGINEERING_2024_2026.md](../Research/CAG_AND_CONTEXT_ENGINEERING_2024_2026.md).
+The app needs iOS 26 or macOS 26 and a device with Apple Intelligence.
 
 ---
 
 ## Pipeline Overview (31 Steps)
 
-**How the 31 is counted** *(rule documented 2026-08-10; figures corrected 2026-08-12).* Ingestion
-contributes 6. The query loop contributes **25: Steps 1 through 9 inclusive**, which is the
-query-to-response transformation proper. `Step 0` and `Step 10` are enumerated below but are **not**
-counted, because neither is part of that transformation: Step 0 loads a container vocabulary cache
-before any query exists, and Step 10 renders an answer that is already final. The enumerated list
-holds 30 entries while the counted figure is 25, and both are correct.
+The 31 steps are a way to read the code. The app doesn't run every step for every question.
 
-**Corrected 2026-08-12.** This note previously read "23" counted and "25" enumerated, against a
-stated total of 29. Those were right when written and the enumeration has grown since; nobody
-updated the prose. Re-counted directly against the list below: **30 enumerated, 25 counted, total
-31.** The counting *rule* was never wrong, only its arithmetic.
-
-This also retracts the retraction. The note below records a 2026-08-10 review that "concluded the
-correct total was 31" and dismisses it as the third instance of a recurring miscount. **That review
-was reading the current list correctly**; the figure it was compared against had drifted. Left in
-place rather than deleted so the record shows what was claimed and when it was withdrawn.
-
-Count it yourself. Bound the range to the enumeration block, because a bare file-wide grep matches
-prose elsewhere in this document and reports 31 rather than 30, and that false positive is how a fourth
-miscount nearly happened:
+**How the 31 is counted.** Import has 6 steps. The question has 25, which are Steps 1 through 9 in the list below. Step 0 and Step 10 are listed but not counted, because Step 0 loads a library's vocabulary before there is a question and Step 10 draws an answer that is already final. The three steps with a letter (1.5b, 1.5c and 4.6b) are listed under the step they belong to and aren't counted either. So the block lists 30 steps for a question and 25 of them count. This counts them:
 
 ```bash
 START=$(grep -n '^QUERY → RESPONSE' Docs/Engineering/RAG_TECHNICAL.md | cut -d: -f1)
@@ -52,34 +26,21 @@ sed -n "${START},${END}p" Docs/Engineering/RAG_TECHNICAL.md \
   | grep -oE '^  Step ([0-9.]+):' | grep -vE 'Step (0|10):' | wc -l  # -> 25 counted
 ```
 
-`[evidence_level: code_verified, confidence: exact, evidence_source: direct count of the enumeration block in this file, bounded to lines 53-84]`
-
-> **Superseded 2026-08-12, kept for the record.** The paragraph below was written on 2026-08-10 and
-> its final sentence is now wrong. Read it as history, not as guidance.
-
-This is recorded because the missing rule has now caused two independent miscounts. The
-`RESEARCH_PAPERS_REFERENCE_SHEET.md` F-3 finding of 2026-07-31 concluded the figure was
-unenumerated, and a 2026-08-10 review concluded the correct total was 31. Both compared the raw
-enumeration against the stated figure, found 25 against 23, and inferred an error in the figure.
-~~The figure was right both times.~~ **The 2026-08-10 review was right: the total is 31.** The F-3
-finding of 2026-07-31 was still wrong on its own terms, because the figure *was* enumerated.
-`[evidence_level: code_verified, confidence: exact, evidence_source: the enumerated list below, git history of this file showing label 23 and enumeration 25 co-existing unchanged since 4e24bbb 2026-05-12]`
-
 ```
 INGESTION (6 steps):
   1. Parse (PDFKit/Vision OCR, adaptive 5x-6x render scale/Office ZIP)
   2. SemanticChunker (≤310w, section detection)
   3. Entity Extraction (NLTagger NER + PascalCase)
-  4. Token Validation (≤510; Granite's byte-level BPE since 5.8, BertTokenizer through 5.7)
+  4. Token Validation (a passage over 430 tokens is split; the model reads 510; Granite's byte-level BPE since 5.8)
   5. Embedding (384-dim; Granite since 5.8, MiniLM through 5.7)
-  6. Store (per-container vector store + SQLite FTS5 + metadata)
+  6. Store (per-library vector store + SQLite FTS5 + metadata)
 
-QUERY → RESPONSE (25 specified; 28 present in code, 27 active — see note below):
+QUERY → RESPONSE (25 counted; 28 with the lettered steps; 22 can run in Standard in 5.9):
   Step 0:   Corpus Analysis (vocabulary cache)
-  Step 1:   Query Understanding (pronoun resolution, NER)
-  Step 1.5: Query Expansion (corpus + container vocab)
-  Step 1.5b:Per-Container Vocabulary Expansion                    [UNSPECIFIED]
-  Step 1.5c:Gazetteer Domain Vocabulary Enrichment                [UNSPECIFIED]
+  Step 1:   Query Understanding (a follow-up is rewritten with the conversation)
+  Step 1.5: Query Expansion (corpus + container vocab)            [NOT IN STANDARD]
+  Step 1.5b:Per-Container Vocabulary Expansion                    [UNSPECIFIED, NOT IN STANDARD]
+  Step 1.5c:Gazetteer Domain Vocabulary Enrichment                [UNSPECIFIED, NOT IN STANDARD]
   Step 1.6: Intent Classification (lookup/procedure/compare/summarize)
   Step 2:   Query Embedding (384-dim)
   Step 2.5: RAPTOR-lite Routing (overview → L1 summaries)
@@ -88,16 +49,16 @@ QUERY → RESPONSE (25 specified; 28 present in code, 27 active — see note bel
   Step 4:   Cross-Encoder Rerank (Granite since 5.8; TinyBERT through 5.7)
   Step 4.3: Low-Confidence Filtering
   Step 4.4: Multi-Document Representation (source diversity)
-  Step 4.5: MMR Diversification (λ=0.6)
-  Step 4.6: Parent Document Retrieval (±5 siblings)
+  Step 4.5: MMR Diversification (the library's λ, 0.6 by default)
+  Step 4.6: Parent Document Retrieval (siblings, section 2)
   Step 4.6b:Cross-Reference Resolution                            [UNSPECIFIED]
   Step 4.8: Targeted Spec Retrieval ("Spec Table Sniper")         [UNSPECIFIED]
-  Step 4.7: Contextual Compression (LLM filters)
+  Step 4.7: Contextual Compression (LLM filters)                  [NEVER RUNS]
   Step 4.9: Graph Context Packing (token budget)
   Step 5:   Context Assembly (Lost-in-Middle reorder)
-  Step 5.9: Extractive Summarization (for summarize intent)
+  Step 5.9: Extractive Summarization (for summarize intent)       [NEVER RUNS]
   Step 5.10: Extractive QA (for lookup intent)                    [DISABLED]
-  Step 6:   LLM Generation (Apple FoundationModels public session budget)
+  Step 6:   LLM Generation (Apple's on-device model or Private Cloud Compute)
   Step 6.5: Response Formatting (markdown preservation pipeline)
   Step 7:   Quality Assessment (confidence scoring)
   Step 7.5: Verification Gates A-I (anti-hallucination + completeness/domain isolation)
@@ -107,174 +68,93 @@ QUERY → RESPONSE (25 specified; 28 present in code, 27 active — see note bel
   Step 10:  Markdown Rendering (block-level parser + inline normalization)
 ```
 
-### `[UNSPECIFIED]` and `[DISABLED]` — recorded 2026-08-10
+This is Standard's path. Deep Think and Maximum leave it after the question is classified and run their own searches and sessions (section 5).
 
-Five stages marked `[UNSPECIFIED]` above **run in the shipped app and had never appeared in any
-document**. They were found by reading `// Step` markers out of `RAGService.swift` rather than by
-reading a specification. One documented stage is commented out and does not run.
+### The marked steps
 
-| Stage | Status | Detail |
+`[UNSPECIFIED]` means the step was in the code and in no document until 2026-08-10, when I listed the pipeline from the `// Step` markers in the source.
+
+| Step | In 5.9 | Detail |
 |---|---|---|
-| `1.5b` Per-Container Vocabulary Expansion | runs | Expands the query with terms learned from *this* library during ingestion, layered after corpus-wide expansion. |
-| `1.5c` Gazetteer Domain Vocabulary Enrichment | runs | Adds prepared domain terms on top of `1.5` and `1.5b`. |
-| `3.5` Section Metadata Boost | runs | Promotes chunks whose section metadata matches the query, applied to the fused set before reranking. **This is the stage `RetrievalStageEvaluator` reports as `boosted`** — the benchmark has been measuring a stage the specification did not contain. |
-| `4.6b` Cross-Reference Resolution | runs | Resolves in-document references so a chunk that defers to another section pulls that section in. Shares the `4.6` number with Parent Document Retrieval in the source. |
-| `4.8` Targeted Spec Retrieval ("Spec Table Sniper") | runs | Bypasses semantic similarity **and** reranker scoring entirely, searching all chunks for co-occurrence of discriminative query keywords with numeric/structured data. Exists because the cross-encoder carries a measured prose bias, ~0.78 for prose against ~0.30 for tables, which systematically demotes exactly the content that answers specification, dosage, statute-number and financial lookups. |
-| `5.10` Extractive QA | **disabled** | Code path commented out; every query proceeds to LLM generation. Recorded reason in source: heuristic extraction produced false positives — returning `"three-quarters"` for a fuel-tank-capacity query — and bypassed the LLM entirely when it fired. Exact-value queries are now served by evidence steering at `4.8` rather than by a generation bypass. **Corrected 2026-09-26:** in the 5.4 source this holds for this step's own path only. The same extractor still answers through `RAGService.highPrecisionLookupOverrideAnswer`: Deep Think and Maximum return its span before the orchestrator runs, Standard swaps it in after generation, and the reliability fallback uses it. See `Docs/HOW_IT_WORKS.md` step 5.10. |
+| `1.5` Query Expansion | not in Standard | Standard keeps the question's own words. Deep Think and Maximum add synonyms in their own search. |
+| `1.5b` Per-Container Vocabulary Expansion | not in Standard | Adds terms learned from this library during import. Deep Think's and Maximum's own search doesn't call it. |
+| `1.5c` Gazetteer Domain Vocabulary Enrichment | not in Standard | Adds prepared domain terms. Deep Think's and Maximum's own search adds up to 5 of them. |
+| `3.5` Section Metadata Boost | runs | Raises passages whose section metadata matches the question, on the fused list and before reranking. The benchmark's `boosted` stage is recorded earlier, inside `HybridSearchService`, so it doesn't include this step. |
+| `4.6b` Cross-Reference Resolution | runs | Follows a reference inside the document, so a passage that points to another section brings that section in. The source also labels it 4.6. |
+| `4.7` Contextual Compression | never runs | Section 3 says why. |
+| `4.8` Targeted Spec Retrieval ("Spec Table Sniper") | runs | Looks through the passages for the question's keywords beside numbers or structured data, without the vector or reranker score. It was written because the reranker scored prose above tables, about 0.78 against 0.30. Those two figures come from TinyBERT, which 5.8 replaced, and I haven't measured them for Granite. |
+| `5.9` Extractive Summarization | never runs | It asks for a summarize question that is answered by extraction first, and `AnswerIntent.isExtractiveFirst` is false for a summarize question. |
+| `5.10` Extractive QA | disabled | The code is commented out, so this step never skips the model. The reason in the source is a false positive: it answered "three-quarters" to a question about a fuel tank's capacity. The same extractor still answers through `RAGService.highPrecisionLookupOverride`: before a Deep Think or Maximum run, at the end of one, after generation in Standard, and in the reliability fallback. Since 5.8 a judge reads the value first, and it's set aside when the judge says it doesn't answer the question. |
 
-**What this does to the count, stated rather than quietly re-baselined.** The specification enumerates
-25 (steps 1-9), corrected from 23 on 2026-08-12. The code carries **28** step labels across steps 1–9, of which **27 are active**.
-`6 + 28 = 34` enumerated, `6 + 27 = 33` active. **The public "29-step" figure on FascinAIting.me and
-in three documents is therefore an undercount of the shipped pipeline, not an overclaim.** Changing a
-user-facing figure is an owner decision and none has been changed here; this note exists so the
-decision is made with the real number in front of it.
-
-**Updated 2026-08-12.** The specification count moved from 23 to 25, so this document's own total is
-now **31**, not 29. That widens rather than closes the gap the paragraph above describes: the
-shipped pipeline still carries 33 active steps. **The public figure has deliberately not been
-touched.** These remain the owner's to choose between, and they answer different questions:
+**Four totals.** Each one counts something different:
 
 | Figure | Total | What it counts |
 | :--- | ---: | :--- |
-| `29` | 6 + 23 | the specification as written before 2026-08-12. **Now stale.** |
-| **`31`** | 6 + 25 | the specification as enumerated in this document today |
-| `33` | 6 + 27 | step labels that actually execute in `RAGService.swift` |
-| `34` | 6 + 28 | every step label present, including the one that is disabled |
+| `29` | 6 + 23 | this list as it stood before 2026-08-12. Out of date. |
+| **`31`** | 6 + 25 | this list today, by the rule above |
+| `28` | 6 + 22 | the steps that can run for a Standard question in 5.9, lettered steps included |
+| `33` | 6 + 27 | every step with live code. This page said until 2026-12-24 that all of them run. |
+| `34` | 6 + 28 | every step in the list, lettered steps and the disabled one included |
 
-`29` is the only one of these that is no longer defensible, because the list it described has
-changed. Anywhere the public figure is updated, `README.md`, `Docs/AppleIntelligenceTransitionPlan.md`
-and the website all carry it and must move together.
-
-`[evidence_level: code_verified, confidence: exact, evidence_source: RAGService.swift `// Step` markers across the query path; 5.10 disabled block and its recorded reason at RAGService+QueryPipeline.swift:556-560; 4.8 prose-bias figures at RAGService+StandardRetrieval.swift:261-267]`
+`[evidence_level: code_verified, confidence: high, evidence_source: read at v5.9.0 on 2026-12-24: RAGService+QueryPreparation.swift expandQueryForRetrieval and rewriteQueryWithModel; RAGService+ToolHandler.swift performFullRetrievalPipeline; RAGService+QueryPipeline.swift queryInternal; QueryEnhancementService.swift isExtractiveFirst; RAGService+StandardRetrieval.swift specTableSniper; RAGQualityMode.swift]`
 
 ---
 
 ## Quick Reference Table
 
-| Technique                 | File                                 | Setting                         | Default | Impact                    |
-| ------------------------- | ------------------------------------ | ------------------------------- | ------- | ------------------------- |
-| HyDE                      | `HyDEService.swift`                  | `enableHyDE`                    | ON      | +15-25% recall            |
-| Parent Document Retrieval | `ParentDocumentService.swift`        | `enableParentDocumentRetrieval` | ON      | Multi-paragraph coherence |
-| Contextual Compression    | `ContextualCompressionService.swift` | `enableContextualCompression`   | ON      | -40-60% tokens            |
-| Agentic Orchestration     | `AgenticOrchestrator.swift`          | `.deepThink` or `.maximum` mode (`.agentic` is now `.deepThink`) | Manual  | Multi-session reasoning, not one larger context |
-| Lost-in-Middle            | `RAGEngine.swift`                    | Always on                       | ON      | Better LLM attention      |
-| Cross-Encoder Rerank      | `RAGEngine.swift`                    | Always on                       | ON      | Improved ranking          |
-| Query Rewriting           | `QueryRewriterService.swift`         | `enableQueryRewriting`          | ON      | Clarifies ambiguity       |
-| Iterative Retrieval       | `IterativeRetrievalService.swift`    | `enableIterativeRetrieval`      | OFF     | Multi-pass refinement     |
-| **Adaptive Pipeline**     | `AdaptivePipelineOptimizer.swift`    | Automatic                       | ON      | Thermal/battery aware     |
+| Technique | File | Setting | Default | In 5.9 |
+| --- | --- | --- | --- | --- |
+| HyDE | `HyDEService.swift` | `enableHyDE` | ON | runs in no mode (section 1) |
+| Parent Document Retrieval | `ParentDocumentService.swift` | `enableParentDocumentRetrieval` | ON | every mode |
+| Contextual Compression | `ContextualCompressionService.swift` | `enableContextualCompression` | ON | runs in no mode (section 3) |
+| Agentic Orchestration | `AgenticOrchestrator.swift` | `.deepThink` or `.maximum` mode | chosen by the person | several model sessions, not one larger context |
+| Lost-in-Middle | `RAGEngine.swift` | none | always on | passages packed whole, four or more |
+| Cross-Encoder Rerank | `RAGEngine.swift` | none | always on | every mode |
+| Query Rewriting | `QueryRewriterService.swift` | `enableQueryRewriting` | ON | Standard, for a follow-up that needs the conversation |
+| Iterative Retrieval | `IterativeRetrievalService.swift` | `enableIterativeRetrieval` | OFF | Standard, only with the setting on |
+| Adaptive Pipeline | `AdaptivePipelineOptimizer.swift` | none | automatic | reacts to critical heat and critical memory pressure (section 10) |
 
 ## Current Implementation Notes
 
-- The active public LLM path must fit Apple's 4096-token FoundationModels session budget. Tool schemas, retrieved context, guided output schemas, prompts, and responses all count.
-- `RAGService.swift` disables tools when context has already been assembled, because tool schemas can consume roughly 1000 tokens.
-- **Corrected 2026-08-10.** This entry previously read: *"Exact-value/specification queries have a
-  deterministic high-precision lookup override path. It can force an extractive attempt for
-  precision-value questions and requires quantitative answer signals before overriding generation."*
-  **That override no longer runs.** `highPrecisionLookupOverrideAnswer` is inside the commented-out
-  Step 5.10 block, so nothing forces an extractive attempt and no query bypasses generation. What
-  remains is real but different in kind, and the distinction matters: `GroundedAnswerPolicy`
-  still computes `deterministicExtraction` from intent and query signals (2026-10-20: nothing called it, and
-  `GroundedAnswerPolicy.swift` was removed in 5.7), and `ModelExecutionPlanner`
-  still routes to a `.deterministic` target when evidence `requiresExactExtraction` and carries no
-  contradictions — but `.deterministic` is grouped with `.onDevice` at every execution branch, so it
-  selects a **local route**, not a generation bypass. Exact-value precision is now pursued at
-  retrieval time by Step 4.8 steering evidence toward specification tables, with the model still
-  writing the answer, so a bad extraction becomes a bad *candidate* the verification gates can catch
-  rather than an answer that skipped them. Both `exact_value` failures in the current benchmark
-  (`exact_service_interval`, `exact_temperature_limit`) sit in this area.
-  `[evidence_level: code_verified, confidence: exact, evidence_source: RAGService+QueryPipeline.swift:556-574 commented block, GroundedAnswerPolicy.swift@2fae8509^:38-66 (removed in 2fae8509), ModelExecutionPlanner.swift:69-72, RAGService+QueryRetrieval.swift:206 and FoundationModelRoutePolicy.swift:36 both grouping .deterministic with .onDevice]`
-- `VerificationGateService.swift` now defines gates A-I, not only A-G.
-- The vector store is not only HNSW. The current BNNS/Accelerate implementation persists memory-mapped vectors and uses Metal for larger searches when available; Vectura/HNSW is a selectable backend path.
-- Full GraphRAG is not a shipped claim. The app has graph-style context packing, deterministic entities, and RAPTOR-lite summaries, but not evaluated LLM-derived entity graph/community summaries.
-- **Corrected 2026-10-20 against the working tree (`b868fc0` plus the 5.7 work in progress):**
-  - The first bullet's "4096-token FoundationModels session budget" is the fallback. The window is read from `SystemLanguageModel.default.contextSize` (4,096 on the owner's iPhone 16 Pro Max, 8,192 on his Mac), and when Hybrid can reach Private Cloud Compute, Standard sizes its first pass for 32,768 tokens.
-  - The 2026-08-10 bullet above, "That override no longer runs", is wrong for the current code, as the Step 5.10 row's 2026-09-26 note already says. `highPrecisionLookupOverrideAnswer` runs outside the commented-out block: Deep Think and Maximum return a locked value before the orchestrator runs, a locked value replaces an agentic answer afterwards, and Standard swaps it in after generation (from 5.7 only when the model's answer does not already state the value).
-  - "Vectura/HNSW is a selectable backend path" is not true of any build: `VecturaVectorDatabase` is behind `#if canImport(VecturaKit)`, VecturaKit is not a dependency, and a library configured for it falls back to the BNNS store.
-  - The quick reference table's HyDE and contextual compression rows say ON. Their settings default to true, but neither runs in any user-selectable mode. Each needs a mode flag that is off in Standard, and Deep Think and Maximum leave for the agentic path before either step.
-  - "Deterministic entities" are attached to chunks, but the entity index is never filled, so nothing expands through it.
-  `[evidence_level: code_verified, confidence: exact, evidence_source: OpenIntelligence/Services/AIPlatform/AppleFoundationModels/FoundationModelTokenBudget.swift:25-50, OpenIntelligence/Services/RAG/Orchestration/RAGService+QueryPipeline.swift:482-495 and :511-513, RAGService+AgenticQuery.swift:124-300, RAGService+AgenticQuery.swift:754-761, RAGService+QueryPipeline.swift:930 and RAGService+QueryAnswer.swift:207-236, RAGService+QueryPreparation.swift:609-656, RAGService+QueryContext.swift:1070-1086, RAGService+ToolHandler.swift:207-210, OpenIntelligence/Services/VectorStore/VectorStoreRouter.swift:167-172, OpenIntelligence/Core/Models/RAGQualityMode.swift:189-195 and :277-284, OpenIntelligence/Services/Document/Analysis/EntityIndexService.swift:31 and :137]`
+- **The window.** The app reads the model's context window from `SystemLanguageModel.default.contextSize` and uses 4,096 tokens when the device reports none. My Mac reads 8,192. My iPhone 16 Pro Max read 4,096 on 2026-10-20 and has read 8,192 since iOS 27.2.1. The question, the passages, the instructions and the answer all have to fit in it. When Hybrid can reach Private Cloud Compute, Standard sizes its first pass for 32,768 tokens.
+- **Tools.** `RAGService` turns the model's tools off once the context is packed, because their descriptions take about 1,000 tokens.
+- **Exact values.** An extracted value can stand as the answer without the model's text (`highPrecisionLookupOverride`). `Docs/RETRIEVAL_PIPELINE.md`, item 22, says where and with which checks. `ModelExecutionPlanner` also has a `.deterministic` target for a question that needs an exact extraction. Every caller treats it as `.onDevice`, so it chooses the device and doesn't skip the model.
+- **Gates.** `VerificationGateService.swift` defines nine, A to I.
+- **The vector store** is one flat file of Float32 vectors per library, read through a memory map. A search compares the question with every vector, on the GPU from 1,000 vectors when the device policy allows it. An HNSW store (`VecturaVectorDatabase`) is in the source behind `#if canImport(VecturaKit)`. That package isn't a dependency, so no build has it, and a library set to it uses the flat file.
+- **GraphRAG isn't in the app.** It has graph-style context packing, entities found by rules, and RAPTOR-lite summaries. The entities are stored on the passages, but the entity index (`EntityIndexService`) is never filled, so nothing expands through it.
+
+`[evidence_level: code_verified, confidence: high, evidence_source: read at v5.9.0 on 2026-12-24: FoundationModelTokenBudget.swift, FoundationModelRoutePolicy.swift, BNNSVectorDatabase.swift, VectorStoreRouter.swift, EntityIndexService.swift and its callers; the two window sizes read 2026-10-20]`
 
 ---
 
 ## 1. HyDE (Hypothetical Document Embeddings)
 
-### What It Does
+HyDE writes a made-up answer to the question, embeds that text and searches with it. A question and its answer often share few words ("What oil does my car take?" against "SAE 0W-20 synthetic oil, 5.3 quarts capacity"), and the made-up answer is meant to close that gap.
 
-Generates a hypothetical answer to the query BEFORE embedding, then embeds that hypothetical document for retrieval instead of the raw question.
-
-### Why It Matters
-
-Questions and answers often don't share vocabulary:
-
-- Query: "What oil does my car take?"
-- Answer: "SAE 0W-20 synthetic oil, 5.3 quarts capacity"
-
-By generating a hypothetical answer first, the system bridges this vocabulary gap.
-
-### Flow
-
-```
-User Query → LLM generates hypothetical answer → Embed hypothetical → Search
-```
-
-### Code Location
+**It runs in no mode in 5.9.** `HyDEService` is made in one place, Standard's pipeline, behind a mode flag that is off for Standard. Deep Think and Maximum have the flag on, but they leave Standard's path before that step, and their own search embeds the question as it is. The comment there gives the reason: without the document to go by, the model makes things up and the search goes after them.
 
 ```swift
 // OpenIntelligence/Services/Query/Rewriting/HyDEService.swift
 
 let hydeService = HyDEService()
 let result = try await hydeService.generateHyDEQuery(for: "What oil does my car take?")
-// result.hypotheticalDocument = "The vehicle uses SAE 0W-20 synthetic..."
-// result.combinedForEmbedding = hypothetical doc text
-```
+// result.hypotheticalDocument, result.combinedForEmbedding
 
-### Configuration
-
-```swift
-// SettingsStore.swift
-@Published var enableHyDE: Bool  // Default: true
-
-// HyDEService.swift - Detection heuristic
 static func shouldUseHyDE(for query: String) -> Bool
-// Returns true for factual queries (what, which, how much, etc.)
+// true for questions that hold "what ", "which ", "how much" and similar, or a word such as "capacity" or "spec"
 ```
 
-### Performance
-
-- Latency: +200-400ms (LLM generation)
-- Recall improvement: 15-25% on factual/technical queries
-- Best for: Manuals, spec sheets, technical documentation
-
-> **Corrected 2026-10-20:** in the working tree HyDE runs in no user-selectable mode. Its only
-> construction is in Standard's pipeline, behind a mode flag that is false for Standard, and Deep
-> Think and Maximum embed without it ("HyDE disabled in Deep Think"). The recall figure above has no
-> benchmark artifact cited for this app. `[evidence_level: code_verified, confidence: exact,
-> evidence_source: OpenIntelligence/Services/RAG/Orchestration/RAGService+QueryPreparation.swift:609-656 and
-> RAGService+ToolHandler.swift:207-210, OpenIntelligence/Core/Models/RAGQualityMode.swift:189-195]`
+I have no benchmark of this app behind a recall or latency figure for it. `[evidence_level: code_verified, confidence: high, evidence_source: read at v5.9.0 on 2026-12-24: RAGService+QueryPreparation.swift gateAndGenerateHyDE, RAGService+ToolHandler.swift performFullRetrievalPipeline, RAGQualityMode.swift usesHyDE, HyDEService.swift]`
 
 ---
 
 ## 2. Parent Document Retrieval
 
-### What It Does
-
-When a chunk matches a query, expands the result to include surrounding sibling chunks from the same section or page, providing coherent multi-paragraph context.
-
-### Why It Matters
-
-RAG typically retrieves individual chunks (200-400 words). But answers often span multiple chunks:
-
-- The matched chunk might be mid-sentence
-- Context from previous/next chunks improves coherence
-- Multi-paragraph answers read more naturally
-
-### Flow
+When a passage is found, the app also adds its siblings, the passages around it from the same section or page. An answer often runs over more than one passage, and a found passage can begin in the middle of an explanation.
 
 ```
-Retrieved Chunks → Find siblings (same page/section) → Expand context → Compress (optional)
+Retrieved passages → find siblings → add them while they fit
 ```
-
-### Code Location
 
 ```swift
 // OpenIntelligence/Services/RAG/Retrieval/ParentDocumentService.swift
@@ -291,335 +171,168 @@ let result = await service.expandWithSiblings(
 
 ### Configuration
 
-```swift
-// SettingsStore.swift
-@Published var enableParentDocumentRetrieval: Bool  // Default: true
+Standard asks `RetrievalPolicyService.parentDocumentConfig` for its settings:
 
-// ParentDocumentService.swift configs
-Config.default   // 2 siblings per side, 2000 token limit
-Config.thorough  // 3 siblings per side, 3000 tokens, cross-page OK
-```
+| Question | Siblings per side | Token limit | Across pages | Lowest score that expands |
+| :--- | :---: | :---: | :---: | :---: |
+| a lookup | 2 | 1,600 | no | 0.12 |
+| step by step (`.procedural`) | 8 | 6,000 | yes | 0.10 |
+| across topics (`.thorough`) | 5 | 4,000 | yes | 0.15 |
+| any other | 2 | 2,000 | no | 0.15 |
+
+`Config.default` is 3 siblings and 2,500 tokens. Deep Think asks for 3 siblings a side and Maximum for 5, in their own search, and a sibling is added there only while it fits the budget.
 
 ### Sibling Grouping
 
-Chunks are grouped as siblings based on:
+In Standard, two passages of one document are siblings by the first of these that applies. Deep Think and Maximum take the passages up to 3 or 5 places either side in the same document:
 
-1. **Explicit `siblingGroupId`** - Set during ingestion
-2. **Same page number** - PDF documents
-3. **Same section title** - Markdown/structured docs
-4. **Adjacent chunk indices** - Fallback for unstructured text
+1. **`siblingGroupId`**, set at import: the ids have to match.
+2. **Section title**: when either passage has one, the titles have to match, even on the same page.
+3. **Page number**: the same page, and no more than 2 passages apart.
+4. **Neither**: next to each other in the document.
 
-### Performance
-
-- Token expansion: +20-50% (offset by contextual compression)
-- Latency: <10ms (in-memory lookup)
-- Best for: Multi-paragraph technical explanations
+`[evidence_level: code_verified, confidence: high, evidence_source: read at v5.9.0 on 2026-12-24: ParentDocumentService.swift Config and isSibling, RetrievalPolicyService.swift parentDocumentConfig, RAGQualityMode.swift maxSiblingChunks]`
 
 ---
 
 ## 3. Contextual Compression
 
-### What It Does
+Compression asks the model to keep only the sentences of a passage that bear on the question, so that more passages fit the window.
 
-Extracts only query-relevant sentences from each retrieved chunk, discarding irrelevant content.
-
-### Why It Matters
-
-A 400-word chunk might only have 2 relevant sentences. Sending all 400 words:
-
-- Wastes precious tokens (4K limit)
-- Dilutes LLM attention
-- May introduce confusion
-
-### Flow
-
-```
-Retrieved Chunks → LLM filters each → Keep only relevant sentences → Assemble context
-```
-
-### Code Location
+**It runs in no mode in 5.9.** Its one call is in Standard's pipeline, behind a mode flag that is on only for Deep Think, and Deep Think leaves Standard's path before that step. What the app does instead for a lookup is choose sentences by rules, without a model call (`RAGService.extractRelevantSentences`, `Docs/RETRIEVAL_PIPELINE.md`, item 13).
 
 ```swift
 // OpenIntelligence/Services/Query/Enhancement/ContextualCompressionService.swift
 
 let service = ContextualCompressionService()
 let results = try await service.compressChunks(chunks, forQuery: query)
-// Each result contains: originalTokens, compressedTokens, compressionRatio
+// Each result has originalTokens, compressedTokens and compressionRatio
+
+Config.default      // keeps about 60%
+Config.conservative // keeps about 70%
 ```
 
-### Configuration
-
-```swift
-// SettingsStore.swift
-@Published var enableContextualCompression: Bool  // Default: true
-
-// Compression configs
-Config.default      // 40% retention (aggressive)
-Config.conservative // 60% retention (safer)
-```
-
-### Performance
-
-- Token savings: 40-60% average
-- Latency: +100-200ms per chunk
-- Drops entirely irrelevant chunks automatically
-
-> **Corrected 2026-10-20:** in the working tree contextual compression runs in no user-selectable
-> mode. Its only call is in Standard's pipeline, behind a mode flag that is off for Standard and
-> Maximum and on only for Deep Think, which never reaches that step. `[evidence_level: code_verified,
-> confidence: exact, evidence_source: OpenIntelligence/Services/RAG/Orchestration/RAGService+QueryContext.swift:1070-1086
-> and RAGService+QueryPipeline.swift:212-224, OpenIntelligence/Core/Models/RAGQualityMode.swift:277-284]`
+`[evidence_level: code_verified, confidence: high, evidence_source: read at v5.9.0 on 2026-12-24: RAGService+QueryContext.swift compressContextCandidates, RAGQualityMode.swift usesContextualCompression, ContextualCompressionService.swift Config]`
 
 ---
 
 ## 4. Answer Grounding Verification
 
-### What It Does
+After an answer is written, the nine gates of `VerificationGateService` check it once:
 
-After generating an answer, verifies that claims are supported by retrieved context. Detects hallucinations.
+| Gate | Checks |
+| :--- | :--- |
+| A | Retrieval Confidence |
+| B | Evidence Coverage |
+| C | Numeric Sanity |
+| D | Contradiction Sweep |
+| E | Semantic Grounding |
+| F | Quote Faithfulness |
+| G | Generation Quality |
+| H | Answer Completeness |
+| I | Domain Isolation |
 
-### Status Levels
+The gates label the answer. Standard declines to answer after a failed gate only when reliability mode is off or the gates' average confidence is under the mode's bar. In Deep Think and Maximum a failed gate only labels. No gate starts another search. `Docs/RETRIEVAL_PIPELINE.md`, section 2, has what each case shows.
 
-```swift
-enum GroundingStatus {
-    case grounded          // ✅ Answer fully supported
-    case partiallyGrounded // ⚠️ Some claims unsupported
-    case ungrounded        // ❌ Significant hallucination
-    case notAnswerable     // 📭 Context insufficient
-    case unverified        // 🔄 Couldn't verify
-}
-```
-
-### Code Location
-
-```swift
-// OpenIntelligence/Services/Query/Enhancement/ContextualCompressionService.swift
-
-let verification = try await service.verifyAnswerGrounding(
-    answer: generatedAnswer,
-    context: retrievedChunks,
-    query: userQuery
-)
-// verification.status, verification.confidence, verification.explanation
-```
-
-### Use Cases
-
-- Display confidence indicators in UI
-- Trigger re-retrieval on low confidence
-- Flag potentially hallucinated responses
-
-> **Corrected 2026-10-20:** `verifyAnswerGrounding` is defined and nothing calls it, so these uses do
-> not happen through it. The checks that run are the nine gates of `VerificationGateService`, once,
-> after generation. They label the answer, and Standard abstains only when reliability mode is off or
-> their overall confidence is under the bar. No gate triggers re-retrieval. `[evidence_level:
-> code_verified, confidence: exact, evidence_source:
-> OpenIntelligence/Services/Query/Enhancement/ContextualCompressionService.swift:452 (no caller),
-> OpenIntelligence/Services/RAG/Orchestration/RAGService+QueryAnswer.swift:330 and RAGService+QueryExits.swift:596-653]`
+`ContextualCompressionService.verifyAnswerGrounding` and its `GroundingStatus` levels are older, and nothing calls them. `[evidence_level: code_verified, confidence: high, evidence_source: read at v5.9.0 on 2026-12-24: VerificationGateService.swift, RAGService+QueryExits.swift, ContextualCompressionService.swift]`
 
 ---
 
 ## 5. Multi-Session Agentic Orchestration
 
-### What It Does
-
-Chains multiple 4K-token sessions together to handle complex queries requiring extensive reasoning.
-
-### Pipeline Steps
+Deep Think and Maximum answer a question over several short model sessions. Each session reads the next window of the passages found, and its notes go to the sessions after it. The window never gets larger. What grows is the number of passages read.
 
 ```
-1. PLANNING    → Break query into sub-questions
-2. SEARCHING   → Use RAG tools to retrieve relevant chunks
-3. ANALYZING   → Extract key facts from context
-4. SYNTHESIZING → Compose coherent answer
-5. REFINING    → Polish and verify response
+1. SEARCH     → up to 5 phrasings of the question, each through the full search, fused into 20 passages
+2. GRADE      → excellent, good, moderate or low
+3. SESSIONS   → each reads the next window cut from those passages and writes notes
+4. ANSWER     → written from the notes, normally beside the passages they came from
+5. CHECK      → source-only check, gates, the judge, Fact Check
 ```
 
-### Hardware-Aware Configuration
+- **No tools.** Every session and every final step passes `disableTools: true`. The search runs before the sessions, and again only in the research rounds after Deep Think's chain.
+- **Session length.** Deep Think's chain runs up to 8 sessions on every device and stops earlier when no new window is left, its findings stop changing, or the model says the answer is complete or isn't in the documents. Maximum's settings allow 50, and its own loop first searches again for up to 50 more passages.
+- **What a session reads.** Deep Think's chain sizes its windows from the window the device reports, up to 3,200 tokens and 7 passages on a window of 8,000 tokens or more, and 4 passages under that. When the tokens can't be counted, it reads sentences up to 3,500 characters, or 3,000 when Maximum runs the chain. Maximum's own loop reads 2,500 characters a session.
+- **Notes alone.** When Maximum's first search is graded good, its answer is written from the sessions' notes alone, and the passages aren't read again at that step. This is a known fault in 5.9. `Docs/RETRIEVAL_PIPELINE.md`, item 18, has a table of which step writes each answer.
+- **Before any of this**, a precision lookup can return an extracted value.
 
-| Device            | Chip    | Max Steps | Max Tokens |
-| ----------------- | ------- | --------- | ---------- |
-| iPhone 15 Pro     | A17 Pro | 4         | 16,000     |
-| iPhone 16         | A18     | 6         | 24,000     |
-| iPhone 17         | A19     | 8         | 32,000     |
-| iPad Pro M-series | M1-M4   | 10        | 48,000     |
+### Settings
 
-### Code Location
+`AgenticConfig` has five fields: `maxSteps`, `maxTotalTokens`, `streamIntermediateResults`, `confidenceThreshold` and `escalationThreshold`.
+
+| | Steps | Tokens | Confidence | Escalation |
+| :--- | :---: | :---: | :---: | :---: |
+| Deep Think (`DeviceCapabilityService.optimizedAgenticConfig()`) | 12 for each 16 GB of memory, 12 to 32 | 56,000 for each 16 GB, 56,000 to 128,000 | 0.95 | 0.50 |
+| Maximum (`AgenticConfig.unlimited`) | 50 | 200,000 | 0.98 | 0.50 |
+
+Since 5.8 Deep Think's settings are the same on every supported device, except that more memory raises the steps and tokens. Through 5.7 the chip set them.
+
+The step count picks the chain's starting length and caps the decomposed pipeline at two fewer. The token figure is read by the decomposed pipeline and the research rounds, and not inside the chain or Maximum's own loop. A second pair of figures on the same service, `maxConcurrentAgenticSteps` and `maxAgenticTokenBudget`, is only printed in a diagnostic summary.
 
 ```swift
 // OpenIntelligence/Services/Agentic/AgenticOrchestrator.swift
-
-let config = AgenticConfig(
-    maxSteps: 6,
-    maxTotalTokens: 24000,
-    tokensPerSession: 4000
-)
-let orchestrator = AgenticOrchestrator(config: config)
-let response = try await orchestrator.process(query: userQuery, ragService: ragService)
+// entry point: execute(query:initialContext:onStep:)
 ```
 
-### Device Detection
-
-```swift
-// OpenIntelligence/Services/Infrastructure/Monitoring/DeviceCapabilityService.swift
-
-let tier = DeviceCapabilityService.currentTier
-let config = DeviceCapabilityService.optimizedAgenticConfig()
-```
-
-### Corrected 2026-10-20 against the working tree (`b868fc0` plus the 5.7 work in progress)
-
-This section described the v4.4 loop, and four things in it are wrong for the current code. The
-table, the sample and the phases above are kept as they were written.
-
-- **The per-device table.** `DeviceCapabilityService.optimizedAgenticConfig()` gives the A17 Pro 5
-  steps and 20,000 tokens (confidence 0.85, escalation 0.35), the A18 and A18 Pro 8 steps and 32,000
-  tokens (0.90, 0.40), the A19 10 and 40,000 (0.92, 0.45), and the ultra tier 12 steps and 56,000
-  tokens for each 16 GB of memory, never fewer than 12 and 56,000 and at most 32 and 128,000 (0.95,
-  0.50). The ultra tier is a Mac with an M1 Ultra or an M2 or later, an iPad Pro with an M2 or later
-  and an iPhone with an A20 or later, by model identifier. M1, M1 Pro and M1 Max Macs, the M1 iPads
-  and the M2 iPad Air get the A18's numbers, and the M3 iPad Air the A19's. The table's "A18 6
-  and 24,000" matches nothing that drives the loop. A second table on the same service,
-  `maxConcurrentAgenticSteps` and `maxAgenticTokenBudget`, gives the A18 5 steps and 24,000 tokens,
-  and it is only printed in a diagnostic summary.
-- **What the numbers do.** The step count only picks the chain's starting length (8 or more steps
-  `.deep`, 5 or more `.standard`, else `.light`) and caps the decomposed pipeline at the steps less
-  2. Deep Think's chain stops at 8 sessions on every device, and earlier when the pool runs out of
-  distinct windows. The token figure is checked only by the decomposed pipeline and the research
-  rounds, never inside the chain or Maximum's own loop. Maximum ignores this table and uses
-  `AgenticConfig.unlimited` (50 steps, 200,000 tokens, 0.98).
-- **The sample code.** `AgenticConfig` has no `tokensPerSession`. Its fields are `maxSteps`,
-  `maxTotalTokens`, `streamIntermediateResults`, `confidenceThreshold` and `escalationThreshold`. The
-  orchestrator is `Services/Agentic/AgenticOrchestrator.swift`, and its entry point is
-  `execute(query:initialContext:onStep:)`, not `process(query:ragService:)`.
-- **The phases and the sessions.** No Deep Think or Maximum step uses a tool: every session and
-  synthesis passes `disableTools: true`. Retrieval runs before the sessions, as up to 5 search
-  phrasings each sent through the full pipeline and fused into 20 passages, and each session reads
-  the next window cut from that pool, so "SEARCHING" happens once, before the sessions, and again
-  only in the research rounds after Deep Think's chain. Where the OS can count tokens, Deep Think's
-  chain sizes its windows from the window the device reports (4,096 on the owner's iPhone, 8,192 on his
-  Mac), not a fixed 4K, and it falls back to sentences extracted to 3,500 characters (3,000 when
-  Maximum runs the chain). Maximum's own loop reads a fixed 2,500 characters a session. A precision
-  lookup can return an extracted value before any of this runs.
-
-`Docs/CANONICAL_OPENINTELLIGENCE_SOURCE_OF_TRUTH.md`, section 19, has the loop with its file and line
-citations. `[evidence_level: code_verified, confidence: exact, evidence_source:
-OpenIntelligence/Services/Infrastructure/Monitoring/DeviceCapabilityService.swift:1044-1091, :1096-1488
-(the tier tables), :605-628 and :1714-1715, OpenIntelligence/Services/Agentic/AgenticOrchestrator+Types.swift:94-149,
-AgenticOrchestrator.swift:53-67, :113, AgenticOrchestrator+Retrieval.swift:618-620, AgenticOrchestrator+Research.swift:114, AgenticOrchestrator+ReasoningChain.swift:231-236, :303-436, :623, AgenticOrchestrator+Maximum.swift:851,
-OpenIntelligence/Services/RAG/Tuning/AgenticPolicyService.swift:304,
-OpenIntelligence/Services/RAG/Orchestration/RAGService+AgenticQuery.swift:124-300 and :426-434]`
+`Docs/CANONICAL_OPENINTELLIGENCE_SOURCE_OF_TRUTH.md`, section 19, has the loop with its file and line citations. `[evidence_level: code_verified, confidence: high, evidence_source: read at v5.9.0 on 2026-12-24: AgenticOrchestrator+Types.swift AgenticConfig, DeviceCapabilityService.swift optimizedAgenticConfig, RAGService+AgenticQuery.swift, AgenticOrchestrator+ReasoningChain.swift, AgenticOrchestrator+Maximum.swift, SessionEvidencePlan.swift, AgenticPolicyService.swift]`
 
 ---
 
 ## 6. Query Task Management
 
-### What It Does
-
-Handles back-to-back queries without memory leaks or freezing using cancel-and-replace pattern.
-
-### Problem Solved
-
-```
-User sends Query A → Processing starts
-User sends Query B → Query A continues in background → Memory accumulates
-```
-
-### Solution
+A new question cancels the one still running, so two answers don't run at the same time and hold memory.
 
 ```swift
-// OpenIntelligence/Features/Chat/Conversation/ChatScreen.swift (currentQueryTask is used across ChatScreen+Sending.swift, +Streaming.swift, +Actions.swift and +Body.swift since the 2026-11-05 split)
+// OpenIntelligence/Features/Chat/Conversation/ChatScreen.swift
+@State var currentQueryTask: Task<Void, Never>?
 
-@State private var currentQueryTask: Task<Void, Never>?
-
-func sendMessage() async {
-    // Cancel any in-flight query
-    currentQueryTask?.cancel()
-
-    currentQueryTask = Task {
-        defer { currentQueryTask = nil }
-
-        // Cancellation checkpoints throughout pipeline
-        try Task.checkCancellation()  // After embedding
-        try Task.checkCancellation()  // After search
-        try Task.checkCancellation()  // After rerank
-        try Task.checkCancellation()  // After context assembly
-        try Task.checkCancellation()  // During streaming
-    }
-}
+// ChatScreen+Sending.swift, when a question is sent while one is being answered
+existingTask.cancel()
+cancelInFlightQueryWork()   // ChatScreen+Streaming.swift: also stops the model's generation
 ```
 
-### Cancellation Points (6 total)
-
-1. After query submission
-2. After embedding generation
-3. After hybrid search
-4. After reranking
-5. After context assembly
-6. During LLM streaming
+Canceling a Swift task only asks it to stop, so the pipeline checks for it: in `RAGEngine`'s loops (reranking, MMR, packing), in sentence selection, in the embedding service, before a streamed answer and its retries, and before each Deep Think or Maximum session. `[evidence_level: code_verified, confidence: high, evidence_source: read at v5.9.0 on 2026-12-24: ChatScreen+Sending.swift, ChatScreen+Streaming.swift cancelInFlightQueryWork, and the Task.isCancelled and checkCancellation calls under Services]`
 
 ---
 
 ## 7. Lost-in-Middle Mitigation
 
-### What It Does
-
-Reorders context chunks so the most relevant are at the START and END of the context window.
-
-### Why It Matters
-
-LLMs have attention patterns that favor the beginning and end of context (Liu et al. 2023). Middle content gets less attention.
-
-### Algorithm
+Language models use the start and the end of a long context better than its middle (Liu et al. 2023). So when four or more passages are packed, the app puts the best one first and the second best last.
 
 ```
 Input:  [1st, 2nd, 3rd, 4th, 5th, 6th]  (by relevance)
-Output: [1st, 3rd, 5th, 6th, 4th, 2nd]  (interleaved)
+Output: [1st, 3rd, 5th, 6th, 4th, 2nd]
 ```
-
-### Code Location
 
 ```swift
 // OpenIntelligence/Services/RAG/Orchestration/RAGEngine.swift
 
-func applyLostInMiddleReordering(_ chunks: [DocumentChunk]) -> [DocumentChunk]
+nonisolated static func applyLostInMiddleReordering<T>(_ chunks: [T]) -> [T]
 ```
 
-### Always Enabled
-
-This optimization has no downside and is always applied.
+The order has to come after the budget is filled, not before. Cutting an arranged list by position threw away the best passages until 5.8 (`Docs/RETRIEVAL_PIPELINE.md`, items 14 and 18). Step-by-step questions keep document order, and a lookup's best passage goes first with chosen sentences after it. `[evidence_level: code_verified, confidence: high, evidence_source: read at v5.9.0 on 2026-12-24: RAGEngine.swift applyLostInMiddleReordering and assembleContext]`
 
 ---
 
 ## 8. Cross-Encoder Reranking
 
-### What It Does
-
-Uses a neural model to score query-chunk relevance pairs, improving on initial vector similarity scores.
-
-### Flow
+A small neural model reads the question and a passage together and scores how well the passage answers it. The app uses it to reorder what the hybrid search found.
 
 ```
-Hybrid Search (Vector + BM25) → RRF Fusion → Cross-Encoder Rerank → Final ranking
+Hybrid Search (Vector + BM25) → RRF Fusion → Cross-Encoder Rerank → penalties, floor, MMR
 ```
 
-### Model
-
-- `ReRankerModel.mlpackage` (bundled Core ML model)
-- Since 5.8 IBM's granite-embedding-reranker-english-r2 (ModernBERT, 22 layers), two fixed-shape functions `len256` and `len512` on the Neural Engine, built by `scripts/build_reranker_model.py`; through 5.7 ms-marco-TinyBERT-L2-v2
-- Falls back to heuristic scoring if model unavailable
-
-### Code Location
+- **Model.** `ReRankerModel.mlpackage`, IBM's granite-embedding-reranker-english-r2 (ModernBERT, 22 layers), since 5.8. It holds two fixed-shape functions, `len256` and `len512`, and `scripts/build_reranker_model.py` builds it. Through 5.7 it was ms-marco-TinyBERT-L2-v2.
+- **Where it runs.** Since 5.9 a CPU form loads first and serves search, and the Neural Engine form takes over once it has loaded.
+- **Without the model** the app scores by rules (keywords, proximity, position and metadata).
 
 ```swift
 // OpenIntelligence/Services/RAG/Orchestration/RAGEngine.swift
 
-let reranked = await engine.rerankWithCrossEncoder(
-    query: query,
-    chunks: candidates,
-    topK: 10
-)
+let reranked = await engine.rerank(chunks: candidates, query: query, topK: 10)
 ```
+
+`Docs/RETRIEVAL_PIPELINE.md`, "The reranker, from 5.8", has the measurements. `[evidence_level: code_verified, confidence: high, evidence_source: read at v5.9.0 on 2026-12-24: RAGEngine.swift rerank, setupReRanker, adoptNeuralEngineForm]`
 
 ---
 
@@ -633,7 +346,6 @@ let reranked = await engine.rerankWithCrossEncoder(
 | `Transcript`             | FoundationModels | 26+         | Session persistence   |
 | `prewarm(promptPrefix:)` | FoundationModels | 26+         | Latency optimization  |
 | `NLEmbedding`            | NaturalLanguage  | 13+         | Word/sentence vectors |
-| `NLContextualEmbedding`  | NaturalLanguage  | 17+         | BERT-like embeddings  |
 
 ### Key Documentation Links
 
@@ -646,57 +358,41 @@ let reranked = await engine.rerankWithCrossEncoder(
 
 ## Settings Quick Reference
 
-All advanced RAG settings in `SettingsStore.swift`:
+These are in `SettingsStore.swift`. The app has no switch for the first five, so they hold their defaults:
 
 ```swift
-// Query Understanding
-@Published var enableQueryRewriting: Bool        // Default: true
-@Published var enableIterativeRetrieval: Bool    // Default: false
+@Published var enableQueryRewriting: Bool          // Default: true
+@Published var enableIterativeRetrieval: Bool      // Default: false
+@Published var enableHyDE: Bool                    // Default: true, runs in no mode
+@Published var enableContextualCompression: Bool   // Default: true, runs in no mode
+@Published var enableParentDocumentRetrieval: Bool // Default: true
 
-// Advanced Retrieval (Jan 2026)
-@Published var enableHyDE: Bool                  // Default: true
-@Published var enableContextualCompression: Bool // Default: true
-
-// Quality Mode
-@Published var ragQualityMode: RAGQualityMode    // .standard, .deepThink, .maximum
+@Published var ragQualityMode: RAGQualityMode      // .standard, .deepThink, .maximum
 ```
+
+`[evidence_level: code_verified, confidence: high, evidence_source: SettingsStore.swift, and a search of Features, App and UI for each name, at v5.9.0 on 2026-12-24]`
 
 ---
 
 ## Performance Impact Summary
 
-| Technique              | Latency Cost     | Token Impact   | Quality Impact    |
-| ---------------------- | ---------------- | -------------- | ----------------- |
-| HyDE                   | +200-400ms       | Neutral        | +15-25% recall    |
-| Contextual Compression | +100-200ms/chunk | -40-60%        | Improved focus    |
-| Agentic Orchestration  | +2-10s           | +12K-44K total | Complex reasoning |
-| Lost-in-Middle         | ~0ms             | Neutral        | Better attention  |
-| Cross-Encoder Rerank   | +50-100ms        | Neutral        | Better ranking    |
-| Query Rewriting        | +100-200ms       | Neutral        | Clearer intent    |
-
-> **Corrected 2026-10-20:** two rows here describe nothing that runs, and one row is far from what was
-> measured. HyDE and contextual compression run in no user-selectable mode in the working tree (see
-> sections 1 and 3). The agentic row's "+2-10s" has no measurement behind it, and the one device A/B in
-> `Docs/AUDIT/QUALITY_MODE_VERIFICATION_2026-07-30.md` took 99.4 seconds and 3,342 tokens for one Deep
-> Think question on an iPhone (A18 Pro), eight sessions, on 2026-07-30. In the troubleshooting table
-> below, "Enable grounding verification" names a method nothing calls (section 4), and Query
-> Rewriting costs a model call only for a question the ambiguity check flags. `[evidence_level:
-> code_verified for the modes and the method, device_verified for the 99.4 s (that document's own tag),
-> confidence: high, evidence_source: OpenIntelligence/Services/RAG/Orchestration/RAGService+QueryPreparation.swift:609-656,
-> RAGService+QueryRetrieval.swift:359-365, RAGService+QueryPreparation.swift:308, OpenIntelligence/Services/Query/Rewriting/QueryRewriterService.swift:83-100,
-> OpenIntelligence/Services/Query/Enhancement/ContextualCompressionService.swift:452, Docs/AUDIT/QUALITY_MODE_VERIFICATION_2026-07-30.md lines 25-33]`
+| Technique | Time it adds | Measured or not |
+| --- | --- | --- |
+| Cross-Encoder Rerank | 10.4 ms a pair at 256 tokens and 31.6 ms at 512, on an M3 Pro's Neural Engine | measured 2026-11-09. The CPU form is about four times slower. |
+| Deep Think | 99.4 s and 3,342 tokens for one question of eight sessions, on an iPhone with an A18 Pro | measured 2026-07-30 (`Docs/AUDIT/QUALITY_MODE_VERIFICATION_2026-07-30.md`), before the 5.8 reranker and planner changes |
+| Query Rewriting | one model call, only for a follow-up the ambiguity check flags | not measured |
+| Lost-in-Middle | a reorder of a short list | not measured |
 
 ---
 
 ## Troubleshooting
 
-| Issue               | Cause                         | Solution                           |
-| ------------------- | ----------------------------- | ---------------------------------- |
-| HyDE not triggering | Query not detected as factual | Check `shouldUseHyDE()` heuristics |
-| High latency        | All features enabled          | Disable compression for speed      |
-| Memory growth       | Query tasks not cancelled     | Check `currentQueryTask` pattern   |
-| Poor retrieval      | Wrong quality mode            | Try `.deepThink` or `.maximum`     |
-| Hallucinations      | Ungrounded responses          | Enable grounding verification      |
+| Issue | Cause | What to do |
+| --- | --- | --- |
+| An answer takes long | Deep Think and Maximum make several model calls | Ask in Standard |
+| Memory grows over several questions | a question that wasn't canceled | Check `currentQueryTask` (section 6) |
+| The right passage isn't found | the search was too narrow, or the import lost text | Try Deep Think or Maximum, and look at the passages in the document's details |
+| An answer says something the document doesn't | the model went past its sources | Read the badge and the failed gates, and use Fact Check on the claim |
 
 ---
 
@@ -706,180 +402,73 @@ All advanced RAG settings in `SettingsStore.swift`:
 OpenIntelligence/Services/
 ├── Query/
 │   ├── Rewriting/
-│   │   ├── HyDEService.swift              # Hypothetical Document Embeddings
-│   │   └── QueryRewriterService.swift     # Query clarification / rewriting
-│   └── Intent/
-│       └── QueryEnhancementService.swift  # Semantic classification & intent analysis
+│   │   ├── HyDEService.swift                  # Hypothetical Document Embeddings (runs in no mode)
+│   │   └── QueryRewriterService.swift         # Rewrites a follow-up with the conversation
+│   └── Enhancement/
+│       ├── QueryEnhancementService.swift      # Intent, key terms, synonyms
+│       └── ContextualCompressionService.swift # Compression (runs in no mode)
 ├── RAG/
 │   ├── Orchestration/
-│   │   ├── RAGEngine.swift                # Reranking, MMR, and positional salience (Lost-in-Middle) packing
-│   │   └── RAGService.swift               # Main RAG execution orchestrator
+│   │   ├── RAGEngine.swift                    # Reranking, MMR, packing
+│   │   └── RAGService.swift                   # The pipeline, split into RAGService+*.swift files
 │   ├── Retrieval/
-│   │   ├── ParentDocumentService.swift    # Parent/sibling context expansion
-│   │   └── IterativeRetrievalService.swift # Multi-pass retrieval loops
-│   ├── Compression/
-│   │   └── ContextualCompressionService.swift # Chunk-level prompt token compression
+│   │   ├── HybridSearchService.swift          # Vector and keyword search, fused
+│   │   ├── ParentDocumentService.swift        # Sibling expansion
+│   │   └── IterativeRetrievalService.swift    # Repeated retrieval
 │   └── Safety/
-│       └── VerificationGateService.swift  # Anti-hallucination verification checks (Gates A-I)
+│       ├── VerificationGateService.swift      # Gates A to I
+│       └── AnswerResponsivenessJudge.swift    # Does the answer answer the question
 ├── Agentic/
-│   └── AgenticOrchestrator.swift          # Closed-loop agentic multi-session reasoning
+│   ├── AgenticOrchestrator.swift              # Deep Think and Maximum, split into + files
+│   └── SessionEvidencePlan.swift              # What each session reads
 ├── Storage/
-│   ├── SQLiteFullTextService.swift        # Relational metadata + FTS5 search index
-│   └── SettingsStore.swift                # Persistence of user options & feature gates
+│   └── SQLiteFullTextService.swift            # FTS5 keyword index and metadata
 └── Infrastructure/
-    ├── Configuration/
-    │   └── DeviceCapabilityService.swift  # Apple Silicon hardware tier / form factor detection
-    └── Optimization/
-        └── AdaptivePipelineOptimizer.swift # Real-time thermal and battery throttling mitigation
+    ├── Configuration/SettingsStore.swift      # The person's settings
+    ├── Monitoring/DeviceCapabilityService.swift # Chip, memory, compute profile
+    └── Optimization/AdaptivePipelineOptimizer.swift # Heat and memory pressure
 
-OpenIntelligence/Features/ChatV2/
-└── ChatScreen.swift                       # Query task management & UI entry point
+OpenIntelligence/Features/Chat/Conversation/
+└── ChatScreen.swift                           # Chat, split into ChatScreen+*.swift files
 ```
 
 ---
 
 ## 10. Adaptive Pipeline Optimization
 
-### What It Does
+`AdaptivePipelineOptimizer` lowers what a Standard question does when the device is in trouble. Only two states do that:
 
-Monitors device state (thermal, battery, memory) in real-time and dynamically adjusts which RAG features are enabled for each query. Prevents thermal throttling on sustained use and extends battery life.
+| State | Level (name in the log) | Candidates searched | Siblings | Wait before generation |
+| :--- | :--- | :---: | :---: | :--- |
+| critical heat | `.minimal` (Emergency) | 10 | none | 300 ms |
+| critical memory pressure | `.efficient` (Power Saver) | 125 | yes | the tier's wait plus 150 ms |
+| anything else | `.full` (Full Quality) | 250 | yes | the tier's wait |
 
-### Why It Matters
-
-Full RAG pipeline (HyDE + Compression + Parent Doc + 25 chunks) is computationally expensive:
-
-- Can cause thermal throttling on iPhone after 5-10 queries
-- Drains battery rapidly during research sessions
-- May trigger memory warnings on older devices
-
-The adaptive optimizer provides automatic graceful degradation.
-
-### Optimization Levels
-
-| Level        | Thermal State | Features Disabled | TopK Cap |
-| ------------ | ------------- | ----------------- | -------- |
-| `.full`      | Nominal       | None              | 50       |
-| `.balanced`  | Fair          | Parent Doc        | 30       |
-| `.efficient` | Serious       | HyDE, Compression | 20       |
-| `.minimal`   | Critical      | All advanced      | 10       |
-
-### Device State Monitoring
+- **Candidates.** 250 on every supported device since 5.8. Through 5.7 the chip set it, from 75 on an A17 Pro to 250 on M-series. A trivial question is held to 10 and a complex one to 50.
+- **The tier's wait** (`stepCooldownMs`) is 200 ms on an A17 Pro, 100 on an A18, 50 on an A19 and 0 on M-series. `applyCooldown()` runs before a Standard answer is generated, also on a cool device.
+- **What changes nothing.** Serious heat, the battery level and Low Power Mode don't change the level. A `.balanced` level exists and nothing selects it.
+- **Read only in Standard.** `RAGService` reads four things from it: the configuration it records for the question, the number of candidates, the sibling switch and the compression switch. The HyDE, rewriting and iterative switches, the step limit and the timeout have no reader.
+- **Deep Think and Maximum** don't read the level, so heat or low memory doesn't make them do less. When iOS 27 asks apps to use less, they wait 1 second before each session after the first (`SystemResourceAdvice.easeOff`), and the number of sessions stays the same.
+- **The compute profile** is a separate setting, and it does react to heat and Low Power Mode (`Docs/RETRIEVAL_PIPELINE.md`, "Full Power, the compute profile, turns the work up").
 
 ```swift
 // OpenIntelligence/Services/Infrastructure/Optimization/AdaptivePipelineOptimizer.swift
 
-struct DeviceRuntimeState {
+struct DeviceRuntimeState: Sendable {
     let thermalState: ProcessInfo.ThermalState
-    let batteryLevel: Float        // 0.0-1.0
-    let batteryState: UIDevice.BatteryState
-    let availableMemoryGB: Double  // via os_proc_available_memory()
+    let batteryLevel: Float // 0.0 - 1.0
+    let isCharging: Bool
     let memoryPressure: MemoryPressure
+    let timestamp: Date
 }
+
+enum QueryComplexity: String, Sendable { case trivial, standard, complex, agentic }
 ```
 
-### Integration Points
+`[evidence_level: code_verified, confidence: high, evidence_source: read at v5.9.0 on 2026-12-24: AdaptivePipelineOptimizer.swift recommendedOptimizationLevel, base(for:), adjusted(for:), configForQuery and applyCooldown; every reader of adaptiveConfig under Services; SystemResourceAdvice.swift; the battery, Low Power Mode and recorded-configuration readers as read on 2026-10-20]`
 
-The optimizer is automatically consulted at query start:
+---
 
-```swift
-// In RAGService.queryInternal()
+## Corrections
 
-let queryComplexity = QueryComplexity.estimate(from: question)
-let adaptiveConfig = AdaptivePipelineOptimizer.shared.configForQuery(complexity: queryComplexity)
-
-// Features respect both user settings AND adaptive config
-let useHyDE = useHyDESetting && adaptiveConfig.enableHyDE
-let useContextualCompression = useCompressionSetting && adaptiveConfig.enableContextualCompression
-let useParentDocRetrieval = useParentDocSetting && adaptiveConfig.enableParentDocRetrieval
-```
-
-### Query Complexity Estimation
-
-Simple queries skip expensive features even when device is cool:
-
-```swift
-enum QueryComplexity: Int {
-    case simple = 0     // "What is X?" - skip HyDE
-    case standard = 1   // Normal questions
-    case complex = 2    // Multi-part, OR operators
-    case research = 3   // Long queries needing full pipeline
-}
-```
-
-### Thermal Cooldown
-
-Before heavy LLM generation, a cooldown may be applied:
-
-```swift
-await AdaptivePipelineOptimizer.shared.applyCooldown()
-// Returns immediately if thermal is .nominal
-// Waits 0.1-2.0s based on thermal severity
-```
-
-### Form Factor Detection
-
-iPad models receive special treatment:
-
-| Form Factor | Thermal Headroom | Default Level   |
-| ----------- | ---------------- | --------------- |
-| iPhone      | Standard         | Based on state  |
-| iPad mini   | Limited          | Balanced        |
-| iPad Air    | Good             | Full            |
-| iPad Pro    | Excellent        | Full (extended) |
-
-### Configuration
-
-```swift
-// Check current optimization level
-let level = AdaptivePipelineOptimizer.shared.currentOptimizationLevel
-
-// Override for testing (persists until cleared)
-AdaptivePipelineOptimizer.shared.setUserOverride(.full)
-AdaptivePipelineOptimizer.shared.clearUserOverride()
-```
-
-### Best Practices
-
-1. **Don't disable manually** - Let the optimizer handle it automatically
-2. **Check telemetry** - `[Adaptive] Pipeline adjusted to efficient mode` in logs
-3. **iPad Pro users** - Get the full experience with minimal throttling
-4. **Older iPhones** - Will automatically scale back on sustained use
-
-### Corrected 2026-10-20 against the working tree (`b868fc0` plus the 5.7 work in progress)
-
-This section describes an earlier optimizer, and five things in it are wrong for the current code. The
-text above is kept as it was written.
-
-- **What lowers the level.** Only two states do. A critical thermal state selects minimal (shown as
-  Emergency), and critical memory pressure selects efficient (shown as Power Saver). Serious thermal no
-  longer throttles, the battery level no longer degrades anything (the code says "Battery level no
-  longer triggers degradation"), and nothing but a manual override selects balanced. Low Power Mode is
-  read only to keep background work off the GPU and for display.
-- **What each level changes.** The candidate cap starts from the device tier, 75 on an A17 Pro, 100 on
-  an A18, 150 on an A19 and 250 on the ultra tier. It is halved at efficient and is 10 at minimal, and a
-  trivial question is held to 10 and a complex one to 50. `RAGService` reads the adaptive configuration
-  in four places, all on Standard's path: the configuration recorded for the query, the candidate cap,
-  the parent-document switch and the compression switch. The HyDE, rewriting and iterative-retrieval
-  switches, the step limit (`maxAgenticSteps`, 0 at minimal), the query timeout and the level recorded
-  for the query have no reader. The integration code above, with `adaptiveConfig.enableHyDE`, is not
-  in the source.
-- **Deep Think and Maximum.** Neither loop reads the level, the adaptive configuration, the thermal
-  state, the memory pressure, the battery or Low Power Mode, so a hot phone, low memory, a low battery
-  or Low Power Mode do not make them do less. What the device changes for them is section 5's chip
-  configuration. From 5.7 both loops wait 1 second before each session from the second while iOS 27
-  asks apps to use less, and the session count is not cut.
-- **The cooldown.** `applyCooldown` does not return at once on a cool phone. Before each Standard
-  generation it waits the tier's `stepCooldownMs`, 200 ms on an A17 Pro, 100 on an A18, 50 on an A19
-  and 0 on the ultra tier, 150 ms more at efficient and 300 ms at minimal. Deep Think and Maximum do
-  not call it.
-- **Complexity.** The cases are trivial, standard, complex and agentic, taken from the query's profile.
-
-`[evidence_level: code_verified, confidence: exact, evidence_source:
-OpenIntelligence/Services/Infrastructure/Optimization/AdaptivePipelineOptimizer.swift:56-71
-(recommendedOptimizationLevel), :115-261 (the tiers and levels), :324-400 (configForQuery), :408-413
-(applyCooldown), :599-603 (QueryComplexity), OpenIntelligence/Services/RAG/Orchestration/RAGService+QueryPreparation.swift:45,
-RAGService+QueryPipeline.swift:197, RAGService+QueryPreparation.swift:151, RAGService+QueryRetrieval.swift:996 and RAGService+QueryContext.swift:1085, OpenIntelligence/Services/RAG/Orchestration/QueryRuntimeCoordinator.swift:66
-and :233-234, OpenIntelligence/Services/Agentic/AgenticOrchestrator+ReasoningChain.swift:484 and AgenticOrchestrator+Maximum.swift:661 (the pauses),
-OpenIntelligence/Services/Infrastructure/Background/BackgroundTaskService.swift:1084-1087, the v5.6.0 tag
-(no pause), a search of every Swift file under OpenIntelligence/ for each field and for the thermal,
-battery and Low Power readers]`
+Statements this page used to make, with the notes that corrected them, word for word and newest first: [RAG_TECHNICAL_corrections_through_2026-12-24.md](../Archive/RAG_TECHNICAL_corrections_through_2026-12-24.md). They cover everything through 2026-12-24.

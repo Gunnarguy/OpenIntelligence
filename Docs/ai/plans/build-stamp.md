@@ -1,8 +1,10 @@
 # Plan: know which build is on the phone
 
-Written 2026-11-20. Gap 3 of `Docs/ai/RETRO_5.8.md`: about 27 owner messages on 13 days asked "is it on my phone" or
-"was this the new build". **Steps 1 and 2 were built on 2026-11-20** (`scripts/install_to_phone.py`, results at the
-end); step 3 is not. No file under `OpenIntelligence/`, no `Info.plist` and no `project.pbxproj` was edited.
+This is the plan for giving every development build its own number, so it's clear which one is on the phone. It was written on
+2026-11-20. **Steps 1 and 2 were built on 2026-11-20** (`scripts/install_to_phone.py`, results at the end); step 3 is not.
+
+It answers gap 3 of `Docs/ai/RETRO_5.8.md`: about 27 owner messages on 13 days asked "is it on my phone" or "was this the
+new build". No file under `OpenIntelligence/`, no `Info.plist` and no `project.pbxproj` was edited.
 
 ## What is true today
 

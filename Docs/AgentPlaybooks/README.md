@@ -9,7 +9,7 @@ This directory contains the operational playbooks for autonomous agents (like Ge
 4. Read the specific numbered playbook corresponding to your assigned task.
 
 ## Playbook Directory
-- **`00_SUPERSEDING_EVIDENCE_PROTOCOL.md`**: The strict master rules for evidence gathering, confidence scoring, and preventing hallucinated code relationships.
+- **`00_SUPERSEDING_EVIDENCE_PROTOCOL.md`**: The rules for evidence gathering, confidence scoring, and preventing hallucinated code relationships.
 - **`01_PHASED_ARCHITECTURE_ATLAS.md`**: Workflow for discovering and mapping the repository components (Phases 0-9). Completed in June 2026; kept as the reference procedure for section 16 of `Docs/CANONICAL_OPENINTELLIGENCE_SOURCE_OF_TRUTH.md`. Do not rerun it without the owner's request.
 - **`02_DOCUMENTATION_RECONCILIATION.md`**: Workflow for updating stale or conflicting documentation.
 - **`03_CHANGE_IMPACT_DOC_UPDATE.md`**: The maintenance workflow for updating documentation after PR merges or code changes.
@@ -24,4 +24,4 @@ Moved to `Docs/Archive/` on 2026-09-29, so no longer listed here: `06_PHASE_1A_I
 The approval gate in force is `AGENTS.md` rule 12: present the plan and wait for `PROCEED: IMPLEMENT` before the first source edit. Rule 10 adds that an agent stops after the requested phase and waits for instructions. The `NEXT PHASE: Phase X` handoff this section used to describe belonged to the phased atlas audit in `01_PHASED_ARCHITECTURE_ATLAS.md`, completed in June 2026; `GEMINI.md` still uses it for audit work in Antigravity. (Replaced 2026-09-29.)
 
 ## Evidence and Confidence
-No claim can be made without an associated evidence level and confidence score. This prevents conceptual summaries from being falsely documented as exact code linkages. Future agents reading these files must treat `conceptual` or `inferred` claims as hypotheses requiring verification, not as source-of-truth facts.
+No claim can be made without an associated evidence level and confidence score. This keeps conceptual summaries from being written down as exact code linkages. Future agents reading these files must treat `conceptual` or `inferred` claims as hypotheses requiring verification, not as source-of-truth facts.

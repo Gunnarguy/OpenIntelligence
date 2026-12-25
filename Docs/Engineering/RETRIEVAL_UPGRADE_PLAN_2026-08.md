@@ -1,11 +1,15 @@
-# Retrieval & Ingestion Upgrade Plan — August 2026
+# Retrieval & Ingestion Upgrade Plan, August 2026
+
+This is a plan for improving search and import, written on 2026-08-05. Part of it was done, part of it was never started,
+and the list below says which, item by item, as checked on 2026-09-29. Since then 5.8 replaced the embedder and the
+reranker this plan calls current with IBM Granite models (`THIRD_PARTY_NOTICES.md`).
 
 > **Scope:** iOS and macOS. Every item below is shared source with no `#if os()` branching; the four
 > services involved (`SpotlightIndexService`, `CoreAISentenceEmbeddingProvider`,
 > `NLContextualEmbeddingProvider`, `SQLiteFullTextService`) contain **zero** platform conditionals
 > today, and both deployment targets are 26.0.
 > **Research basis:** `Docs/Research/EMBEDDING_AND_INGESTION_UPGRADE_2026-08.md`.
-> **Status, 2026-09-29.** From 2026-08-05 this line read "plan only. Nothing here is implemented", which no longer holds. The Notion roadmap (the `notion-roadmap` skill) remains the authority on what is scheduled; this block records only what the code and history show, item by item:
+> **Status, 2026-09-29.** The Notion roadmap (the `notion-roadmap` skill) remains the authority on what is scheduled; this block records only what the code and history show, item by item:
 > - **1A, partly.** Exact counting predates this plan: `FoundationModelTokenBudget.snapshot` counts with `model.tokenCount(for:)` behind `#available(iOS 26.4, macOS 26.4, *)` (`c6052df`, 2026-07-15), and `RAGService` builds the execution plan from it. `176e32c` (2026-08-06) made the planless route check read `SystemLanguageModel.default.contextSize` in place of a fixed 4096. Open: `AgenticOrchestrator.supplementaryCharBudget` still turns the window into characters with `onDeviceCharsPerToken`, and a grep of `OpenIntelligenceTests` for `contextSize` finds no test that the packer stays under it.
 > - **1B, done** in `0e647c7` (2026-08-06): one weight per `chunks` column, `bm25(chunks, 0, 0, 0, 0, 0, 10.0, 5.0, 0, 1.0)`. Before it, the 4.9 code passed weights shifted one column left, not the equal weights 1B's problem statement below describes.
 > - **1C, not started.** All three FTS5 tables still declare `tokenize='porter unicode61'`.
@@ -20,7 +24,7 @@
 
 ---
 
-## 0. Honest preamble
+## 0. What is measured
 
 No item below is measured on this corpus yet. The plan is ordered so that **reversible,
 non-migrating changes ship first**, and the one change requiring a full re-embed is gated behind a
@@ -45,7 +49,7 @@ version**, which is why they come first.
 
 ---
 
-## Phase 1 — No migration, no storage change
+## Phase 1: No migration, no storage change
 
 Shippable in 4.9 or 4.10. Each item is independently revertable.
 
@@ -65,7 +69,7 @@ wherever `4096` is currently literal.
 **Verification.** A prompt that previously overflowed must now be trimmed to fit. Add a unit test
 asserting the packer never returns a prompt exceeding `contextSize`.
 
-**Risk.** Low. Falls back cleanly. **Confidence: very high** — this removes a class of bug rather
+**Risk.** Low. Falls back cleanly. **Confidence: very high**, because this removes a class of bug rather
 than tuning around it.
 
 ### 1B. Weight the BM25 columns
@@ -85,8 +89,8 @@ shrink.
 
 ### 1C. Trigram index for identifiers
 
-**Problem.** `tokenize='porter unicode61'` is English-only and stems aggressively. On IFUs, part
-numbers, model codes, and abbreviations — exactly what the spec-sniper stage hunts — Porter
+**Problem.** `tokenize='porter unicode61'` is English-only and stems aggressively. On manuals, part
+numbers, model codes, and abbreviations, which are what the spec-sniper stage looks for, Porter
 destroys the token.
 
 **Change.** Add a second FTS5 table over the same chunk content with `tokenize='trigram'`. Query it
@@ -100,7 +104,7 @@ as the existing tables, and to `deleted_documents` cleanup.
 
 **Verification.** 2A, with a query set containing part numbers.
 
-**Risk.** Low-medium — new table needs migration and cleanup wiring. **Confidence: medium-high.**
+**Risk.** Low-medium: the new table needs migration and cleanup wiring. **Confidence: medium-high.**
 
 ### 1D. Spotlight search tool
 
@@ -115,20 +119,20 @@ Tracked as a High-priority roadmap To Do since 2026-06-15.
 dense+BM25+rerank path, or is better used as a *fallback* when in-library retrieval is insufficient.
 It should not silently displace the measured pipeline.
 
-**Risk.** Low, additive. **Confidence: medium** — clearly free, unclear if better.
+**Risk.** Low, additive. **Confidence: medium.** It costs nothing extra, and it's unclear if it's better.
 
 ---
 
-## Phase 2 — Measurement (gates Phase 3)
+## Phase 2: Measurement (gates Phase 3)
 
 ### 2A. Retrieval benchmark harness
 
-**Change.** Extend `Benchmarks/rag_eval_v1.jsonl` runs to report retrieval-stage metrics —
-recall@k, MRR, nDCG — not just end-answer quality, so a retrieval change can be attributed. Add
+**Change.** Extend `Benchmarks/rag_eval_v1.jsonl` runs to report retrieval-stage metrics
+(recall@k, MRR, nDCG) as well as end-answer quality, so a retrieval change can be attributed. Add
 query cases covering part numbers and table lookups, which the current set underrepresents.
 
-**Why first.** Every Phase 1 item and all of Phase 3 is unfalsifiable without it. This is the
-highest-value item in the document.
+**Why first.** No Phase 1 item and nothing in Phase 3 can be shown to help or hurt
+without it.
 
 ### 2B. Three-way embedder comparison
 
@@ -147,12 +151,12 @@ Report recall@k, index size, embed throughput, and memory.
 Apple's WWDC 26 framework and is explicitly intended for embedding models. No option here weakens
 the on-device or privacy guarantee.
 
-**If `NLContextualEmbedding` wins or ties, take it** — it is Apple-authored, already implemented,
+**If `NLContextualEmbedding` wins or ties, take it**: it is Apple-authored, already implemented,
 and needs no new asset.
 
 ---
 
-## Phase 3 — Conditional on Phase 2
+## Phase 3: Conditional on Phase 2
 
 ### 3A. Embedding migration *(only if 2B shows a real win)*
 
@@ -171,8 +175,8 @@ it or delete the dead file; leaving an unused registry that looks implemented is
 
 ### 3C. Modality-aware indexing
 
-Tables are extracted via `RecognizeDocumentsRequest` and figures via `ImageUnderstandingService` —
-both well — and then **flattened into the same prose text index**. TechRAG names separate
+Tables are extracted via `RecognizeDocumentsRequest` and figures via `ImageUnderstandingService`,
+and then **flattened into the same prose text index**. TechRAG names separate
 text/table/figure retrieval paths as a core requirement; it is the one recommendation of theirs the
 app does not already satisfy.
 
@@ -183,7 +187,7 @@ exists.
 
 ---
 
-## Phase 4 — v5.0
+## Phase 4: v5.0
 
 Visual document retrieval via NanoVDR (70M text-only encoder at query time) or ColModernVBERT
 (250M, within 0.6 nDCG@5 of ColPali). This is the only approach that solves table indexing by not
@@ -216,3 +220,7 @@ work. `[evidence_level: notion_verified, confidence: exact]`
 `[evidence_level: code_verified for the survey, web_research for the API claims, unmeasured for every
 performance claim, confidence: high_for_1A_directional_for_1B_1C_unmeasured_for_2B_3A,
 evidence_source: v4.9 tree, WWDC26 sessions 241/324/326, research doc 2026-08-03]`
+
+## Corrections
+
+- **2026-09-29.** The status line at the top read "plan only. Nothing here is implemented" from 2026-08-05, which no longer held. The item-by-item list replaced it.

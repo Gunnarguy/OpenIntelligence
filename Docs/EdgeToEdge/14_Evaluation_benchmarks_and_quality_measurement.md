@@ -10,11 +10,11 @@ Thirty-one concepts. Measuring whether any of this works, and the two lessons th
 
 **Like less of an idiot.** Retrieval metrics: recall at k, precision at k, mean reciprocal rank, nDCG, and stage survival (did the correct chunk make it from vector or lexical through fusion, boosts, rerank and final). Answer metrics: exact match, token F1, hallucination rate, abstention accuracy, error rate. Route metrics: invariants on the execution receipt (completed route was attempted, fallback is attributed, denied or unknown cloud fails closed). Paired comparisons and an exact sign test say whether a change is consistent or driven by outliers.
 
-**Average Joe.** Two lessons dominate everything here. Chunk-level retrieval was once scored against document-level ground truth, so multiple chunks from one relevant document each counted as a hit and nDCG reported 2.131, above its own ceiling. And retrieval is nondeterministic: two runs of one build return different chunks for one question, so no A/B is trustworthy until that's fixed. There's a third, human lesson: twice, one real document on real hardware found what the whole synthetic suite missed.
+**Average Joe.** Two lessons dominate everything here. Chunk-level retrieval was once scored against document-level ground truth, so multiple chunks from one relevant document each counted as a hit and nDCG reported 2.131, above its own ceiling. And two runs of one build could return different chunks for one question, so a difference between two builds could be nothing but noise. 5.7 and 5.8 fixed the causes that were found in the search. The model's wording still varies, so one build is run twice before a difference between two is called real. There's a third, human lesson: twice, one real document on real hardware found what the whole synthetic suite missed.
 
 **Dot-connector.** Evaluation is the only place the app's numbers become claims you can defend. The ledger is the only citable source for a figure. Run directories are never deleted because they're gitignored and the raw results file is the only evidence behind whatever the ledger says; three were lost once. And the evidence-level vocabulary (code-verified, test-verified, simulator-verified, device-verified, measured, inferred) exists so that "it's in the source" is never confused with "it works on a phone."
 
-**Expert.** `RAGEvalRunner` ingests fixtures, runs queries with `RetrievalTraceCollector` attached, aggregates through `RAGEvalMetrics` and `RetrievalStageMetrics`, writes with `RAGEvalReportWriter`. Datasets: `RAGEvalDataset` with schema validation; the tiny research suite (exact lookup, missing information, multi-hop, rank retrieval, lost-in-the-middle) for fast regression; QASPER external fixtures with distractor papers to counter synthetic-fixture bias. `RouteEvalMetrics` checks completed-route attestation, fallback attribution and the fail-closed invariant against receipts. Credited relevance maps chunks to ground truth with accepted equivalence so parent expansion isn't penalised. Scripts: `run_quality_matrix.py`, `compare_benchmark_runs.py`, `sweep_fusion_weight.py`. Ledger: `BenchmarkRuns/LEDGER.md` and `PROGRESSION.md`; baselines under `Benchmarks/baselines`. Device runs through `scripts/run_device_tests.sh`.
+**Expert.** `scripts/run_quality_matrix.py` drives `DebugRAGValidationHarness`, which imports the fixtures and runs the queries, and the evaluation tests score with `RAGEvalMetrics` and `RetrievalStageMetrics`. `RAGEvalRunner` and `RAGEvalReportWriter` were written for the same job, and nothing calls them. Datasets: `RAGEvalDataset` with schema validation; the tiny research suite (exact lookup, missing information, multi-hop, rank retrieval, lost-in-the-middle) for fast regression; QASPER external fixtures with distractor papers to counter synthetic-fixture bias. `RouteEvalMetrics` checks completed-route attestation, fallback attribution and the fail-closed invariant against receipts. Credited relevance maps chunks to ground truth with accepted equivalence so parent expansion isn't penalised. Scripts: `run_quality_matrix.py`, `compare_benchmark_runs.py`, `sweep_fusion_weight.py`. Ledger: `BenchmarkRuns/LEDGER.md` and `PROGRESSION.md`; baselines under `Benchmarks/baselines`. Device runs through `scripts/run_device_tests.sh`.
 
 **Expert's expert.** The benchmark harness runs the macOS Debug build and writes into the real app library unless pointed elsewhere, which polluted the owner's documents once; aim it at the simulator. A hung app process on timeout used to poison every later case because the kill pattern matched the harness's own command line. The `VersionHistoryTests` make the user changelog a build input, so a doc edit mid-run breaks the run. None of these are pipeline facts; all of them are why benchmark numbers in this repo carry provenance.
 
@@ -45,14 +45,14 @@ Thirty-one concepts. Measuring whether any of this works, and the two lessons th
 - **Dot-connector:** a corpus with only the answer document measures nothing; self-authored questions flatter the engine; the tiny suite is fast regression, not accuracy estimation.
 - **Expert:** `Benchmarks/ResearchFixtures/qasper_external_v1`, `tiny_research_suite`, `rag_eval_qasper_v1.jsonl`.
 
-### Evaluation case (Support, verified), Evaluation dataset (Support, verified), Evaluation report writer (Support, verified), RAGEvalRunner (Support, verified)
-- **Idiot:** one question, the collection, the report, the machine that runs them.
+### Evaluation case (Support, verified), Evaluation dataset (Support, verified), Evaluation report writer (Dormant, verified), RAGEvalRunner (Dormant, verified)
+- **Idiot:** one question, the collection, and a report writer and a runner that nothing uses.
 - **Dot-connector:** explicit ground truth over anecdotes; versioned datasets prevent cherry-picking; durable reports for later audit.
-- **Expert:** `RAGEvalCase`, `RAGEvalDataset`, `RAGEvalReportWriter`, `RAGEvalRunner`.
+- **Expert:** `RAGEvalCase`, `RAGEvalDataset`, `RAGEvalReportWriter`, `RAGEvalRunner`. The first two are what the tests use.
 
 ### Evidence level (Support, documented)
 - **Idiot:** how do we know this is true?
-- **Dot-connector:** code-verified, test-verified, simulator-verified, device-verified, measured, inferred, unverified; source proves implementation, not runtime behaviour.
+- **Dot-connector:** code-verified, test-verified, simulator-verified, device-verified, measured, inferred, unverified; source proves implementation, not runtime behavior.
 - **Expert:** attached to documentation and audit conclusions; `CANONICAL_OPENINTELLIGENCE_SOURCE_OF_TRUTH.md`.
 
 ### Exact sign test (Support, documented) and Paired comparison (Support, verified)
@@ -74,3 +74,12 @@ Thirty-one concepts. Measuring whether any of this works, and the two lessons th
 - **Idiot:** a grid of modes and settings, all scored.
 - **Dot-connector:** regressions are interactions, not single settings.
 - **Expert:** `scripts/run_quality_matrix.py`; results under `Docs/AuditArtifacts/Benchmarks`.
+
+## Corrections
+
+What this page said before, word for word, newest first. Each entry has the note that corrected it. The text above is the corrected version.
+
+- **2026-12-24, the Expert rung.** `RAGEvalRunner` ingests fixtures, runs queries with `RetrievalTraceCollector` attached, aggregates through `RAGEvalMetrics` and `RetrievalStageMetrics`, writes with `RAGEvalReportWriter`. **Corrected 2026-12-24:** Nothing calls `RAGEvalRunner` or `RAGEvalReportWriter` in 5.9 (only their own files name them).
+- **2026-12-24, the status of the report writer and the runner.** Both were labelled Support, verified. **Corrected 2026-12-24:** Nothing calls `RAGEvalRunner` or `RAGEvalReportWriter` in 5.9 (only their own files name them).
+- **2026-12-24, the runner, idiot rung.** - **Idiot:** one question, the collection, the report, the machine that runs them. **Corrected 2026-12-24:** Nothing calls `RAGEvalRunner` or `RAGEvalReportWriter` in 5.9 (only their own files name them).
+- **2026-12-24, the ladder, Average Joe.** And retrieval is nondeterministic: two runs of one build return different chunks for one question, so no A/B is trustworthy until that's fixed. **Corrected 2026-12-24:** (`Docs/USER_CHANGELOG.md`, 5.8; `Docs/RETRIEVAL_PIPELINE.md`, item 20)

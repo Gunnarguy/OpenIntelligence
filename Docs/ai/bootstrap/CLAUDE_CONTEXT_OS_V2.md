@@ -1,5 +1,9 @@
 # Claude Context OS V2
 
+This is the instruction file that set up this repository's notes for coding agents (`CLAUDE.md`, `Docs/ai/`, the hooks and
+the skills). It was used on 2026-08-07, the setup is finished, and the file is kept as a record. Nothing below is about the
+app.
+
 > Universal repository bootstrap and operating protocol for Claude Code, current through August 7, 2026.
 >
 > **Human usage:** Put this file in the root of a repository and tell Claude Code: **"Read and implement `CLAUDE_CONTEXT_OS_V2.md` completely for this workspace."**

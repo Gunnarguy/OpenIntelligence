@@ -8,7 +8,7 @@ Everything in this app comes from one promise and one danger.
 
 The promise is that your documents stay yours. So: one private container per library, all reading and filing on the device, memory-mapped vectors so a phone can hold a library, and a single outside room, Apple's Private Cloud Compute, used only after retrieval, only after the app has built the exact payload and shown you how much would be sent and why, only with your consent, and always with an on-device fallback. Choose Always Allow and it stops asking.
 
-The danger is that a language model invents. So: two indexes instead of one, so the right evidence is found more often. A cross-encoder second opinion. A similarity floor and diversity so the desk is not filled with the wrong or the same thing. A hard token budget so nothing is silently dropped without being recorded. In Standard, two generative stages besides a short planning call, and nine deterministic gates aimed at the answer, which label it and leave its words alone, though the claims they cannot support drop off the fact-check list. Deep Think and Maximum make many more model calls, and in the shipped five point six their answers get no gates. For lookup answers, a source-only check: two more on-device sessions, one drafting claims and one rating them, and its result can replace the answer. Citations to the exact chunk, with its page and a quote, so every claim can be checked. And an honest label of which model actually completed the answer.
+The danger is that a language model invents. So: two indexes instead of one, so the right evidence is found more often. A cross-encoder second opinion. A similarity floor and diversity so the desk is not filled with the wrong or the same thing. A hard token budget so nothing is silently dropped without being recorded. In Standard, few calls to the model, and nine deterministic gates aimed at the answer, which label it and leave its words alone, though the claims they cannot support drop off the fact-check list. Deep Think and Maximum make many more model calls, and the gates label their answers too. One more call asks whether the answer gives what was asked. For lookup answers, a source-only check: two more on-device sessions, one drafting claims and one rating them, and its result can replace the answer. Citations that open the document at the passage, with the words highlighted, so every claim can be checked. And a label that says which model completed the answer.
 
 If you remember nothing else, remember that every part of the app is one of those two things: keeping the promise, or defending against the danger.
 
@@ -17,23 +17,23 @@ The twelve sentences, once more.
 One. A file is enqueued as a durable ticket and processed one document at a time.
 Two. Its text is extracted by type: text layer, three hundred and sixty D P I O C R, structured table parsing, X M L, C S V, or on-device speech.
 Three. The text is cut into chunks of at most three hundred and ten words, validated at four hundred and thirty tokens by the real tokenizer, each with a contextual prefix.
-Four. Each chunk becomes a normalised three hundred and eighty-four dimension vector, on Core M L or Core A I, with the unit chosen by the G P U profile.
-Five. Chunks are written to SQLite F T S five and to a memory-mapped vector file; summaries and entities are derived on top.
+Four. Each chunk becomes a normalized three hundred and eighty-four dimension vector, from I B M's Granite embedding model, through Core M L, with the compute units requested by the Compute Profile.
+Five. Chunks are written to SQLite F T S five and to a memory-mapped vector file, and the document can be searched. Its overview, tags and suggested questions are written after that.
 Six. A question is profiled and planned first: intent, complexity, mode, and whether it is agentic.
 Seven. Vector search and B M twenty-five run in parallel and are fused with reciprocal rank fusion at k equals sixty.
-Eight. A cross-encoder reranks the shortlist; a similarity floor and maximal marginal relevance cut it; neighbours are added.
-Nine. Evidence is packed under the real token budget, strongest first and last.
-Ten. A post-retrieval plan chooses abstain, deterministic, on-device, or Private Cloud Compute, and only then asks for consent.
-Eleven. The model streams a typed answer with citations; nine deterministic gates decide what survives.
-Twelve. What comes back is inspectable: claims, chunk-level citations with page and quote, the completed route, and a trace.
+Eight. A cross-encoder reranks the shortlist; a similarity floor and maximal marginal relevance cut it; neighbors are added.
+Nine. Evidence is packed under the token budget: a lookup gets its best passage first and then the sentences that match the question, and any other question gets the strongest first and last.
+Ten. A post-retrieval plan chooses abstain, deterministic, on-device, or Private Cloud Compute, and only then asks for consent, unless Always Allow has already given it.
+Eleven. The model streams an answer with citations, nine deterministic gates label it, and one more call asks whether it gives what was asked. Standard holds an answer back on a low score or with the reliability setting off, and it can refuse a lookup its sources do not support.
+Twelve. What comes back is inspectable: claims, citations that open the document at the passage, the completed route, and a trace.
 
 The ninety-second version. Say this one from memory.
 
-OpenIntelligence turns your files into a private, searchable knowledge base on the device. Ingestion extracts, chunks and embeds every document into two indexes, one for exact words and one for meaning. A question is searched both ways in parallel, fused, reranked by a cross-encoder, and packed under a hard token budget. Apple's model writes the answer with citations, on the device or, when the evidence is too big or a Deep Think or Maximum answer spans documents, on Private Cloud Compute, but only after the app shows you how much would be sent and why and you agree. Always Allow stops it asking. Nine deterministic checks then label the answer, and when they fail it says so or holds the answer back.
+OpenIntelligence lets you ask questions about your own files, on the device. Ingestion extracts, chunks and embeds every document into two indexes, one for exact words and one for meaning. A question is searched both ways in parallel, fused, reranked by a cross-encoder, and packed under a hard token budget. Apple's model writes the answer with citations, on the device or, when the evidence is too big or a Deep Think or Maximum answer spans documents, on Private Cloud Compute, but only after the app shows you how much would be sent and why and you agree. Always Allow stops it asking. Nine rule-based checks then label the answer, one more asks whether it answers the question, and when they fail the app says so or holds the answer back. Tap a citation and the document opens at the words.
 
-The five-minute version. The twelve sentences, each expanded with one number. Three hundred and ten words. Five hundred and ten tokens. Three hundred and eighty-four dimensions. One thousand vectors. K equals sixty. Zero point five zero and zero point five zero on the first pass. Four thousand and ninety-six and three thousand two hundred. Zero point four zero and zero point five five. Nine gates. One hundred and eighty seconds.
+The five-minute version. The twelve sentences, each expanded with one number. Three hundred and ten words. Five hundred and ten tokens. Three hundred and eighty-four dimensions. One thousand vectors. K equals sixty. Zero point five zero and zero point five zero on the first pass. Eight thousand one hundred and ninety-two and three thousand two hundred. Zero point four zero and zero point five five. Nine gates. One hundred and eighty seconds.
 
-At the whiteboard. Draw two indexes. Draw the parallel search and the merge. Draw the shortlist and the second reader. Draw the desk with its budget. Draw the plan with its four outcomes. Draw the model. Draw the gates. Then, when someone asks where the Neural Engine runs, say: the code requests it on five lines, Apple decides, and nothing in the app can measure it. That answer is more impressive than a confident wrong one.
+At the whiteboard. Draw two indexes. Draw the parallel search and the merge. Draw the shortlist and the second reader. Draw the desk with its budget. Draw the plan with its four outcomes. Draw the model. Draw the gates. Then, when someone asks where the Neural Engine runs, say: the app asks for it when it loads its own Core M L models, Apple decides, and nothing in the app can measure it. That is better than a confident wrong answer.
 
 The self-test. Ten questions. Pause after each and answer out loud before I give the answer.
 
@@ -43,19 +43,19 @@ Two. How does the app decide a P D F needs O C R? Pause. It samples the page wit
 
 Three. Why three hundred and ten words? Pause. Five hundred and ten usable tokens at about one and a half tokens per word is about three hundred and forty words, minus thirty for the contextual prefix.
 
-Four. What are the three conditions for vector search to use the G P U? Pause. At least one thousand vectors, the performance or maximum G P U profile, and a Metal device with a command queue. Efficiency and balanced keep vector search on the C P U.
+Four. What are the three conditions for vector search to use the G P U? Pause. At least one thousand vectors, the Compute Profile on Performance or Full Power, and a Metal device with a command queue. Efficiency and Balanced keep vector search on the C P U.
 
 Five. What are the fusion constants? Pause. Reciprocal rank fusion with k sixty, vector weight zero point five zero, keyword weight zero point five zero in a default library, moved by the question's intent and clamped between zero point three five and zero point six five on the first pass. In Standard, when retrieval looks weak, a cascade leans keyword, zero point three five and zero point six five, or zero point three eight and zero point six two; and when the top match scores below zero point four five, a keyword retry can fuse at zero point three vector and zero point seven keyword.
 
-Six. Why run the cross-encoder only on a shortlist? Pause. It reads question and passage together, so it cannot precompute anything and costs one inference per pair. Accurate on ninety, impossible on a library.
+Six. Why run the cross-encoder only on a shortlist? Pause. It reads question and passage together, so it cannot precompute anything and costs one inference per pair. Fine on two hundred and fifty passages, impossible on a library.
 
-Seven. When does the planner choose Private Cloud Compute? Pause. Capability allows it, the network is up, the user is present or has consented, and either the local budget does not fit or the complexity asks for it. Always with an on-device fallback.
+Seven. When does the planner choose Private Cloud Compute? Pause. Capability allows it, the network is up, the user is present or has consented, the evidence fits the cloud window, and either the local budget does not fit or it is a Deep Think or Maximum answer from more than one document. Or you picked Private Cloud Compute yourself. Always with an on-device fallback.
 
-Eight. What does Gate E do? Pause. Embeds the answer and compares it to its best source chunk; below zero point five zero it is treated as ungrounded.
+Eight. What does Gate E do? Pause. It embeds the answer and compares it to its best source chunk. The answer has to be at least eighty percent as close to that chunk as the question is, and no lower than zero point two five. If Gate B supports every claim, that settles the eighty percent part.
 
-Nine. Which speech A P I actually transcribes audio? Pause. Through five point six, S F Speech Recognizer with on-device recognition required, because the Speech Analyzer branch never compiled. From five point seven, Speech Analyzer runs first, and S F Speech Recognizer is the fallback.
+Nine. Which speech A P I actually transcribes audio? Pause. Speech Analyzer, on the device, since five point seven. S F Speech Recognizer is the fallback, with on-device recognition required.
 
-Ten. Where does the Neural Engine run? Pause. The app requests it on five lines through Core M L compute units and Apple decides; nothing in the app can measure it.
+Ten. Where does the Neural Engine run? Pause. The app asks for it when it loads its own Core M L models, and Apple decides; nothing in the app can measure it.
 
 If you got eight or more, you can explain this app. If you got fewer, go back to pass three, which is where the numbers live, and listen to it once more.
 

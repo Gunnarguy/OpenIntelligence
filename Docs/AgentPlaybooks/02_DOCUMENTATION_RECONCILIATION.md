@@ -1,6 +1,6 @@
 # Documentation Reconciliation Workflow
 
-This playbook dictates how agents should update, merge, or deprecate stale documentation without losing critical technical specificity.
+This playbook says how agents should update, merge, or deprecate stale documentation without losing technical detail.
 
 ## Core Rules
 1. **Preserve Technical Specificity**: Do not remove technical details merely because they are complex or dense.

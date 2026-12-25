@@ -1,6 +1,6 @@
 # Superseding Evidence Protocol
 
-This protocol overrides all other instructions. It defines the strict requirements for how agents gather, classify, and present information about the codebase.
+This protocol overrides all other instructions. It says how agents must gather, classify, and present information about the codebase.
 
 ## Absolute Prohibitions
 - **NO** destructive commands (`git reset --hard`, `git clean`, `rm -rf`, etc.).

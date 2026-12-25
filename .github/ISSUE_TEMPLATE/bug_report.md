@@ -1,6 +1,6 @@
 ---
 name: Bug Report
-about: Create a report to help us improve OpenIntelligence
+about: Tell me about something in OpenIntelligence that doesn't work
 title: "[BUG] "
 labels: bug
 assignees: ''
@@ -8,27 +8,27 @@ assignees: ''
 ---
 
 **Describe the bug**
-A clear and concise description of what the bug is.
+Describe what went wrong.
 
 **To Reproduce**
 Steps to reproduce the behavior:
 
 1. Go to '...'
-2. Click on '...'
+2. Tap or click '...'
 3. Scroll down to '...'
-4. See error
+4. See the error
 
 **Expected behavior**
-A clear and concise description of what you expected to happen.
+Describe what you expected to happen.
 
 **Screenshots**
-If applicable, add screenshots to help explain your problem.
+Add screenshots if they help. Issues here are public, so leave out anything private in your documents.
 
 **Environment (please complete the following information):**
 
 - Device: [e.g. iPhone 17 Pro, or MacBook Air]
 - OS: [e.g. iOS 27.0, or macOS 27.0]
-- App Version: [e.g. 5.4 (Build 478), shown in Settings > About]
+- App Version: [e.g. 5.9 (Build 519), shown in Settings > About]
 - Xcode Version: [only if you built the app from source, e.g. 27.0]
 
 **Additional context**

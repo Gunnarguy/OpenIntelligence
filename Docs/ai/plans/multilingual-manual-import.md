@@ -1,11 +1,15 @@
 # Multi-language manuals: section scope, unreadable heading fonts, doubled text, and unsupported answers
 
-Proposed 2026-12-03. Owner, same day: "Yeh you need to fix this, and fix it fundamentally and to the best of your ability
-based off of the absolute best practices". Waits for `PROCEED: IMPLEMENT` and his choice of version.
+This is the plan for a manual that repeats the same text in about 15 languages, where the app gave the wrong page number. It
+was written and built on 2026-12-03, and the fix shipped in 5.9. One of the six test questions still gets the wrong
+language's page ("Found while measuring").
+
+Owner, the day it was proposed: "Yeh you need to fix this, and fix it fundamentally and to the best of your ability
+based off of the absolute best practices".
 
 ## The case
 
-His iPhone, build 1971.21213 (5.9 final code), `Urology Hardware.pdf`: a 246-page instructions-for-use manual holding the
+His iPhone, build 1971.21213 (5.9 final code), one PDF: a 246-page manual holding the
 same booklet in about 15 languages, imported 2026-12-02 11:19 to 11:46. Question "What page is cleaning on?", 2026-12-03
 08:34 Standard and 08:35 Deep Think. [measured: the app's trace pulled from the phone, and the PDF read with PDFKit and
 pdftotext on this Mac]
@@ -24,7 +28,7 @@ Deep Think's answer was labelled verified ("All claims are fully verified") alth
 1. **A section label outlives its pages.** `currentSectionTitle` / `currentSectionPath` are declared once per document
    (`DocumentProcessor+StructureChunks.swift:49-50`) and only replaced when a later title passes the label check
    (`trackSectionTitle`, `:147-159`); nothing ends a section. On page 240 (Korean cleaning) Vision read the heading as
-   `A F(Cleaning)`; every later passage carried it: 241 (sterilization), 242 (address), 244 (glossary), 246 (back page).
+   `A F(Cleaning)`; every later passage carried it: 241 (the next section), 242 (address), 244 (glossary), 246 (back page).
    The label reaches the embedded text (`passagePrefix`), the keyword index (section fields weighted 10 and 5) and the
    reranker input, so the glossary ranked first for "cleaning". A second carrier is the paragraph buffer in
    `SemanticChunker+Structure.swift:263-309` (`buildSectionPath`); a table without a title takes the section's
@@ -37,7 +41,7 @@ Deep Think's answer was labelled verified ("All claims are fully verified") alth
    `DocumentProcessor.swift:349`). No code looks at U+FFFD. The garbage filter keeps a line of eight U+FFFD and deletes a
    longer run with the real letters beside it (`OCRConfiguration.swift:577-581`). [code_verified, measured with PDFKit]
 3. **Text drawn twice for bold is stored doubled.** PDFKit returns `WWaarrnniinngg::`, `FFiigguurree 1199..`, `경경고고`,
-   and passages store it (trace, 2026-12-02 11:51: "Sterilization WWaarrnniinngg:: Allow flammab…"). PDFKit gives each copy
+   and passages store it (trace, 2026-12-02 11:51: "WWaarrnniinngg::" and the plain text after it). PDFKit gives each copy
    half of one glyph's box (W at x 50.02, width 1.73, then W at 51.75, width 1.49). 6,468 such pairs in this PDF. No code
    collapses them. A search for "Warning" cannot match the doubled word. [measured]
 4. **A source-only check that finds nothing supported is thrown away.** `sourceOnlyVerdict`
@@ -98,7 +102,7 @@ Deep Think's answer was labelled verified ("All claims are fully verified") alth
      this change, which protects the right answers the Future Backlog row records.
    - **Changed while building (2026-12-03): no second, model-free check.** The plan had a number-and-phrase match against
      the cited passages decide between the gates' label and this one. In this very case it would have passed the wrong
-     answer: every glossary passage's own label sentence reads "This document table from Urology Hardware.pdf page 244
+     answer: every glossary passage's own label sentence reads "This document table from [the manual].pdf page 244
      describes …", so "244" is in the cited text. A label is all this changes, and a disagreement between checks is
      itself a reason not to say verified (the published rule: show the answer with a not-verified notice).
    - The "fidelity" percentage on the details card is retrieval similarity; it gets its real name.
@@ -110,14 +114,14 @@ Deep Think's answer was labelled verified ("All claims are fully verified") alth
 ## Found while measuring (2026-12-03, same approval)
 
 Six questions on the manual, iOS 27 Simulator, Apple's on-device model, the build before these two changes against
-9c50ff59 (`/private/tmp/oi-ifu-q/reach-{basem,fixm}.json`, not kept in the repository):
+9c50ff59 (`reach-{basem,fixm}.json`, not kept in the repository):
 
 | Question | 9c50ff59 Standard | Fixed Standard | 9c50ff59 Deep Think | Fixed Deep Think |
 |---|---|---|---|---|
 | What page is cleaning on? (16) | no page | **page 16** | no page | pages 17 and 214, not 16 |
-| Sterilization page (17) | 214, 241, 243, 245 | 241, 243, 245 | 244 | 241 |
-| Detergent temperature (38 to 48 °C) | right | right | right | right |
-| Protein check (hydrogen peroxide) | right | right | right | right |
+| The page after it (17) | 214, 241, 243, 245 | 241, 243, 245 | 244 | 241 |
+| A temperature range (38 to 48 °C) | right | right | right | right |
+| A named check | right | right | right | right |
 | LOT symbol (batch code) | not found | batch code, then "do not state" | right | right |
 | Clean before first use (yes) | right | right | right | right |
 
@@ -132,9 +136,9 @@ Two more general defects explain the wrong pages that were left:
    last column is part-drawn grey, and the first build of the check, which read the whole image, skipped none.
 
 **The final code, same six questions, same Simulator, 2026-12-03 15:16** (`reach-finm.json`): "What page is cleaning on?"
-gets page 16 in Standard and pages 16 and 17 in Deep Think; detergent temperature, protein check, LOT (Standard now lists
-the batch code with no "do not state") and first use right in both. The sterilization page is still 241 in both modes:
-the Korean booklet's sterilization page, a sterilization page but not the English one (17), and the next thing to look at.
+gets page 16 in Standard and pages 16 and 17 in Deep Think; the temperature range, the named check, LOT (Standard now lists
+the batch code with no "do not state") and first use right in both. Page 17's question still gets 241 in both modes:
+the right section in the Korean booklet and not the English one, and the next thing to look at.
 The manual recorded on the final code: 1,179 passages, 0 U+FFFD, 0 doubled tokens, 0 empty-page figures (1,168, 953,
 2,287 and 11 on 9c50ff59); page 16 labelled "Cleaning", page 244 unlabelled. A first run of these questions hung for two
 hours inside Vision's layout analysis on page 128 while a full build ran beside it (swap at 10.4 GB); alone, the same

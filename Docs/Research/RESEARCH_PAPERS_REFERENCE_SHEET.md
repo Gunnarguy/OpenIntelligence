@@ -279,6 +279,8 @@ This outlines the execution stages from user input query down to SwiftUI renderi
 > document's own citations: `3.5` is the stage the benchmark reports as `boosted`, and `4.8` exists
 > because the cross-encoder of §Part 1.3 carries a measured prose bias (~0.78 prose against ~0.30
 > tables) that systematically demotes the tables §9 (TableRAG) exists to preserve.
+> **Corrected 2026-12-24:** in Standard, `1.5b` and `1.5c` don't run, and the stage the benchmark reports as `boosted`
+> isn't `3.5`. `Docs/RETRIEVAL_PIPELINE.md` has the order the code runs.
 > `[evidence_level: code_verified, confidence: exact, evidence_source: RAGService.swift step markers, :2331-2337, :12022-12026]`
 
 > **How the 23 is counted** *(documented 2026-08-10)*. The 23 is **Steps 1 through 9 inclusive**,

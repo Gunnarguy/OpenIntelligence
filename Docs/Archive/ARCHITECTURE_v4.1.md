@@ -118,7 +118,7 @@ graph TD
 
 To prevent regressions, the RAG pipeline is validated against test datasets using the `Evaluation` framework.
 * **Test Suites**: Run JSONL test files containing ground-truth chunks and expected answers.
-* **Compatibility**: The [AppleEvaluationsBridge](../../OpenIntelligence/Services/Evaluation/AppleEvaluationsBridge.swift) bridges evaluation data to Apple's native command-line testing suite (`fm CLI`).
+* **Compatibility**: The [AppleEvaluationsBridge](https://github.com/Gunnarguy/OpenIntelligence/blob/780d801b8afd7a73aac1bf4aa69abc7c77149844/OpenIntelligence/Services/Evaluation/AppleEvaluationsBridge.swift) bridges evaluation data to Apple's native command-line testing suite (`fm CLI`).
 
 ---
 

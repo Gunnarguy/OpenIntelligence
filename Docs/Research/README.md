@@ -1,10 +1,12 @@
-> **Documentation status, 2026-09-29:** An index of research notes, not a description of the shipped app. The code is the source of truth, and `Docs/SHIPPED_VERSION.json` records which version is live. The file list below was completed on this date against `git ls-files Docs/Research`; it had listed five of the ten files besides this one. This line replaces a banner written for v4.1 on 2026-06-13.
-
 # Research Index
 
-**Updated**: 2026-09-29 (file list); first written April 24, 2026
+This folder holds the papers, Apple documents and notes behind the app. They describe the research and not the shipped
+app, so for how the app works start at [How it works](../HOW_IT_WORKS.md). `Docs/SHIPPED_VERSION.json` records
+which version is live.
 
-This folder keeps the source links and implementation mapping separate from the main docs. The intent is to keep the public-facing docs readable while preserving evidence for the technical notes and architecture references.
+**Updated**: 2026-12-24 (repo mapping), 2026-09-29 (file list); first written April 24, 2026
+
+The sources are kept here so the main documents stay readable.
 
 ## Files
 
@@ -21,10 +23,15 @@ This folder keeps the source links and implementation mapping separate from the 
 
 ## Repo Mapping
 
-- Generation: `OpenIntelligence/Services/LLM/LLMService.swift`
-- Main orchestration: `OpenIntelligence/Services/RAG/Orchestration/RAGService.swift`
+- Generation: `OpenIntelligence/Services/LLM/AppleFoundationLLMService.swift` (the protocol it follows is in `LLMService.swift`)
+- Main orchestration: `OpenIntelligence/Services/RAG/Orchestration/RAGService.swift` and its `RAGService+*.swift` files
 - Verification: `OpenIntelligence/Services/RAG/Safety/VerificationGateService.swift`
-- Document processing: `OpenIntelligence/Services/Document/Processing/DocumentProcessor.swift`
+- Document processing: `OpenIntelligence/Services/Document/Processing/DocumentProcessor.swift` and its `DocumentProcessor+*.swift` files
 - Full-text storage: `OpenIntelligence/Services/Storage/SQLiteFullTextService.swift`
 - Vector storage: `OpenIntelligence/Services/VectorStore/BNNSVectorDatabase.swift`, `VectorStoreRouter.swift`
 - Public SDK surface: `OpenIntelligence/SDK/OpenIntelligenceEngine.swift`
+
+## Corrections
+
+- **2026-12-24.** Repo Mapping named `LLMService.swift` for generation. The code that writes an answer moved to `AppleFoundationLLMService.swift` on 2026-11-05.
+- **2026-09-29.** The file list was completed against `git ls-files Docs/Research`; it had listed five of the ten files besides this one. A status line written that day replaced a banner written for v4.1 on 2026-06-13.

@@ -4,15 +4,15 @@ What it is. Cutting the document into index cards that fit the embedding model, 
 
 In the word bank's own words. This is where a big book becomes useful index cards. The cards must be small enough to fit, but large enough to still make sense.
 
-Why it exists. The embedding model reads at most 510 word-piece tokens and silently truncates anything longer, filing an embedding of the first 510 tokens under the identity of the whole chunk. That is index corruption nothing downstream can detect. So the chunker caps at 310 words, leaves room for a contextual prefix, and then the real tokenizer validates every chunk at 430 tokens plus 80 reserved for the prefix. Overlap keeps a sentence on a cut from being lost; tables and lists are atomic. The contextual prefix exists because a chunk read alone has lost what it is about, and that measurably hurts retrieval.
+Why it exists. The embedding model reads at most 510 tokens and truncates anything longer, filing an embedding of the first 510 tokens under the identity of the whole chunk. That is index corruption nothing downstream can detect. So the chunker caps at 310 words, leaves room for a contextual prefix, and then the real tokenizer validates every chunk at 430 tokens plus 80 reserved for the prefix. Overlap keeps a sentence on a cut from being lost; a table or list stays whole when it fits, and one over 380 words is split between its rows. The contextual prefix exists because a chunk read alone has lost what it is about, and that measurably hurts retrieval. The target is 260 words, the ceiling 310, the most overlap 50, and the library's own chunk-size setting stays inside those.
 
 Where it runs. C P U. Semantic Chunker builds chunks; Document Processor.enforce Token Limit On Chunks validates them with the Rust-backed tokenizer that the embedding provider also uses for counting.
 
 The word bank for this module. 21 concepts. For each one you will hear the term, its status, and one plain description.
 
 510-token embedding ceiling. Core. The maximum safe sequence length used by the default sentence embedder after reserving model special tokens. Exceeding it risks silent truncation and index corruption.
-Actual tokenizer validation. Core. Counting the exact word-piece tokens with the tokenizer paired to the embedding model before accepting a chunk. Word count is only an estimate. A chunk that exceeds the model sequence limit may be silently truncated, creating an embedding that represents only its beginning.
-Atomic structural block. Core. A table, list, warning, or other structure that the chunker avoids splitting internally. A cell without its header or a warning without its conditions can become misleading evidence.
+Actual tokenizer validation. Core. Counting the exact tokens with the tokenizer paired to the embedding model before accepting a chunk. Word count is only an estimate.
+Atomic structural block. Core. A table, list, warning, or other structure that the chunker avoids splitting internally. A table over 380 words is split between rows. A cell without its header or a warning without its conditions can become misleading evidence.
 Chunk. Core. A passage-sized retrieval unit derived from a document, carrying content, source identity, metadata, and usually an embedding. Whole documents are too broad for precise ranking and too large for model context. Chunks make retrieval granular while retaining enough local meaning.
 Chunk offset. Core. The character or byte start and end positions locating a chunk or selected sentence inside source content. Exact offsets enable source jumping, citation quotes, and post-retrieval sentence selection without fuzzy text searches.
 Chunk overlap. Core. Repeated trailing context from one passage at the beginning of the next. Overlap protects facts and sentences near a boundary from being split out of both useful retrieval units.
@@ -30,7 +30,7 @@ Sentence boundary. Core. A Natural Language tokenizer boundary used as the small
 Sibling group. Core. Metadata linking chunks created from the same section, page, or structural parent. Retrieval can recover one precise hit and then restore adjacent context without broadening the search globally.
 Target chunk size. Core. The preferred word count toward which the chunker accumulates content. A target balances semantic completeness against retrieval precision and embedding limits.
 Tokenizer-model pairing. Core. The requirement that the tokenizer vocabulary and preprocessing recipe match the model that consumes the token IDs. A valid tensor produced by the wrong tokenizer does not represent the intended text and can destroy retrieval quality without crashing.
-Word-piece token. Core. A model vocabulary unit that may be a whole word, fragment, punctuation mark, or symbol. Embedding sequence limits are measured in tokens, not words or characters, so technical text can consume capacity unexpectedly quickly.
+Word-piece token. Core. A model vocabulary unit that may be a whole word, fragment, punctuation mark, or symbol. The app's embedder has used a byte-level tokenizer since 5 point 8, so say subword token. Embedding sequence limits are measured in tokens, not words or characters, so technical text can consume capacity unexpectedly quickly.
 
 Can you explain it? Say each of these out loud. If you cannot, go back.
 1. Give the numbers: 310, 260, 50, 100, 510, 80, 430, and say what each is.
@@ -41,7 +41,7 @@ Can you explain it? Say each of these out loud. If you cannot, go back.
 Quiz.
 Question 1. Why is the chunk ceiling 310 words? Pause here if you want to answer first. ... The answer. The model's usable limit is 510 tokens. At roughly 1 point 5 tokens per word that is about 340 words, minus about 30 words of contextual prefix, which leaves 310.
 Question 2. What does the tokenizer validation step do, and why was it added? Pause here if you want to answer first. ... The answer. It encodes every chunk with the real tokenizer and splits any chunk over 430 tokens (510 minus 80 reserved for the prefix). It was added after a padding block turned the token counter into a constant and 55% of every document was truncated at embedding while every log line read healthy.
-Question 3. What happens to a chunk that is still too long after splitting? Pause here if you want to answer first. ... The answer. It is logged as oversized and the model truncates it at embedding. The tail is lost silently.
+Question 3. What happens to a chunk that is still too long after splitting? Pause here if you want to answer first. ... The answer. It is logged as oversized and the model truncates it at embedding. The tail is missing from the vector. The keyword index still holds all of it.
 Question 4. Why can chunk size change without a rebuild while an embedding change requires one? Pause here if you want to answer first. ... The answer. Similarity is defined across chunks of any size in the same vector space. Changing the model, dimension, tokenizer or pooling changes the coordinate space itself, so old and new vectors cannot be compared. Embedding changes are blocked during ingestion and force a full re-embed.
 
 End of module 4.

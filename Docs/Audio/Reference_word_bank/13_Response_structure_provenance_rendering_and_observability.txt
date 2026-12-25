@@ -1,12 +1,12 @@
 Module 13. Response structure, provenance, rendering, and observability.
 
-What it is. What comes back and how you can inspect it. Typed answers, chunk-level citations with page and quote, the route badge, and the trace that records every stage.
+What it is. What comes back and how you can inspect it. Typed answers, citations that open the document at the passage, the route badge, and the trace that records every stage.
 
 In the word bank's own words. The final report includes the answer, the receipts, the source labels, and clues showing how the machine got there.
 
-Why it exists. An answer you cannot audit is a guess with good typography. So the response is a Structured Answer of claims with evidence IDs, each evidence ID is a chunk ID whose record carries the page, a quote of at most 240 characters, the document name and the section path, the route badge says which model completed, the retrieval diagnostics show what was dropped, and the pipeline trace log records every stage with timings. Evidence threads persist so a conversation's sources survive relaunch.
+Why it exists. An answer you cannot audit is a guess with good typography. So the response is a Structured Answer of claims with evidence IDs, each evidence ID is a chunk ID whose record carries the page, a quote of at most 240 characters, the document name and the section path, tapping a citation opens the document at that passage with the words highlighted, since 5 point 8, the route badge says which model completed, the retrieval diagnostics show what was dropped, and the pipeline trace log records every stage with timings. Evidence threads persist so a conversation's sources survive relaunch.
 
-Where it runs. C P U. The trace file is pipeline trace.log in the app container's Documents folder; it rotates, so long captures use tail -F into an archive. The hardware heads-up display's Neural Engine pulse is synthetic: no public A P I reports Neural Engine occupancy.
+Where it runs. C P U. The trace file is pipeline trace log in the app container's Documents folder; it rotates, so long captures use tail -F into an archive. The hardware HUD, drawn on iPhone and iPad and not on a Mac, has a Neural Engine pulse that is synthetic: no public A P I reports Neural Engine occupancy.
 
 The word bank for this module. 35 concepts. For each one you will hear the term, its status, and one plain description.
 
@@ -15,7 +15,7 @@ Evidence ID. Core. The stable identifier linking a claim citation to one source 
 Evidence quote cap. Core. The response policy limiting stored evidence excerpts to roughly 240 characters. A concise quote is sufficient for inspection while bounding response size and accidental overexposure.
 Evidence record. Core. A response-level source object containing evidence ID, page, quote, document name, and section path. Claims need a stable source representation independent of the transient Retrieved Chunk object graph.
 Evidence-thread persistence. Core. Saving user messages, answers, citations, and metadata into the selected local thread. A verified answer should remain reproducible and inspectable after the transient query task ends.
-Execution-route metadata. Core. The user-facing path name, reason, policy version, and icon describing where synthesis ran. Route truth should come from execution evidence rather than the model picker.
+Execution-route metadata. Core. The user-facing path name, reason, policy version, and icon describing where synthesis ran. The route shown should come from execution evidence rather than the model picker.
 Grounded answer view. Core. The response surface that presents answer text together with citations and source-grounding information. Grounding must be visible at the point the user reads the claim.
 Hardware telemetry pulse. Support. A short-lived signal indicating that O C R, vector similarity, reranking, or another workload is active on the conceptual hardware display. It makes otherwise invisible local computation understandable to the user.
 Inline citation. Core. A source marker embedded next to the claim it supports inside the answer text. Claim-local citations reduce ambiguity compared with a detached source list.
@@ -23,11 +23,11 @@ Markdown renderer. Core. The block-aware renderer for headings, lists, code, tab
 OICitation. Core. The S D K citation value containing source name, optional page, and optional quote. External clients need a small stable citation contract independent of internal chunk models.
 OIEngine. Core. The reusable public S D K facade for library management, ingestion, querying, streaming, progress, citations, diagnostics, and availability. It defines a stable product boundary above the internal RAGService mega-orchestrator.
 OIQueryProgressEvent. Support. The S D K-safe version of live query progress with phase, title, detail, icon, counters, and confidence. A reusable engine must expose progress without requiring the app's Swift U I types.
-OIQueryResult. Core. The S D K result containing answer, citations, confidence, abstained state, warnings, model name, quality mode, reasoning trace, and diagnostics. S D K clients need the same provenance and route truth available to the first-party UI.
+OIQueryResult. Core. The S D K result containing answer, citations, confidence, abstained state, warnings, model name, quality mode, reasoning trace, and diagnostics. S D K clients need the same provenance and route record available to the first-party UI.
 Pipeline signpost. Support. A lightweight os-signpost marker around important pipeline intervals. Signposts allow Instruments to measure stage latency without parsing text logs.
 Pipeline trace. Support. A chronological record of stage events, decisions, timing, route attempts, and selected evidence for one execution. A multi-stage engine cannot be debugged reliably from a final answer alone.
 Pipeline Trace Exporter. Support. The feature that serializes shareable pipeline evidence from instrumented query execution. Device-only failures require a reproducible artifact rather than a verbal report.
-RAG audit feature flags. Support. Booleans recording whether rewrite, expansion, HyDE, hypothetical document embedding,, iterative retrieval, routing, summaries, parent retrieval, corrective retrieval, compression, graph packing, cascade, multi-vector, or unlimited reasoning actually ran. Configured capability is not the same as executed capability.
+RAG audit feature flags. Support. Booleans recording whether rewrite, expansion, HyDE, hypothetical document embedding, iterative retrieval, routing, summaries, parent retrieval, corrective retrieval, compression, graph packing, cascade, multi-vector, or unlimited reasoning actually ran. Configured capability is not the same as executed capability.
 RAGAuditSnapshot. Support. The detailed per-query snapshot of provider, dimensions, chunk policy, retrieval configuration, score distribution, candidate counts, context budget, route, features, and recursive metrics. It preserves the exact operating conditions needed to reproduce or compare one query.
 RAGResponse. Core. The internal response object carrying answer text, retrieved chunks, confidence, abstention state, reasoning trace, metadata, and diagnostics. The engine needs a richer result than a string so verification, UI, S D K, and evaluation can agree on what happened.
 Refuse flag. Core. The explicit Boolean marking that the engine declined to provide a substantive answer. A refusal should be machine-readable rather than inferred from wording.
@@ -54,9 +54,9 @@ Can you explain it? Say each of these out loud. If you cannot, go back.
 5. Explain what the heads-up display can and cannot measure.
 
 Quiz.
-Question 1. Can citations point at a sentence rather than a page? Pause here if you want to answer first. ... The answer. No. They point at a chunk. The model cites labels such as S1, each claim carries evidence IDs that are chunk IDs, and each evidence record keeps the page, a quote of at most 240 characters, the document name and the section path. Chunks store character positions, but no citation carries them.
+Question 1. Can citations point at a sentence rather than a page? Pause here if you want to answer first. ... The answer. They point at a chunk, and since 5 point 8 the app finds the sentence. The model cites labels such as S1, each claim carries evidence IDs that are chunk IDs, and each evidence record keeps the page, a quote of at most 240 characters, the document name and the section path. Chunks store character positions, but no citation carries them. When you tap one, the app opens the document, looks for the words again and highlights them, and a line says whether it found them word for word, in part, or not at all.
 Question 2. Why does the route badge read from the execution receipt? Pause here if you want to answer first. ... The answer. Because the selected model is user intent and the completed route is what actually ran; a Private Cloud Compute plan can fall back to on-device, and the badge must show the fallback, not the wish.
 Question 3. What does the pipeline trace record and where is it? Pause here if you want to answer first. ... The answer. Every query and ingestion stage with timings and counts, in pipeline trace.log under the app container's Documents folder. It rotates, so a long run is captured with tail -F into an archive file.
-Question 4. Can the app show live Neural Engine utilisation? Pause here if you want to answer first. ... The answer. No. There is no public A P I for it. The heads-up display shows a synthetic activity pulse and device lookup data.
+Question 4. Can the app show live Neural Engine utilization? Pause here if you want to answer first. ... The answer. No. There is no public A P I for it. The heads-up display shows a synthetic activity pulse and device lookup data.
 
 End of module 13.

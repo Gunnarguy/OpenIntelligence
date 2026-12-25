@@ -1,8 +1,8 @@
-# RepoOS 03 — Forbidden Edit Boundaries
+# RepoOS 03: Forbidden Edit Boundaries
 
 Explicit list of sensitive files. "Forbidden" means: do not edit without the user explicitly authorizing that file by name, and never during audit/governance phases (`Docs/AgentPlaybooks/00_SUPERSEDING_EVIDENCE_PROTOCOL.md`).
 
-## Tier 1 — Never edit without named user authorization
+## Tier 1: Never edit without named user authorization
 
 | File | Why touching it is dangerous |
 |---|---|
@@ -12,7 +12,7 @@ Explicit list of sensitive files. "Forbidden" means: do not edit without the use
 | `Info.plist` (capability/background keys) | Background task identifiers, Live Activity support, and ubiquity container config; silent runtime failures if wrong. |
 | `Package.swift` / `Package.resolved` (dependency changes) | Pins the Rust-backed `swift-tokenizers` package that provides exact byte-level citation offsets (canonical §3); version drift silently corrupts citation alignment. |
 
-## Tier 2 — Behavior-critical Swift (edit only with approval + plan + tests)
+## Tier 2: Behavior-critical Swift (edit only with approval + plan + tests)
 
 | File | Why |
 |---|---|
@@ -28,11 +28,11 @@ Explicit list of sensitive files. "Forbidden" means: do not edit without the use
 | `OpenIntelligence/Services/Billing/EntitlementStore.swift` | Entitlements intentionally live in UserDefaults, not Keychain (canonical §9). "Fixing" this strands paying users' entitlement state. |
 | `OpenIntelligence/Services/Billing/StoreKitBillingService.swift` | StoreKit transaction handling; subsystem risk HIGH (subsystem_map). |
 | `OpenIntelligence/Services/Infrastructure/Configuration/QuotaPolicy.swift` | Monetization tier limits (5 Free / 20 Pro / Unlimited Lifetime, canonical §11); changes are revenue-affecting. |
-| `OpenIntelligence/Services/Agentic/RAGAppIntents.swift` | 10 of 10 App Shortcut slots consumed since 5.7 (canonical §10); adding shortcuts past 10 fails silently OS-wide, and `AppShortcutsProviderTests` fails at eleven. Intents bypass UI straight into `RAGService` (Atlas §12) — PCC consent deadlock risk R07. |
+| `OpenIntelligence/Services/Agentic/RAGAppIntents.swift` | 10 of 10 App Shortcut slots consumed since 5.7 (canonical §10); adding shortcuts past 10 fails silently OS-wide, and `AppShortcutsProviderTests` fails at eleven. Intents bypass UI straight into `RAGService` (Atlas §12): PCC consent deadlock risk R07. |
 | `OpenIntelligence/Services/RAG/Orchestration/RAGService.swift`, its `RAGService+*.swift` extension files (split 2026-11-05) and `RAGService+Streaming.swift` | Central orchestrator; streaming ingestion contract (page batches, incremental FTS5 appends) is OOM-safety-critical (canonical §3). |
 
-## Tier 3 — Process prohibitions (always)
-- No destructive git commands (`git reset --hard`, `git clean`, `rm -rf`) — `00_SUPERSEDING_EVIDENCE_PROTOCOL.md`.
+## Tier 3: Process prohibitions (always)
+- No destructive git commands (`git reset --hard`, `git clean`, `rm -rf`): `00_SUPERSEDING_EVIDENCE_PROTOCOL.md`.
 - No deleting documentation files; archive/supersede instead (`Docs/DOCUMENTATION_CONSISTENCY_AUDIT.md` workflow).
 - No editing canonical docs against code without a new evidence-tagged atlas pass (canonical §16).
 - No auto-proceeding from plan to implementation without `PROCEED: IMPLEMENT` (07_TASK_ROUTER).

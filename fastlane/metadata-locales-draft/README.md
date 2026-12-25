@@ -4,8 +4,8 @@
 from here. It keeps its old name because the script reads it. At the next release, update these files along with en-US,
 or the other languages keep the 5.9 text. The rest of this page is the 2026-11-24 record from when they were drafts.
 
-Drafted 2026-11-24 for the roadmap row "The App Store listing is in US English only, while 61% of first-time downloads
-come from outside the US" (v5.9), at the owner's word ("Yes, send it"; "for 5.9 ... once all the benchmarking tests are
+Drafted 2026-11-24 for the roadmap row about the App Store listing being in US English only, when most first-time
+downloads come from outside the US (v5.9), at the owner's word ("Yes, send it"; "for 5.9 ... once all the benchmarking tests are
 done"). de-DE, fr-FR, es-ES, pt-BR, ja, zh-Hans, zh-Hant. `mac/<locale>/` holds name, subtitle, keywords, promotional
 text and description; `ios/<locale>/` holds the iPhone and iPad promotional text, which differs, as in `metadata-ios/`.
 
@@ -19,7 +19,7 @@ English for any change of meaning; and Apple's 4,000 limit is confirmed as chara
 characters but over 4,000 bytes). Every locale keeps the offline claim at full strength and says the app's interface is
 in English. `apple` and `intelligence` are left out of the new keyword lists as a trademark precaution.
 
-Keywords were checked on 2026-11-24 against Apple Ads search popularity (`~/ASC/keywords-2026-11-24/`): the local word
+Keywords were checked on 2026-11-24 against Apple Ads search popularity: the local word
 for AI leads every storefront (ki, ia, ai), then pdf and document words, and every offline or privacy phrase in the
 local language scored the floor of 5, so the offline claim sells in the subtitle and description, not the keyword field.
 pt-BR took `buscar` (70) for `internet`. Each locale has its word for "free" (owner, 2026-11-24: "use the free words in the keywords"): kostenlos, gratuit,

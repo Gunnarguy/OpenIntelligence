@@ -4,9 +4,9 @@ What it is. Measuring whether any of this works. Fixtures, metrics, and the two 
 
 In the word bank's own words. This is the test track. It checks not only whether the final answer was right, but exactly where the correct evidence was lost if it was wrong.
 
-Why it exists. Retrieval quality claims are unfalsifiable without a harness, which is why the benchmark harness came first in the retrieval plan. Two lessons dominate. First, chunk-level retrieval scored against document-level ground truth produces nonsense: it reported an n D C G of 2 point 131. Second, retrieval is nondeterministic: two runs of one build return different evidence for one question, so no A/B is trustworthy until that is fixed. And twice now, one real document on real hardware has beaten the whole synthetic suite at finding a defect.
+Why it exists. Retrieval quality claims are unfalsifiable without a harness, which is why the benchmark harness came first in the retrieval plan. Two lessons dominate. First, chunk-level retrieval scored against document-level ground truth produces nonsense: it reported an nDCG of 2 point 131. Second, two runs of one build could return different evidence for one question, so a difference between two builds could be noise. 5 point 7 and 5 point 8 fixed the causes that were found in the search. The model's wording still varies, so one build is run twice before a difference is called real. And twice now, one real document on real hardware has beaten the whole synthetic suite at finding a defect.
 
-Where it runs. RAGEvalRunner and the evaluation services on the mac O S Debug build. Runs live under Benchmark Runs/ and are archived, never deleted; LEDGER.md indexes them and is the only citable source for a number.
+Where it runs. The quality matrix script driving Debug RAG Validation Harness, and the evaluation tests. Runs live under Benchmark Runs and are archived, never deleted; the ledger file there indexes them and is the only citable source for a number.
 
 The word bank for this module. 31 concepts. For each one you will hear the term, its status, and one plain description.
 
@@ -34,9 +34,9 @@ Physical-device verification. Support. Testing user-visible and hardware-depende
 Precision at k. Support. The fraction of the top k results that are relevant. High recall with mostly irrelevant evidence wastes context and can confuse generation.
 QASPER fixture. Support. The external research-paper question-answering benchmark adapted into local Markdown fixtures with distractor papers. Externally authored questions reduce the self-authored-fixture bias that made earlier tests too easy.
 Quality matrix. Support. A batch evaluation across modes, routes, or configurations that produces comparable rows and columns. Many quality regressions are interactions rather than one isolated setting.
-RAGEvalRunner. Support. The harness that ingests fixtures, runs queries, captures outputs and stage traces, and aggregates metrics. Manual testing cannot consistently measure hundreds of stage-level outcomes.
+RAGEvalRunner. Dormant. A runner that would ingest fixtures, run queries and aggregate the scores. Nothing calls it. The quality matrix script drives Debug RAG Validation Harness instead.
 Recall at k. Support. The fraction of relevant evidence items present in the top k results. It measures whether the retrieval stage found the needed chunks before later ranking or generation.
-Route invariant. Support. A Boolean property that must hold for execution receipts, such as completed route attempted, fallback attributed, and denied/unknown cloud failing closed. Routing truth is a correctness property separate from answer content.
+Route invariant. Support. A Boolean property that must hold for execution receipts, such as completed route attempted, fallback attributed, and denied and unknown cloud failing closed. Whether the route is reported correctly is separate from whether the answer is.
 Stage survival. Support. Whether the relevant chunk remains present from vector/lexical through fusion, boosts, truncation, reranking, and final retrieval. A stage can preserve counts while dropping the only correct evidence item.
 Synthetic fixture bias. Support. The tendency of tests authored alongside their expected questions to flatter the same assumptions and vocabulary built into the engine. A perfect score on self-authored examples can hide weak generalization and abstention.
 Tiny research suite. Support. A compact synthetic suite covering exact lookup, missing information, multi-hop retrieval, rank retrieval, and lost-in-the-middle behavior. Small deterministic cases are fast regression tests even though they cannot estimate real-world accuracy.
@@ -45,13 +45,13 @@ Token F1. Support. The harmonic mean of token-level answer precision and recall 
 Can you explain it? Say each of these out loud. If you cannot, go back.
 1. Define recall@k, precision@k, mean reciprocal rank and n D C G in one line each.
 2. Explain the chunk-versus-document ground truth pitfall.
-3. State the nondeterminism blocker and how to verify it.
+3. Say why two runs of one build could differ, what fixed it in the search, and what still varies.
 4. Say why runs are never deleted.
 5. Explain what a distractor document tests.
 
 Quiz.
 Question 1. Why did n D C G once report 2 point 131? Pause here if you want to answer first. ... The answer. Chunk-level results were scored against document-level ground truth, so multiple chunks from one relevant document each counted as a hit and the score exceeded its own ceiling.
-Question 2. What is the nondeterminism blocker? Pause here if you want to answer first. ... The answer. Two runs of one build return different retrieved chunk IDs for one question. Until the cause upstream of tie-breaking is found, no retrieval A/B is trustworthy. Verify by running a fixed query set twice and diffing the chunk IDs.
+Question 2. What is the nondeterminism blocker? Pause here if you want to answer first. ... The answer. It was this: two runs of one build returned different chunk IDs for one question, so no comparison of two builds could be trusted. 5 point 7 gave every score sort the same tie-break and made the search wait for the reranker to load, and 5 point 8 made Deep Think and Maximum gather the same passages for the same question. The model's wording still varies. Check by running a fixed query set twice and comparing the chunk IDs.
 Question 3. Why must benchmark run directories never be deleted? Pause here if you want to answer first. ... The answer. Benchmark Runs/ is gitignored, so a deleted run is gone and its the results file was the only evidence behind whatever the ledger cites. Three directories were lost this way on 2026-08-19.
 Question 4. What is the difference between a synthetic fixture and a device run? Pause here if you want to answer first. ... The answer. A synthetic fixture tests the pipeline the way it was configured in the harness; a device run tests the configuration the app actually uses. Twice, one real document on real hardware found what the whole suite missed.
 

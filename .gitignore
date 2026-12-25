@@ -248,7 +248,12 @@ test_coreai2.swift
 AFM3/
 
 # Local benchmark fixtures and runs
-Benchmarks/Fixtures/private_*
+Benchmarks/Fixtures/*
+!Benchmarks/Fixtures/README.md
+# A new research pack stays local. A pack that should be committed gets its own line here, after its license is checked.
+Benchmarks/ResearchFixtures/*/
+!Benchmarks/ResearchFixtures/qasper_external_v1/
+!Benchmarks/ResearchFixtures/tiny_research_suite/
 Benchmarks/run/
 Benchmarks/temp_sportage_manifest.json
 

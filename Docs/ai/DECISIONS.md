@@ -11,7 +11,7 @@ commit date is not a creation date. Dates below cite the artifact that carries t
 
 ---
 
-## 2026-07-01 — Route every task through a RepoOS governance layer
+## 2026-07-01 - Route every task through a RepoOS governance layer
 
 **Context.** Roughly 270 Swift components across 30 subsystems, several of which break silently
 rather than loudly: model routing, entitlements, sync, index formats. Agents were making
@@ -35,7 +35,7 @@ look small on their merits, which is exactly why judgment alone does not catch t
 
 ---
 
-## 2026-07-28 — Keep the git object store out of iCloud with a `.git.nosync` pointer
+## 2026-07-28 - Keep the git object store out of iCloud with a `.git.nosync` pointer
 
 **Context.** The repository lives in iCloud-synced `~/Documents`. iCloud corrupted the object store:
 four conflict copies of `.git/index` and a duplicate branch ref, found 2026-07-28. Finder metadata
@@ -58,7 +58,7 @@ extended attributes break `codesign`.
 
 ---
 
-## 2026-07-28 — Build with DerivedData outside iCloud sync, then codesign in `/tmp`
+## 2026-07-28 - Build with DerivedData outside iCloud sync, then codesign in `/tmp`
 
 **Context.** Build inputs from the working tree carry `com.apple.FinderInfo` and
 `com.apple.fileprovider.fpfs#P` extended attributes. `codesign` rejects them with "resource fork,
@@ -76,7 +76,7 @@ hand-rolled `xcodebuild` that skips either step will fail in a way that looks li
 
 ---
 
-## 2026-07-30 — iOS and macOS share one version number, derived from CHANGELOG.md
+## 2026-07-30 - iOS and macOS share one version number, derived from CHANGELOG.md
 
 **Context.** The two platforms tracked separately, macOS at 2.5/3.0 while iOS was at 4.7. Release
 documentation and roadmap rows carried split labels like `v4.7 (iOS) / v3.0 (macOS)`, which made
@@ -95,7 +95,7 @@ Release` schema; new rows use `v4.9` or `v5.0`.
 
 ---
 
-## on or before 2026-08-05 — The Notion database is the roadmap source of truth
+## on or before 2026-08-05 - The Notion database is the roadmap source of truth
 
 **Context.** `Docs/ROADMAP.md` and the Notion database disagreed, and the expensive failure was a
 Notion row not knowing that work had already shipped, which reordered the plan.
@@ -113,7 +113,7 @@ figure to everyone.
 
 ---
 
-## 2026-08-06 — Withdraw a claim by correcting it in place, and verify before removing it
+## 2026-08-06 - Withdraw a claim by correcting it in place, and verify before removing it
 
 **Context.** A sweep removed unverifiable claims from user-facing copy. One removal was wrong:
 "TinyBERT" was deleted because `ReRankerModel.mlpackage/Manifest.json` declares no model family. A
@@ -135,7 +135,7 @@ the strongest provenance in the repository, because getting it wrong is a licens
 
 ---
 
-## 2026-08-07 — Retrieval stage capture lives in `Services/RAG`, not `Services/Evaluation`
+## 2026-08-07 - Retrieval stage capture lives in `Services/RAG`, not `Services/Evaluation`
 
 **Context.** Per-stage retrieval metrics need the rank-ordered output of each stage. The obvious home
 is beside the metrics in `Services/Evaluation`.
@@ -158,7 +158,7 @@ it does not know how that report is graded. Check target membership before placi
 
 ---
 
-## 2026-08-07 — `CLAUDE.md` distills `AGENTS.md` rather than importing it
+## 2026-08-07 - `CLAUDE.md` distills `AGENTS.md` rather than importing it
 
 **Context.** Claude Code reads `CLAUDE.md` and does not read `AGENTS.md`. This repository's directive
 list had been in `AGENTS.md` only, so none of it reached a Claude Code session. The documented fix is
@@ -179,7 +179,7 @@ it. If `AGENTS.md` and `CLAUDE.md` disagree, `AGENTS.md` wins and `CLAUDE.md` is
 
 ---
 
-## 2026-08-07 — The active release is derived from `CHANGELOG.md` and reported as three facts
+## 2026-08-07 - The active release is derived from `CHANGELOG.md` and reported as three facts
 
 **Context.** `repoos_router.py` scanned a list of candidate documents for a version, `Docs/ROADMAP.md`
 first, with a loose `^##\s+(\d+\.\d+)` pattern. That document numbers its sections, so the router
@@ -215,7 +215,7 @@ tree is a calendar, not a test.
 
 ---
 
-## 2026-08-07 — Supabase and Docusign are denied for this repository
+## 2026-08-07 - Supabase and Docusign are denied for this repository
 
 **Context.** Several MCP connectors are installed at user scope and reach every session in every
 repository. Two of them are write-capable and have nothing to do with an on-device iOS RAG app:
@@ -236,7 +236,7 @@ recorded in `Docs/ai/RUNBOOK.md` so the rot is at least detectable.
 
 ---
 
-## 2026-08-07 — The doc-sync obligations are restated in `.claude/rules/`, not referenced
+## 2026-08-07 - The doc-sync obligations are restated in `.claude/rules/`, not referenced
 
 **Context.** `.agents/rules/01-docs-and-notion-sync.md` holds the canonical path-to-doc table. Four
 of the six `.claude/rules/` files restate the rows that apply to their paths, which is duplication,
@@ -254,7 +254,7 @@ table has to be mirrored in the same edit.
 
 ---
 
-## 2026-08-07 — No `PreToolUse` hook enforcing the hard-boundary files
+## 2026-08-07 - No `PreToolUse` hook enforcing the hard-boundary files
 
 **Context.** Hooks are the only mechanism Claude Code enforces regardless of what the model decides.
 The fifteen forbidden-edit files are the highest-value thing to enforce, and a `PreToolUse` hook on
@@ -282,7 +282,7 @@ and is a better candidate for a `PreToolUse` hook than the boundary list is.
 
 ---
 
-## 2026-08-07 — Agent Teams not adopted
+## 2026-08-07 - Agent Teams not adopted
 
 **Decision.** Not used. Recorded so a future session can tell "considered and declined" from
 "never looked".
@@ -298,7 +298,7 @@ are the prerequisite anyway.
 
 ---
 
-## 2026-08-07 — The agent knowledge plane is `Docs/ai/`, capitalised
+## 2026-08-07 - The agent knowledge plane is `Docs/ai/`, capitalised
 
 **Context.** The Context OS specification asks for `docs/ai/`. This repository already has `Docs/`.
 
@@ -312,7 +312,7 @@ directory in the index. One spelling avoids that.
 
 ---
 
-## 2026-08-09 — Ingestion fixtures are synthesised in Swift, not committed as binaries
+## 2026-08-09 - Ingestion fixtures are synthesised in Swift, not committed as binaries
 
 **Context.** The ingestion fixture set needs a text-layer PDF, an image-only PDF, a figures-only
 PDF, a degraded scan, a PNG of a table, CSV, `.docx` and `.xlsx`. The obvious approach is to commit
@@ -324,10 +324,10 @@ eight small files.
 store-only ZIP writer in the test target, which works because `DocumentProcessor`'s ZIP reader
 accepts `compressionMethod == 0`.
 
-**Alternatives.** (a) Commit binaries and load them as bundle resources — needs the files added to
+**Alternatives.** (a) Commit binaries and load them as bundle resources: needs the files added to
 the test target's resources build phase, and `project.pbxproj` is a hard-boundary file. (b) Commit
-binaries and locate them via `#filePath` — avoids the pbxproj question but still puts binaries in
-the repository. (c) Generate them with `soffice`, which is installed on this machine — makes the
+binaries and locate them via `#filePath`: avoids the pbxproj question but still puts binaries in
+the repository. (c) Generate them with `soffice`, which is installed on this machine: makes the
 suite depend on LibreOffice being present wherever it runs.
 
 **Rationale.** Three things fall out at once. The expectations and the bytes derive from the same
@@ -337,9 +337,9 @@ broken builds here before. And nothing about the test target's file membership c
 hard-boundary `project.pbxproj` stays untouched.
 
 **Consequences, stated plainly.** A rasterised page rendered from vector text is cleaner than
-anything a real scanner produces. These fixtures therefore catch *structural* regressions — rows
+anything a real scanner produces. These fixtures therefore catch *structural* regressions (rows
 collapsing to one line, recovered prose being dropped, figures being discarded, chunk inventory
-changing shape — and they do **not** catch OCR accuracy loss on genuinely noisy input. That is an
+changing shape), and they do **not** catch OCR accuracy loss on genuinely noisy input. That is an
 acceptable trade because all five defects fixed on 2026-08-08 were structural, but it means a real
 scanned corpus is still worth acquiring later and this set does not replace it.
 
@@ -388,7 +388,7 @@ Adding a definition to a new surface costs `.definedTerm(_:)` and nothing else. 
 the suite if a plain definition acquires a code identifier or a backtick, which is the real long-term
 risk: nothing renders differently as a plain definition drifts into a second technical one, so without
 a test the regression is invisible. Two definitions have their hedges pinned by named tests because
-those hedges are load-bearing and would otherwise read as measurements: `tops` must keep saying the
+without those hedges the definitions would read as measurements: `tops` must keep saying the
 figure is a per-chip lookup, since `npuTops` reads a table keyed by device identifier with projections
 for unreleased silicon and Apple exposes no live Neural Engine occupancy API; `neuralEngine` must keep
 crediting Core ML with the final scheduling decision.
@@ -521,18 +521,18 @@ which is the same defect one stage earlier.
 
 ---
 
-## 2026-08-25 — PCC stays behind `#if compiler(>=6.4)`, and a runtime gate is not an alternative
+## 2026-08-25 - PCC stays behind `#if compiler(>=6.4)`, and a runtime gate is not an alternative
 
 **Context.** The owner runs local Xcode 27 builds and sees Private Cloud Compute working, while
-App Store users do not. The natural hypothesis — that a runtime check like
+App Store users do not. The natural hypothesis, that a runtime check like
 `if #available(iOS 27.0, *)` could unlock it on an iOS 27 device from an App Store binary, and that
-it would therefore "just work" once iOS 27 ships publicly — was investigated across five independent
+it would therefore "just work" once iOS 27 ships publicly, was investigated across five independent
 lines and settled empirically rather than by argument. This is recorded because the hypothesis is
 reasonable, recurs, and acting on it would produce either a build failure or a review rejection.
 
 **What was established.**
 
-1. **`#if compiler(...)` is a build-time condition, and its false branch is not merely uncompiled —
+1. **`#if compiler(...)` is a build-time condition, and its false branch is not merely uncompiled:
    it is not even parsed.** Swift's language reference states an explicit exception for `swift()`
    and `compiler()` conditions: those branches are scanned only far enough to find the matching
    `#endif`. Verified locally: code inside `#if compiler(>=99.0)` calling a nonexistent function
@@ -540,8 +540,8 @@ reasonable, recurs, and acting on it would produce either a build failure or a r
    byte `grep` and `nm -u`. The same test under `-Onone` behaves identically, so this is conditional
    compilation rather than the optimiser.
 
-2. **`if #available` is the opposite.** A probe gated on `#available(macOS 99.0, *)` — a version
-   that can never be satisfied — still emits **both** branches, and both string literals appear in
+2. **`if #available` is the opposite.** A probe gated on `#available(macOS 99.0, *)`, a version
+   that can never be satisfied, still emits **both** branches, and both string literals appear in
    the binary. Availability chooses between paths that were both compiled; conditional compilation
    decides whether the code exists at all. A runtime check cannot reach a symbol a false
    compile-time gate excluded, because the compiler never emitted it.
@@ -559,7 +559,7 @@ reasonable, recurs, and acting on it would produce either a build failure or a r
    to 26.6.
 
 5. **One tempting nuance, checked and closed.** The 26.5 SDK's FoundationModels linker stub *does*
-   export `PrivateCloudComputeLanguageModel` mangled symbols as non-public ABI — 20+ of them. That
+   export `PrivateCloudComputeLanguageModel` mangled symbols as non-public ABI, 20+ of them. That
    is why "surely the code is on the device" feels right. But the exported shape is an earlier,
    incompatible iteration of the type, and reaching it would mean hand-declaring mangled symbols,
    which is private-API use and a review rejection. There is no supported path.
@@ -569,7 +569,7 @@ the **build toolchain** moves to Xcode 27, not when the user's OS does.
 
 **Alternatives rejected.** Replacing the compile-time gate with a runtime one (does not compile
 against the shipping SDK); weak-linking and hand-declaring the symbols (private API, rejection risk);
-waiting for iOS 27's public release and expecting existing binaries to light up (they cannot — the
+waiting for iOS 27's public release and expecting existing binaries to light up (they cannot, because the
 code is not in them).
 
 **Consequences.** No App Store or TestFlight build has ever contained executable PCC code, and the
@@ -579,13 +579,13 @@ reads that snapshot, so nobody was offered PCC and then failed. The defect was c
 copy, corrected for marketing on 2026-08-21 and for in-app copy in `8f76398`.
 `[evidence_level: proven, confidence: exact, evidence_source: local compile probes against MacOSX26.5.sdk vs MacOSX27.0.sdk; swift-book Statements.md; Apple Xcode 26.6 and Xcode 27 beta 6 release notes; 21-agent verification pass]`
 
-## 2026-08-28 — `Status` tracks the work, `Shipped On` tracks reach
+## 2026-08-28 - `Status` tracks the work, `Shipped On` tracks reach
 
 **Context.** The platforms diverged on 2026-08-26 and have not re-converged: macOS reached 5.0.2
 while iOS is on 5.0, so macOS carries fixes iOS has never received. `CLAUDE.md` said a row moves to
 `Completed` only when its behaviour is verified where the defect appeared. Under that rule a fix
-verified and live on the Mac had **no honest state**: `Completed` lies to an iPhone user, `In
-Progress` lies to a Mac user. `Target Release` was also a single value whose options jumped from
+verified and live on the Mac had **no accurate state**: `Completed` is wrong for an iPhone user, `In
+Progress` is wrong for a Mac user. `Target Release` was also a single value whose options jumped from
 `v5.0` to `v5.1`, so a macOS point-release fix had to be filed against `v5.0` or `Future Backlog`,
 neither true. Two rows drifted for exactly this reason and were found by a claims audit.
 
@@ -595,15 +595,15 @@ neither true. Two rows drifted for exactly this reason and were found by a claim
 had a release. `v5.0.1` and `v5.0.2` were added as `Target Release` options. Empty `Shipped On` means
 *not recorded*, never *not shipped*.
 
-**Alternatives rejected.** Keeping `Status` open until every platform ships — rows sit open on a
-technicality, which is what caused the drift. Encoding the platform in `Target Release` — it is a
+**Alternatives rejected.** Keeping `Status` open until every platform ships: rows sit open on a
+technicality, which is what caused the drift. Encoding the platform in `Target Release`: it is a
 single-value select, so it cannot express "shipped on one, pending on the other". A per-platform
-status property — two `Status` columns invites them disagreeing about the same work.
+status property: two `Status` columns invites them disagreeing about the same work.
 
 **Consequences.** The closure rule now lives in three places that must move together: `CLAUDE.md`,
 `.claude/skills/notion-roadmap/SKILL.md`, `.agents/rules/01-docs-and-notion-sync.md`. Backfill was
 taken from the changelog's own platform annotations and stops where the evidence stops: 88 rows set,
-and the 68 rows targeted `v4.0`–`v4.5` left empty because the only macOS versions documented anywhere
+and the 68 rows targeted `v4.0` to `v4.5` left empty because the only macOS versions documented anywhere
 in this repository are 2.5, 3.0, 4.8, 5.0 and 5.0.2, the earliest tied to iOS 4.6. The `v4.8 (iOS)`
 rows are `iOS, macOS` despite their label: iOS 4.8 was developer-rejected and never shipped, macOS
 4.8 was approved, and the iOS 4.9 binary carries every 4.8 entry.
@@ -611,15 +611,15 @@ rows are `iOS, macOS` despite their label: iOS 4.8 was developer-rejected and ne
 
 ---
 
-## 2026-08-29 — Narrow Vision's OCR language set, but only when the detection is confident
+## 2026-08-29 - Narrow Vision's OCR language set, but only when the detection is confident
 
-**Context.** `OCRConfiguration` applied all thirteen recognition languages — four of them CJK — to
+**Context.** `OCRConfiguration` applied all thirteen recognition languages, four of them CJK, to
 every `VNRecognizeTextRequest` in the codebase, and set `automaticallyDetectsLanguage = true`
 alongside them.
 
 **The reason to narrow is accuracy, and the first draft of this entry had it backwards.** Apple's
 header says the flag makes Vision "identify the script/langauge … and use the appropiate model …
-so you don't have to pick the language model in the first case" — so Vision was already selecting a
+so you don't have to pick the language model in the first case", so Vision was already selecting a
 model, and "thirteen models were being loaded" was never established. What Apple does state is the
 warning that follows: "as the language correction cannot always guarantee the correct detection, it
 is advisable to set the languages, if you have domain knowledge of what language to expect." A wrong
@@ -628,14 +628,14 @@ than merely slowing it down.
 
 **Decision.** During PDF ingestion, detect the document language once from the PDFKit text layer
 already being mined for custom vocabulary, and pass only the detected languages.
-`narrowedRecognitionLanguages(matching:)` returns `nil` — meaning keep all thirteen — whenever
+`narrowedRecognitionLanguages(matching:)` returns `nil`, meaning keep all thirteen, whenever
 narrowing is not clearly safe: primary confidence at or below 0.8, an undetermined language, an
 empty text layer, or a language the curated list does not cover. Chinese narrows to both scripts
 rather than choosing between Hans and Hant.
 
 **Why the asymmetry, which is the part that cannot be read off the code.** The two errors are not
 comparable. Narrowing wrongly means Vision has no model for text that is present, so that text is
-lost and no later stage can tell it ever existed — the silent-discard failure this pipeline has
+lost and no later stage can tell it ever existed: the silent-discard failure this pipeline has
 produced four separate times. Keeping the full list wrongly only costs time, which is visible in a
 log and recoverable on the next run. So the function is built to decline, and a future change that
 makes it eager will look like an optimisation while being a regression. The tests exist mainly to
@@ -646,11 +646,11 @@ a property that rarely varies within a document. Hardcode English, which is wron
 app whose users' documents are not knowable. Drop the CJK entries from the curated list, which
 would silently stop supporting those languages rather than stop loading them when absent.
 
-**Consequences.** Call sites without a prior text layer — camera capture, `IntelligentDocumentProcessor`
-— pass no languages and are unchanged, so this helps PDF ingestion and nothing else. It applies to
+**Consequences.** Call sites without a prior text layer (camera capture, `IntelligentDocumentProcessor`)
+pass no languages and are unchanged, so this helps PDF ingestion and nothing else. It applies to
 **both platforms**: neither `OCRConfiguration` nor the changed region of `DocumentProcessor` contains
-a platform conditional. No performance figure is claimed. A speed benefit is likely — fewer
-candidates for language correction, and the per-request script detection no longer runs — but Apple
+a platform conditional. No performance figure is claimed. A speed benefit is likely (fewer
+candidates for language correction, and the per-request script detection no longer runs), but Apple
 does not quantify it and the log line reports which branch ran so a device trace can.
 
 **This is one of four controls, and the only one changed.** Render scale, `minimumTextHeight` and
@@ -945,19 +945,19 @@ for a release the owner opens for them.
 
 ## 2026-09-29 - Lifetime's standing price is $49.99 from 2026-09-30
 
-**Context.** Lifetime was $59.99 until the launch sale, $39.99 from 2026-09-15 through 2026-09-29, and was scheduled to revert to $59.99. Daily sales reports (`~/ASC/data/asc.sqlite3`, through 2026-09-27) show 9 paid Lifetime purchases at full price from 2026-02-23 to 2026-08-09, about 1.6 a month, and 2 during the sale in 13 days. Two is too few to separate the price from the iOS 27 launch and the posting that ran at the same time. Pro Annual is $29.99, and from 5.5 a Pro subscription stops at its end date instead of becoming Lifetime (the entry above).
+**Context.** Lifetime was $59.99 until the launch sale, $39.99 from 2026-09-15 through 2026-09-29, and was scheduled to revert to $59.99. The sale ran for two weeks, too short to separate the price from the iOS 27 launch and the posting that ran at the same time. Pro Annual is $29.99, and from 5.5 a Pro subscription stops at its end date instead of becoming Lifetime (the entry above).
 
 **Decision.** The owner chose $49.99, set through the API on 2026-09-29 to start 2026-09-30, so the price goes from $39.99 straight to $49.99. Other storefronts follow Apple's equalization of the US price point.
 
-**Alternatives.** Revert to $59.99: two years of Pro Annual, and the price that sold about 1.6 a month. Keep $39.99: about 16 months of Pro Annual, which would pull buyers off the annual plan now that Pro really lapses.
+**Alternatives.** Revert to $59.99: two years of Pro Annual. Keep $39.99: about 16 months of Pro Annual, which would pull buyers off the annual plan now that Pro really lapses.
 
-**Consequences.** US proceeds per Lifetime sale are $42.49 instead of $50.99, so Lifetime needs about 20% more sales to earn the same; at about two a month, telling whether it does will take months of daily reports. `Docs/BILLING_AND_LIMITS.md` section 5 has the prices and the undo snapshot. The next sale needs `schedule_sale.py`'s `REGULAR_PRICE` and `LaunchSale.regularLifetimePrices` updated first.
+**Consequences.** US proceeds per Lifetime sale are $42.49 instead of $50.99, so Lifetime needs about 20% more sales to earn the same, and telling whether it does will take months of daily reports. `Docs/BILLING_AND_LIMITS.md` section 5 has the prices and the undo snapshot. The next sale needs `schedule_sale.py`'s `REGULAR_PRICE` and `LaunchSale.regularLifetimePrices` updated first.
 
-`[evidence_level: measured, confidence: exact, evidence_source: GET manualPrices after the write, 2026-09-29 12:25 PT; sales table in ~/ASC/data/asc.sqlite3 read 2026-09-29; owner's messages 2026-09-29]`
+`[evidence_level: measured, confidence: exact, evidence_source: GET manualPrices after the write, 2026-09-29 12:25 PT; the owner's private sales records read 2026-09-29; owner's messages 2026-09-29]`
 
 ## 2026-09-29 - Pro Annual $24.99 and Pro Monthly $4.99 from 2026-10-01; the annual win-back is $14.99
 
-**Context.** With Lifetime at $49.99 (entry above), Annual at $29.99 made Lifetime only 1.67 times Annual. Research read the same day put the app already below market: RevenueCat's 2026 report gives median prices of $8 a month and $34.80 a year (North America $9.99 and $39.99); productivity apps keep monthly subscribers worst of any category and cite cost most in cancellations. Sales are too few to test anything: about one subscription purchase a week, 3 active monthly subscribers and about 1 annual. The research recommended keeping Monthly at $5.99 and making one move, Annual to $24.99, timed with 5.5.
+**Context.** With Lifetime at $49.99 (entry above), Annual at $29.99 made Lifetime only 1.67 times Annual. Research read the same day put the app already below market: RevenueCat's 2026 report gives median prices of $8 a month and $34.80 a year (North America $9.99 and $39.99); productivity apps keep monthly subscribers worst of any category and cite cost most in cancellations. Sales are too few to test a price against another. The research recommended keeping Monthly at $5.99 and making one move, Annual to $24.99, timed with 5.5.
 
 **Decision.** The owner chose Annual $24.99, Monthly $4.99 and an annual win-back of $14.99, all from 2026-10-01, the earliest start App Store Connect allowed. Lifetime is now 2.0 times Annual, and Annual stays 5.0 times Monthly, a 58% saving against twelve months.
 

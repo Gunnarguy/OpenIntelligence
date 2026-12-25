@@ -5,7 +5,7 @@
 <h1 align="center">OpenIntelligence</h1>
 
 <p align="center">
-   <strong>Ask your own documents anything. Answers cite the passages they came from, and nothing leaves your device unless you allow it.</strong>
+   <strong>Ask your own documents anything. Answers cite the passages they came from, and your documents leave your device for an answer only if you allow it.</strong>
 </p>
 
 <p align="center">
@@ -33,9 +33,9 @@ guesses.
 Everything that makes it work runs on your iPhone, iPad or Mac: reading the files, indexing them, searching them,
 ranking what it found and checking the answer.  It works in airplane mode.  Apple's on-device model writes the
 answer, and on iOS, iPadOS and macOS 27 you can let Apple's Private Cloud Compute write it instead: for every answer
-(the PCC route), or only when the evidence is too big for the device or a Deep Think or Maximum answer draws on
-several documents (Hybrid).  The app asks you first, and Show Details says how much would
-be sent and why.  There's no account, no server of mine, and no third-party AI service anywhere in the path.
+from your documents (the PCC route), or only when the evidence is too big for the device or a Deep Think or Maximum answer draws on
+several documents (Hybrid).  The app asks you first unless you've set it to allow without asking, and Show Details
+says how much would be sent and why.  There's no account, no server of mine, and no third-party AI service writes or checks an answer.
 
 I built it because most document AI makes you upload your files first, and when those files are medical, legal,
 financial or just yours, that's the whole problem.  It's a free download with paid plans, made by one person, and
@@ -77,9 +77,9 @@ the code is public under MIT so anyone can check what it does.
 | **Runs on** | A device that can run Apple Intelligence, such as an iPhone 15 Pro or later or an M1-or-later iPad or Mac, on iOS, iPadOS or macOS 26 or later. Private Cloud Compute needs 27. |
 | **Writes answers with** | Apple's Foundation Models: the on-device model, or Private Cloud Compute when you approve it. The app reads which on-device model it has, and it can't pick one. |
 | **Searches with** | IBM's [Granite embedding small English R2](https://huggingface.co/ibm-granite/granite-embedding-small-english-r2) for meaning and SQLite FTS5 (BM25) for exact words, then IBM's [Granite reranker English R2](https://huggingface.co/ibm-granite/granite-embedding-reranker-english-r2). Both are Apache 2.0 and run on the device through Core ML. They replaced MiniLM (the embedder) and TinyBERT (the reranker) in 5.8, because both were trained on MS MARCO, whose terms are for non-commercial research. |
-| **Network** | Needed only to fetch a file that isn't on the device, to sync iCloud Drive libraries, for purchases, and for Private Cloud Compute if you allow it. Import, search and on-device answers work with no connection. |
+| **Network** | Used to fetch a file or web page you import that isn't on the device, to sync iCloud Drive libraries, for prices, purchases and the app's own rating on the plan screen, to load a language's word classes for the Atlas, to download Apple's speech model the first time you dictate, and for Private Cloud Compute if you allow it. Import, search and on-device answers work with no connection. |
 | **Answer modes** | Standard, Deep Think and Maximum, [below](#the-three-quality-modes). |
-| **Routes** | On-Device (never leaves), PCC (asks Private Cloud Compute, with a local fallback), Hybrid (decides per question from what was found). |
+| **Routes** | On-Device (what you ask in Chat is answered on the device), PCC (asks Private Cloud Compute, and falls back to the device), Hybrid (decides per question from what was found). |
 | **Libraries** | Separate libraries, each with its own index, stored Local Only or in iCloud Drive (paid plans), with saved conversations per library. |
 | **Apple surfaces** | Siri and Shortcuts actions, Spotlight, Visual Intelligence, a Share extension, Handoff, and on the Mac a menu bar item, Services menu entries and keyboard shortcuts. |
 | **License** | MIT. Third-party models and code: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). |
@@ -90,9 +90,9 @@ You pick a mode per question.  The quoted descriptions are the ones the app show
 
 | Mode | What it does | Good for | Free plan |
 |---|---|---|---|
-| **Standard** | "Usually one answer, checked by up to nine gates, searching more when the first search is thin." It usually starts from at least 30 candidate passages, re-ranks them and writes one answer. If its checks fail, it refuses when its confidence is low, and otherwise shows the answer labelled Unverified. For a lookup, the source check can replace the answer. | Lookups: a date, a clause, a value, a definition | Unlimited |
+| **Standard** | "Usually one answer, checked by up to nine gates, searching more when the first search is thin." It usually starts from at least 30 candidate passages, re-ranks them and writes one answer. If its checks fail, it refuses when its confidence is low, and otherwise shows the answer labeled Unverified. For a lookup, the source check can replace the answer. | Lookups: a date, a clause, a value, a definition | Unlimited |
 | **Deep Think** | "Up to 5 searches first, then more as needed, and after a strong or good search a chain of up to 8 reasoning sessions." It searches with several rewordings of the question, reasons over the results in steps, and writes from the passages those steps cited, opening with the answer. A numeric lookup with a clear source match is answered from that passage directly. | Questions that need several passages or documents | Unlimited |
-| **Maximum** | "After its strongest searches, a wider one and up to 50 reasoning sessions, until its findings settle." It reads the top source passages themselves in its final step, not only its notes. | Questions across a whole library | 3 a day |
+| **Maximum** | "After its strongest searches, a wider one and up to 50 reasoning sessions, until its findings settle." When its first search is graded excellent, its final step reads the top source passages beside its notes. When it's only graded good, that step writes from the notes. | Questions across a whole library | 3 a day |
 
 Deep Think and Maximum never refuse an answer on Standard's gates.  Their source-only check runs after the answer is
 written, and it can still replace an answer.  When it keeps the answer, the gates run once and only set the label.  From
@@ -275,21 +275,20 @@ walk-through of both pipelines, plain and technical side by side, is
 
 ## Where your files go
 
-- **On-Device** never uses Private Cloud Compute, not for planning and not for writing.
+- **On-Device** plans and writes the answer to what you ask in Chat on the device.
 - **PCC** asks for Private Cloud Compute and falls back to the device when entitlement, availability, quota, network
   or your consent blocks it.
 - **Hybrid** decides per question from the evidence it actually found.
-- Consent is asked for a real, finished evidence package, never at launch.  You can allow once, always, or deny, and
-  Show Details says how much would be sent and why.
+- The app asks once the passages for your question are chosen, never at launch.  You can allow once, always, or deny,
+  and Show Details says how much would be sent and why.
 - Search, ranking and checking stay on the device whichever model writes the answer.
-- Every answer carries a badge saying where it actually ran, read from what happened, not from what was requested.
-- Nothing goes to a third-party AI provider, and there's no server of mine.
+- A Standard answer carries a badge saying where it ran, taken from the run itself and not from the setting.  In 5.9
+  a Deep Think or Maximum answer shows one only with On-Device picked.
+- No third-party AI provider writes or checks an answer, and there's no server of mine.
 
 The rules and their code are in [Privacy and Routing](Docs/PRIVACY_AND_ROUTING.md).
 
 ## What it doesn't do well yet
-
-I'd rather you know these before you rely on it.
 
 - **Open questions about research papers.** About 40% on QASPER's questions that aren't yes/no.  Short factual
   lookups and table values are much stronger than open-ended questions about dense papers.
@@ -312,7 +311,7 @@ I'd rather you know these before you rely on it.
 - **Languages.** The search models are English models, so documents in other languages search less well.  Vision's
   text recognition doesn't read Greek or Hebrew.
 - **What hasn't been measured.** 5.9's answer sets ran in the Simulator, not on an iPhone.  Build 519 hasn't been run
-  on a device, and its app code otherwise equals what's been on my iPhone since December 10.  The iPad import fix hasn't
+  on a device.  Its app code is the same as the copy that's been on my iPhone since December 10.  The iPad import fix hasn't
   been tried on an 8 GB iPad.  Private Cloud Compute wasn't measured on 5.9, and its edge cases (quota running out,
   the network changing mid-answer, consent from the background) aren't verified.
 - **Not for decisions that need certainty.** It isn't validated for clinical, legal, financial or safety-critical
@@ -333,11 +332,11 @@ The full list is in [Limitations](Docs/LIMITATIONS.md) and [Hard Limits](Docs/En
   import), `StructuredParsingGoldenTests` (the PDF parser's output and checkpoints) and
   `DeepThinkRetrievalGoldenTests` (760 searches across window sizes, 330 at the device's window).  By default each
   records twice per run and fails if the two passes differ.
-- **Big refactors are proven to be moves.**  In November 2026 the three largest functions (about 8,900 lines) were
+- **Moved code is checked for the same results.**  In November 2026 the three largest functions (about 8,900 lines) were
   cut into about 120 named steps and recorded identically before and after.  The record is in the
   [Atlas, section 22](Docs/OPENINTELLIGENCE_ARCHITECTURE_ATLAS.md).
 - **The release build is checked.**  Every archive is checked with `nm -u` for Private Cloud Compute symbols, so a
-  release can't ship without, or with, the Private Cloud Compute code by accident.
+  release can't go out with that code missing, or with it there by mistake.
 - **The unit suite** ran 1,979 tests on build 515's code, with one failure: a timing test that also fails on the
   earlier code.  The tests added in builds 516 to 519 weren't all run.
 
