@@ -77,9 +77,9 @@ the code is public under MIT so anyone can check what it does.
 | **Runs on** | A device that can run Apple Intelligence, such as an iPhone 15 Pro or later or an M1-or-later iPad or Mac, on iOS, iPadOS or macOS 26 or later. Private Cloud Compute needs 27. |
 | **Writes answers with** | Apple's Foundation Models: the on-device model, or Private Cloud Compute when you approve it. The app reads which on-device model it has, and it can't pick one. |
 | **Searches with** | IBM's [Granite embedding small English R2](https://huggingface.co/ibm-granite/granite-embedding-small-english-r2) for meaning and SQLite FTS5 (BM25) for exact words, then IBM's [Granite reranker English R2](https://huggingface.co/ibm-granite/granite-embedding-reranker-english-r2). Both are Apache 2.0 and run on the device through Core ML. They replaced MiniLM (the embedder) and TinyBERT (the reranker) in 5.8, because both were trained on MS MARCO, whose terms are for non-commercial research. |
-| **Network** | Used to fetch a file or web page you import that isn't on the device, to sync iCloud Drive libraries, for prices, purchases and the app's own rating on the plan screen, to load a language's word classes for the Atlas, to download Apple's speech model the first time you dictate, and for Private Cloud Compute if you allow it. Import, search and on-device answers work with no connection. |
+| **Network** | Used to fetch a file or web page you import that isn't on the device, to sync iCloud Drive libraries, for prices, purchases and the app's own rating on the plan screen, to load a language's word classes for the Atlas, to download Apple's speech model the first time you dictate, for Apple's own Illustrate and Translate sheets, and for Private Cloud Compute if you allow it. Import, search and on-device answers work with no connection. |
 | **Answer modes** | Standard, Deep Think and Maximum, [below](#the-three-quality-modes). |
-| **Routes** | On-Device (what you ask in Chat is answered on the device), PCC (asks Private Cloud Compute, and falls back to the device), Hybrid (decides per question from what was found). |
+| **Routes** | On-Device (a question you type in Chat is answered on the device), PCC (asks Private Cloud Compute, and falls back to the device), Hybrid (decides per question from what was found). |
 | **Libraries** | Separate libraries, each with its own index, stored Local Only or in iCloud Drive (paid plans), with saved conversations per library. |
 | **Apple surfaces** | Siri and Shortcuts actions, Spotlight, Visual Intelligence, a Share extension, Handoff, and on the Mac a menu bar item, Services menu entries and keyboard shortcuts. |
 | **License** | MIT. Third-party models and code: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). |
@@ -275,7 +275,8 @@ walk-through of both pipelines, plain and technical side by side, is
 
 ## Where your files go
 
-- **On-Device** plans and writes the answer to what you ask in Chat on the device.
+- **On-Device** plans and writes the answer to a question you type in Chat on the device.  Go Deeper, and questions
+  asked with Siri or Shortcuts, follow the Private Cloud Compute permission instead.
 - **PCC** asks for Private Cloud Compute and falls back to the device when entitlement, availability, quota, network
   or your consent blocks it.
 - **Hybrid** decides per question from the evidence it actually found.
