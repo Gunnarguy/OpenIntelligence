@@ -9,7 +9,7 @@ These are the things OpenIntelligence can't do, does badly, or hasn't been teste
 - **Pages, Numbers and Keynote files can't be read.** Export them to PDF, Word, Excel or PowerPoint first.
 - **Identical files import once.** The same file under two names shows "Already imported".
 - **Full storage isn't reported.** The app doesn't tell you when the device runs out of space.
-- **iCloud Drive libraries haven't passed my check between two devices.** The check is one library used from an iPhone and a Mac through a session. Until it passes, the plans screen doesn't list sync as a benefit.
+- **iCloud Drive libraries haven't passed my check between two devices.** The check is one library used from an iPhone and a Mac through a session. Until it passes, the plans screen doesn't list sync as a benefit. From 5.9.1, update every device that shares a library: one still on 5.9 can put back a copy you moved off iCloud, and it still removes files its own list doesn't name.
 - **It isn't an SDK.** The code has an `OIEngine` type, and it still runs through the app's own services. There's no finished SDK and no binary to license. From 5.9.1 the engine can be used as a Swift package from a checkout of the repository. It needs C++ interoperability turned on, and it holds one library and five documents. Through 5.9 every import in that package failed. Building the app from source takes Xcode and some experience with Apple platforms. Using the app takes neither.
 
 ## Safety Limits
@@ -46,6 +46,7 @@ These are the things OpenIntelligence can't do, does badly, or hasn't been teste
 - One document holds at most 50,000 passages. Text, Markdown and JSON Lines files over 8 MB are imported in pieces and don't have that limit (one finished at 144,247 passages on an iPhone 16 Pro Max on October 10, 2026). CSV, HTML and Office files are read whole whatever their size. Any other file that would need more is refused with a message.
 - A file over 500 MB is refused, except a PDF, an XML file and the files imported in pieces.
 - A recording can be up to 2 hours long.
+- Through 5.9 a PDF over 10 MB, or a text file over 8 MB, gets suggested questions but no overview and no tags. From 5.9.1 it gets them from a sample of up to 400 of its passages, including files 5.9 imported.
 - A `.json` file is read as records up to 16 MB, or up to 64 MB when it holds one record a line. Above that it's read as plain text.
 - In a very large library some features read a sample. The Knowledge Atlas draws at most 6,000 passages. The words used to expand a question, and the suggested questions, come from at most 4,000. The extra scan for a stated value reads at most 20,000, so above that it can miss a value. Vector and keyword search read every passage.
 
@@ -53,11 +54,13 @@ These are the things OpenIntelligence can't do, does badly, or hasn't been teste
 
 - The search models are English models, so documents in other languages search less well.
 - Vision's text recognition doesn't read Greek or Hebrew, so a scan in either can't be read.
+- A recording is transcribed as English unless its file name states another language, like "lecture spanish.m4a". From 5.9.1, on a device that isn't set to English, the app picks the language from a short sample of the recording.
 
 **Speed and the background**
 
 - Deep Think and Maximum are slow. A Deep Think question on an 8,410-passage library took 236 and 271 seconds on my iPhone 16 Pro Max, on a 5.8 development build.
-- Getting search ready after an install takes a while. In 5.8 it took 55 to 99 seconds for the search model and 87 to 131 seconds for the reranker, on my iPhone when it was hot. 5.9 starts with a slower version on the CPU, which is ready within a few seconds, and moves to the faster one when it's ready. In one test run, an import started before the search model had loaded failed.
+- Getting search ready after an install takes a while. In 5.8 it took 55 to 99 seconds for the search model and 87 to 131 seconds for the reranker, on my iPhone when it was hot. 5.9 starts with a slower version on the CPU, which is ready within a few seconds, and moves to the faster one when it's ready. In one test run, an import started before the search model had loaded failed. In 5.9 an import waited one second for the model's tokenizer, the part that cuts text into tokens, and from 5.9.1 it waits until that has loaded.
+- Through 5.9, a file added in the first moments after the app opens can have its long passages cut in two, or searched by meaning on their first part only. No text is lost, and keyword search still finds it. From 5.9.1 that doesn't happen to new files. A file 5.9 cut this way stays cut until you delete it and add it again, and Rebuild doesn't mend it.
 - iOS can stop a Deep Think answer left in the background. In my test it stopped after about 35 seconds and went on when I opened the app again.
 - An import summary that takes more than 30 seconds falls back to one made of sentences from the document, so two imports of the same file can differ.
 
@@ -86,6 +89,7 @@ Where the statements above come from. File names are in the released 5.9 code.
 - **The on-device model's name.** On iOS and macOS 27 `SystemLanguageModel.variant` names it: AFM 3 Core, or AFM 3 Core Advanced, the 20B model Apple announced at WWDC26. The SDK has no way to pick one. The app reads the name and shows it, and it doesn't read the `assetIDs` Apple attaches to a response. `[evidence_level: sdk_verified+code_verified, confidence: exact for the installed SDK, evidence_source: FoundationModels.swiftinterface in Xcode 27.0 (27A266a); FoundationModelTokenBudget.swift reportedOnDeviceModelName; a search of the app's Swift for assetIDs (no hits)]`
 - **Reading documents.** `[evidence_level: artifact_derived, confidence: medium, evidence_source: README.md, "Import fidelity" and "What it reads"]`
 - **Sizes.** `[evidence_level: code_verified for the limits, test_verified for the sampling functions (LargeLibraryCostTests, SystemToolsAndScanTests), confidence: high, evidence_source: SemanticChunker.swift maxChunks; DocumentProcessor+Import.swift importsInPieces, tooManyPassages and the 500 MB guard; JSONRecordExtractor.swift maxFileBytes and maxWholeFileBytes; SpeechAnalyzerService.swift and AudioTranscriptionService.swift (7,200 seconds); RAGService+Storage.swift visualizationPassageLimit and suggestedQuestionPoolLimit; QueryEnhancementService.swift vocabularySampleLimit; RAGService+StandardRetrieval.swift specScanLimit]` The Atlas also takes its keyword statistics from a spread sample of about 2,000,000 characters, or up to about 4,000,000 in a library of more than 100 documents (`SQLiteFullTextService+Statistics.swift` statisticsCharacterBudget and statisticsFloorPerDocument).
+- **Recordings, large files and files added right after opening the app.** `[evidence_level: code_verified, confidence: high, evidence_source: SpeechAnalyzerService.swift, RAGService+ImportEnrichment.swift and the callers of waitForTokenizer in the 5.9.1 source and at v5.9.0, read 2026-12-25; not run on a device]`
 - **Languages.** `[evidence_level: code_verified+measured, confidence: high, evidence_source: OCRConfiguration.swift (the scripts Vision reads, measured 2026-10-19); THIRD_PARTY_NOTICES.md (Granite embedding small English R2 and Granite reranker English R2)]`
 - **Private Cloud Compute.** `[evidence_level: user_confirmed for the July 28 run, unverified for the cases listed as untested, confidence: high, evidence_source: owner device testing 2026-07-28, ModelExecutionPlanner.swift, FoundationModelSessionFactory.swift]`
 

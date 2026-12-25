@@ -5,7 +5,7 @@
 //  Which language a recording is read in when its name states none (5.9.1). Through 5.9's working tree an English
 //  lecture on a German iPhone was read in German. The figures are the English model's own, measured on a Mac with
 //  macOS 27.2 on 2026-12-24. Not covered: the samples themselves, which need Speech Recognition allowed and a second
-//  language's model on the device, and how sure any model but the English one is of anything.
+//  language's model on the device, how sure any model but the English one is of anything, and music with singing.
 //
 
 import XCTest
@@ -56,7 +56,6 @@ final class Night591RecordingLanguageTests: XCTestCase {
     func testTheDevicesOwnLanguageWinsWhenNeitherIsClearlySurer() {
         XCTAssertEqual(SpeechAnalyzerService.surerLanguage([("de-DE", 0.85), ("en-US", 0.85)]), "de-DE")
         XCTAssertEqual(SpeechAnalyzerService.surerLanguage([("de-DE", 0.85), ("en-US", 0.90)]), "de-DE")
-        XCTAssertEqual(SpeechAnalyzerService.surerLanguage([("de-DE", 0), ("en-US", 0)]), "de-DE", "a silent sample")
     }
 
     func testTheSurestOfThreeIsChosen() {
@@ -75,13 +74,16 @@ final class Night591RecordingLanguageTests: XCTestCase {
     private static let english: [(language: String, confidence: Float)] = [("de-DE", 0.30), ("en-US", 0.93)]
     private static let silence: [(language: String, confidence: Float)] = [("de-DE", 0), ("en-US", 0)]
 
-    /// The language chosen on a German device from what each sample is heard as, and how many samples were heard.
+    /// The language chosen on a German device from what each sample is heard as, nil for one that couldn't be taken, and
+    /// how many samples were heard.
     @MainActor
     private func chosen(
-        from samples: [[(language: String, confidence: Float)]]
+        from samples: [[(language: String, confidence: Float)]?]
     ) async -> (language: String, samplesHeard: Int) {
         var heard = 0
-        let language = await SpeechAnalyzerService.agreedLanguage(first: "de-DE", samples: samples.count) { index in
+        let language = await SpeechAnalyzerService.agreedLanguage(
+            first: "de-DE", unheard: "en-US", samples: samples.count
+        ) { index in
             heard += 1
             return samples[index]
         }
@@ -109,16 +111,40 @@ final class Night591RecordingLanguageTests: XCTestCase {
         XCTAssertEqual(french.language, "de-DE", "the samples name two languages")
     }
 
+    /// An English recording on a German iPhone with a silence or music at the first sample was read in German.
+    @MainActor
+    func testASampleWithNoSpeechLeavesItToTheOther() async {
+        for quiet in [Self.silence, nil] {
+            let what = quiet == nil ? "not taken" : "silent"
+            let english = await chosen(from: [quiet, Self.english])
+            XCTAssertEqual(english.language, "en-US", "the first sample \(what)")
+            XCTAssertEqual(english.samplesHeard, 2)
+            let englishFirst = await chosen(from: [Self.english, quiet])
+            XCTAssertEqual(englishFirst.language, "en-US", "the second sample \(what)")
+            let german = await chosen(from: [quiet, Self.german])
+            XCTAssertEqual(german.language, "de-DE", "the first sample \(what)")
+        }
+    }
+
+    /// As through 5.9, which read every unmarked recording in English.
+    @MainActor
+    func testWithNoSpeechInAnySampleItIsReadInEnglish() async {
+        for samples in [[Self.silence, Self.silence], [nil, nil], [Self.silence, nil], [Self.silence]] {
+            let language = await chosen(from: samples).language
+            XCTAssertEqual(language, "en-US", "\(samples)")
+        }
+    }
+
     @MainActor
     func testInDoubtTheDevicesLanguageStays() async {
-        for second in [Self.silence, []] {
-            let language = await chosen(from: [Self.english, second]).language
-            XCTAssertEqual(language, "de-DE", "\(second)")
-        }
-        let unheard = await chosen(from: [[], Self.english])
-        XCTAssertEqual(unheard.language, "de-DE")
-        let none = await chosen(from: [])
-        XCTAssertEqual(none.language, "de-DE")
+        let close: [(language: String, confidence: Float)] = [("de-DE", 0.60), ("en-US", 0.62)]
+        let doubtful = await chosen(from: [close, Self.english])
+        XCTAssertEqual(doubtful.language, "de-DE", "speech that neither is clearly surer of")
+        // Empty: the model of a second language isn't here, or gives no confidence, so there's nothing to compare.
+        let alone = await chosen(from: [[], Self.english])
+        XCTAssertEqual(alone.language, "de-DE")
+        let aloneLater = await chosen(from: [Self.english, []])
+        XCTAssertEqual(aloneLater.language, "de-DE")
     }
 
     func testTheSamplesAreFromDifferentPartsOfTheRecording() {

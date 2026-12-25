@@ -21,6 +21,9 @@ final class QuestionsBeingAnswered: ObservableObject {
         if windows[question] != nil { windows[question] = nil }
     }
 
+    /// Whether `window` asked it and is still answering it.
+    func isAnswered(_ question: UUID, in window: UUID) -> Bool { windows[question] == window }
+
     /// Whether another window than `window` is answering it. The window that asked knows by itself, and offers Ask
     /// again at once when its answer is stopped.
     func isAnswered(_ question: UUID, outside window: UUID) -> Bool {

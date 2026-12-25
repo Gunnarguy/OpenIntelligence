@@ -538,7 +538,7 @@ enum VectorDatabaseError: LocalizedError {
         case .searchFailed(let message):
             return "Search failed: \(message)"
         case .filesUnreadable:
-            return "This library's search index couldn't be read. Try again in a moment."
+            return "This library's search index couldn't be read. Try again in a moment. If it keeps happening, the Documents tab offers a rebuild."
         }
     }
 }

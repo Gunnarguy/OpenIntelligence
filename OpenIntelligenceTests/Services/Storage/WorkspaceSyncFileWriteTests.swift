@@ -86,13 +86,18 @@ final class WorkspaceSyncFileWriteTests: XCTestCase {
         let sources = ["meta.json", "vectors.bin", "norms.bin"].map { staged.appendingPathComponent($0) }
         try Data("new meta".utf8).write(to: sources[0])
         try Data("new vectors".utf8).write(to: sources[1])
-        // No staged norms: the store's file is removed, as clearing it did.
+        func texts() throws -> [String] { try destinations.map { try String(contentsOf: $0, encoding: .utf8) } }
 
+        // One of the three isn't there: half a store loads empty, so nothing is written (5.9.1).
+        do {
+            try await WorkspaceSyncService.coordinatedReplaceItems(at: destinations, with: sources)
+            XCTFail("wrote half a store")
+        } catch {}
+        XCTAssertEqual(try texts(), ["old meta", "old vectors", "old norms"])
+
+        try Data("new norms".utf8).write(to: sources[2])
         try await WorkspaceSyncService.coordinatedReplaceItems(at: destinations, with: sources)
-
-        XCTAssertEqual(try String(contentsOf: destinations[0], encoding: .utf8), "new meta")
-        XCTAssertEqual(try String(contentsOf: destinations[1], encoding: .utf8), "new vectors")
-        XCTAssertFalse(FileManager.default.fileExists(atPath: destinations[2].path))
+        XCTAssertEqual(try texts(), ["new meta", "new vectors", "new norms"])
     }
 
     func testAStoreWrittenWhereNoneWasIsMovedIntoPlace() async throws {

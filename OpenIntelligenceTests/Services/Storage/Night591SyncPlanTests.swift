@@ -4,7 +4,7 @@
 //
 //  The plan and iCloud Sync (5.9.1): the guide library takes no room, more libraries in iCloud than fit don't stop the
 //  rest, a plan that ends and comes back puts sync back, and a device where nothing syncs finds what iCloud has. Runs
-//  over temporary folders (`Night591SyncTestCase`). Not covered: StoreKit, and the pass a returning plan starts.
+//  over temporary folders (`Night591SyncTestCase`). Not covered: StoreKit.
 //
 
 import XCTest
@@ -78,6 +78,7 @@ final class Night591SyncPlanTests: Night591SyncTestCase {
         XCTAssertEqual(queue?.items.map(\.id), [waiting.id], "the import waiting for another device")
     }
 
+    /// One that was moved off iCloud and is listed there again is found too: a device on 5.9 put it back.
     func testADeviceWhereNothingSyncsFindsWhatItLacks() async throws {
         let phone = try device("phone")
         let here = made("Here", .localOnly, at: 1)
@@ -93,13 +94,18 @@ final class Night591SyncPlanTests: Night591SyncTestCase {
 
         let found = await phone.service.librariesOnlyInICloud(localRoot: phone.root, sharedRoot: iCloud)
 
-        XCTAssertEqual(found?.map(\.name), ["Older", "Missing"])
+        XCTAssertEqual(found?.map(\.name), ["Older", "Missing", "Moved off"])
         XCTAssertEqual(try FileManager.default.subpathsOfDirectory(atPath: root.path).sorted(), before, "looking wrote something")
     }
 
-    func testAnEmptyICloudHasNothingToOfferAndADamagedListIsNoAnswer() async throws {
+    /// On a new device the list can still be on its way, so a missing one is asked for again.
+    func testAnEmptyListIsAnAnswerAndAMissingOrDamagedOneIsNot() async throws {
         let phone = try device("phone")
         try write([made("Here", .localOnly, at: 1)], "containers.json", to: phone.root)
+        let missing = await phone.service.librariesOnlyInICloud(localRoot: phone.root, sharedRoot: iCloud)
+        XCTAssertNil(missing)
+
+        try write([KnowledgeContainer](), "containers.json", to: iCloud)
         let nothing = await phone.service.librariesOnlyInICloud(localRoot: phone.root, sharedRoot: iCloud)
         XCTAssertEqual(nothing, [])
 
@@ -204,6 +210,13 @@ final class Night591SyncPlanTests: Night591SyncTestCase {
             try service.resumePausedLibraries(libraries(on: phone.root), localRoot: phone.root).map(\.name), ["Synced"])
         try await sync(phone)
         _ = try service.resumePausedLibraries(libraries(on: phone.root), localRoot: phone.root)
+        XCTAssertEqual(
+            service.savedIds(WorkspaceSyncService.pausedLibraryIdsDefaultsKey), [synced.id.uuidString],
+            "the app's own list can still say Local Only and be saved")
+
+        // The app's list has taken the mode (`takeModesSetBySync`).
+        phone.defaults.removeObject(forKey: WorkspaceSyncService.modesSetBySyncDefaultsKey)
+        _ = try service.resumePausedLibraries(libraries(on: phone.root), localRoot: phone.root)
         XCTAssertEqual(service.savedIds(WorkspaceSyncService.pausedLibraryIdsDefaultsKey), [], "a whole pass has synced it")
 
         // From here Local Only is what a person chose.
@@ -239,7 +252,7 @@ final class Night591SyncPlanTests: Night591SyncTestCase {
 
         let found = try await sync(phone)
 
-        XCTAssertEqual(found.movedOffElsewhere, ["Synced"])
+        XCTAssertEqual(found.movedOffElsewhere.map(\.name), ["Synced"])
         XCTAssertEqual(library("Synced", on: phone.root)?.syncMode, .localOnly)
         XCTAssertEqual(filenames(on: phone.root), ["paper.txt"])
         XCTAssertFalse(service.savedIds(WorkspaceSyncService.pausedLibraryIdsDefaultsKey).contains(synced.id.uuidString))
@@ -250,17 +263,35 @@ final class Night591SyncPlanTests: Night591SyncTestCase {
     func testANoticeStaysUntilItIsAnsweredAndTheReturnReplacesTheLapse() throws {
         let phone = try device("phone")
         let service = phone.service
+        let a = ICloudLibrary(id: UUID(), name: "A")
         let paused = WorkspaceSyncService.pausedMessage(["A"])
-        service.noteSync(paused)
-        service.noteSync(paused)
+        service.noteSync(.paused, [a])
+        service.noteSync(.paused, [a])
         XCTAssertEqual(service.syncNotice, paused)
         XCTAssertEqual(phone.service.syncNotice, paused, "gone at the next launch")
 
-        let resumed = WorkspaceSyncService.resumedMessage(["A"])
-        service.noteSync(resumed, insteadOf: paused)
-        XCTAssertEqual(service.syncNotice, resumed)
+        service.noteSync(.resumed, [a])
+        XCTAssertEqual(service.syncNotice, WorkspaceSyncService.resumedMessage(["A"]))
         service.dismissSyncNotice()
         XCTAssertNil(phone.service.syncNotice)
+        service.noteSync(.resumed, [a])
+        XCTAssertNil(service.syncNotice, "answered, and said again")
+    }
+
+    /// The line follows a new name, and goes when the library does or a person sets its mode.
+    func testANoticeFollowsItsLibrary() throws {
+        let service = try device("phone").service
+        var library = made("A", .localOnly, at: 1)
+        let second = made("B", .localOnly, at: 2)
+        service.noteSync(.paused, WorkspaceSyncService.named([library, second]))
+        library.name = "New name"
+
+        service.refreshNotices(with: [library, second])
+        XCTAssertEqual(service.syncNotice, WorkspaceSyncService.pausedMessage(["New name", "B"]))
+        service.noteSyncModeChosen(.localOnly, for: second.id)
+        XCTAssertEqual(service.syncNotice, WorkspaceSyncService.pausedMessage(["New name"]))
+        service.refreshNotices(with: [second])
+        XCTAssertNil(service.syncNotice)
     }
 
     func testLibrariesLeftInICloudAreNamedOnce() throws {

@@ -56,13 +56,16 @@ final class Night591FactCheckListTests: XCTestCase {
         XCTAssertTrue(checked.gapsBesideFactCheck.contains("One gap."), "another gap stays")
     }
 
+    private func claim(
+        _ text: String, _ verdict: StructuredAnswer.Claim.VerificationVerdict
+    ) -> StructuredAnswer.Claim {
+        StructuredAnswer.Claim(
+            claim: text, evidenceIds: ["a"], confidence: 0.4, isExtracted: false, verificationVerdict: verdict,
+            verificationDetails: nil)
+    }
+
     /// The other lines a claim can get, for its evidence and its citation, name it a second time too.
     func testEveryLineAboutAnUnsupportedClaimIsLeftOutBesideFactCheck() {
-        func claim(_ text: String, _ verdict: StructuredAnswer.Claim.VerificationVerdict) -> StructuredAnswer.Claim {
-            StructuredAnswer.Claim(
-                claim: text, evidenceIds: ["a"], confidence: 0.4, isExtracted: false, verificationVerdict: verdict,
-                verificationDetails: nil)
-        }
         let checked = StructuredAnswer(
             refuse: false, answerType: .investigate, answer: "\(warranty) \(shipping)",
             claims: [claim(warranty, .supported), claim(shipping, .unsupported)], evidence: [],
@@ -75,6 +78,58 @@ final class Night591FactCheckListTests: XCTestCase {
         XCTAssertEqual(checked.missing.count, 6, "the SDK's warnings keep them")
     }
 
+    /// Two claims that begin alike give the same cut line, and one of them has support. The line may be about that one.
+    func testALineAnotherClaimGivesTooIsKept() {
+        let start = "The tenant pays the landlord a late fee of fifty dollars for each week that the rent"
+        let supported = start + " is overdue."
+        let unsupported = start + " is overdue, and the landlord may also change the locks."
+        XCTAssertEqual(
+            StructuredAnswer.missingCitationGap(supported), StructuredAnswer.missingCitationGap(unsupported),
+            "the two lines have to be alike for this to test anything")
+        func gaps(_ claims: [StructuredAnswer.Claim]) -> [String] {
+            StructuredAnswer(
+                refuse: false, answerType: .investigate, answer: claims.map(\.claim).joined(separator: " "),
+                claims: claims, evidence: [], missing: [StructuredAnswer.missingCitationGap(supported)],
+                debug: answer([(warranty, .supported)]).debug
+            ).gapsBesideFactCheck
+        }
+        XCTAssertEqual(
+            gaps([claim(supported, .supported), claim(unsupported, .unsupported)]),
+            [StructuredAnswer.missingCitationGap(supported)])
+        XCTAssertEqual(gaps([claim(unsupported, .unsupported)]), [])
+    }
+
+    /// Details shows three claims. With four, the one with no support was the one cut off, and nothing else named it.
+    func testDetailsListsAClaimWithNoSupportFirst() {
+        let four = [
+            claim(warranty, .supported), claim(returns, .supported), claim("Repairs take ten days.", .partial),
+            claim(shipping, .unsupported),
+        ]
+        let listed = ChatResponseDetailsView.listedClaims(four)
+        XCTAssertEqual(listed.map(\.claim.claim), [shipping, warranty, returns])
+        XCTAssertEqual(listed.map(\.number), [4, 1, 2], "each keeps its place in the answer's list")
+
+        let checked = StructuredAnswer(
+            refuse: false, answerType: .investigate, answer: four.map(\.claim).joined(separator: " "), claims: four,
+            evidence: [], missing: [StructuredAnswer.unsupportedClaimGap(shipping)],
+            debug: answer([(warranty, .supported)]).debug)
+        XCTAssertEqual(checked.gapsBesideFactCheck, [])
+        XCTAssertEqual(ChatResponseDetailsView.gapCount(checked), 1, "a green 0 stood over a claim with no support")
+
+        let unsupported = (1...5).map { claim("Claim number \($0).", .unsupported) }
+        XCTAssertEqual(ChatResponseDetailsView.listedClaims(unsupported).count, 5, "every one is named")
+        XCTAssertEqual(ChatResponseDetailsView.listedClaims(Array(four.prefix(2))).map(\.number), [1, 2])
+    }
+
+    /// A refusal can quote the draft it withholds. A gap whose words are somewhere in it is still a gap.
+    func testAGapWhoseWordsAreInTheQuotedDraftIsKept() {
+        let reason = "I couldn't verify this draft:\n- The payment date is the first of the month [S1].\n- Rent is $900 [S2]."
+        let refusal = StructuredAnswer.refusal(
+            reason: RAGService.refusalText(reason: reason, gatingDecision: "verification_gates_failed"),
+            missing: [reason, "Payment date"])
+        XCTAssertEqual(refusal.gapsBesideFactCheck, ["Payment date"], "the reason's own lines are shown once")
+    }
+
     /// A refusal's text gives its reason, so Information Gaps doesn't give it again.
     func testARefusalsReasonIsShownOnce() {
         let reason = "This library has no documents yet."
@@ -84,6 +139,32 @@ final class Night591FactCheckListTests: XCTestCase {
         XCTAssertTrue(refusal.refuse)
         XCTAssertEqual(refusal.gapsBesideFactCheck, ["Another gap."])
         XCTAssertTrue(refusal.missing.contains(reason))
+    }
+
+    /// The checks passed, one claim got no verdict and the other isn't in the passages. Through 5.9 the second was left off
+    /// the list and the answer read Verified. It's listed now, and with no supported claim the answer reads Unverified.
+    func testAnAnswerWhoseOnlyVerdictIsNotFoundReadsUnverified() {
+        let checked = StructuredAnswer.from(
+            response: "- \(warranty)\n- \(shipping)", retrievedChunks: [chunk("\(warranty) \(returns)")],
+            answerIntent: .investigate,
+            verificationResult: RAGVerificationResult(
+                passed: true, gateResults: [],
+                claimResults: [
+                    RAGVerificationResult.ClaimResult(
+                        claim: shipping, verdict: .unsupported, confidence: 0.2, details: "", citations: [],
+                        resolvedEvidenceIds: [])
+                ],
+                overallConfidence: 0.8, shouldAbstain: false, abstainReason: nil))
+        XCTAssertFalse(checked.refuse)
+        XCTAssertEqual(checked.claims.map(\.verificationVerdict), [nil, .unsupported])
+        XCTAssertEqual(
+            VerificationOutcome.from(gatingDecision: "verified:80%", claims: checked.claims), .notSupported)
+        // What 5.9 kept of the list, and one supported claim, both leave the badge as the checks had it.
+        XCTAssertEqual(
+            VerificationOutcome.from(gatingDecision: "verified:80%", claims: [checked.claims[0]]), .supported)
+        XCTAssertEqual(
+            VerificationOutcome.from(
+                gatingDecision: "verified:80%", claims: checked.claims + [claim(returns, .supported)]), .supported)
     }
 
     func testAnUnsupportedClaimShowsNoEvidenceCount() {

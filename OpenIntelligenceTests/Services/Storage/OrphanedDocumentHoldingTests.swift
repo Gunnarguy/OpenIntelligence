@@ -47,20 +47,49 @@ final class OrphanedDocumentHoldingTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: second.path))
     }
 
+    /// Looks once a day from `first` to `last`, counted from `start`, and returns how many files each look deleted.
+    private func purgeDaily(_ days: ClosedRange<Int>, from start: Date, _ lists: URL) -> [Int] {
+        days.map {
+            WorkspaceSyncService.purgeOrphanedDocumentFiles(
+                localRoot: root, now: start.addingTimeInterval(TimeInterval($0) * 86_400), unreadableLists: lists)
+        }
+    }
+
     func testAHeldFileIsDeletedOnlyAfterThirtyDays() throws {
         let movedAt = Date(timeIntervalSince1970: 1_800_000_000)
         let held = try XCTUnwrap(
             WorkspaceSyncService.moveOrphanedDocumentFile(try importedFile("B.pdf"), localRoot: root, now: movedAt))
         // Not the app's own folder of kept lists, where one kept list stops every clean-up.
         let lists = root.appendingPathComponent("UnreadableLists")
-        XCTAssertEqual(
-            WorkspaceSyncService.purgeOrphanedDocumentFiles(
-                localRoot: root, now: movedAt.addingTimeInterval(29 * 86_400), unreadableLists: lists), 0)
+        XCTAssertEqual(purgeDaily(0...30, from: movedAt, lists).reduce(0, +), 0)
         XCTAssertTrue(FileManager.default.fileExists(atPath: held.path))
-        XCTAssertEqual(
-            WorkspaceSyncService.purgeOrphanedDocumentFiles(
-                localRoot: root, now: movedAt.addingTimeInterval(31 * 86_400), unreadableLists: lists), 1)
+        XCTAssertEqual(purgeDaily(31...31, from: movedAt, lists), [1])
         XCTAssertFalse(FileManager.default.fileExists(atPath: held.path))
+    }
+
+    /// Through 5.9 a clock set more than 30 days ahead deleted every held original at the next pass (5.9.1).
+    func testAClockSetAheadDeletesNothing() throws {
+        let movedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let held = try XCTUnwrap(
+            WorkspaceSyncService.moveOrphanedDocumentFile(try importedFile("D.pdf"), localRoot: root, now: movedAt))
+        let lists = root.appendingPathComponent("UnreadableLists")
+        XCTAssertEqual(purgeDaily(0...2, from: movedAt, lists).reduce(0, +), 0)
+
+        let ahead = movedAt.addingTimeInterval(400 * 86_400)
+        XCTAssertEqual(purgeDaily(0...3, from: ahead, lists), [0, 0, 0, 0])
+        // Put right again, and the app closed for a year.
+        XCTAssertEqual(purgeDaily(3...4, from: movedAt, lists), [0, 0])
+        XCTAssertEqual(purgeDaily(365...366, from: movedAt, lists), [0, 0])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: held.path))
+    }
+
+    /// The first look after an update has counted nothing yet, whatever the file's date says.
+    func testTheFirstLookDeletesNothing() throws {
+        let movedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let held = try XCTUnwrap(
+            WorkspaceSyncService.moveOrphanedDocumentFile(try importedFile("E.pdf"), localRoot: root, now: movedAt))
+        XCTAssertEqual(purgeDaily(90...90, from: movedAt, root.appendingPathComponent("UnreadableLists")), [0])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: held.path))
     }
 
     /// A file set aside may belong to a document in a list that couldn't be read in full (found 2026-12-24).
@@ -80,8 +109,9 @@ final class OrphanedDocumentHoldingTests: XCTestCase {
             XCTAssertTrue(FileManager.default.fileExists(atPath: held.path))
             try FileManager.default.removeItem(at: lists)
         }
-        XCTAssertEqual(
-            WorkspaceSyncService.purgeOrphanedDocumentFiles(localRoot: root, now: later, unreadableLists: lists), 1)
+        // Its days begin to count once no list is kept.
+        XCTAssertEqual(purgeDaily(0...30, from: later, lists).reduce(0, +), 0)
+        XCTAssertEqual(purgeDaily(31...31, from: later, lists), [1])
     }
 
     func testPurgingWithNoHoldingFolderDoesNothing() {

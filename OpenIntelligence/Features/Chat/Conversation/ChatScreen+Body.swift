@@ -403,6 +403,15 @@ extension ChatScreen {
                 // the question and "This answer didn't finish." Only before anything is asked in this run, so an
                 // answer still running here is never asked twice, and never Maximum, which would spend a metered run
                 // nobody asked for (or, at the limit, open its dialog and drop the question; refuting review).
+                let pendingThread = PendingAnswerStore.current?.threadId
+                if !PendingAnswerStore.askedThisLaunch, !isProcessing,
+                    let question = PendingAnswerStore.unsavedQuestion(
+                        PendingAnswerStore.current, among: messages.map(\.id), threadId: openThreadId,
+                        containerId: activeId),
+                    pendingThread.map({ !ragService.threadStore.isDeleted($0, in: activeId) }) ?? true
+                {
+                    messages.append(question)
+                }
                 if !PendingAnswerStore.askedThisLaunch, !isProcessing,
                     let pending = PendingAnswerStore.resumable(
                         PendingAnswerStore.current, lastMessageId: messages.last?.id,
@@ -415,14 +424,13 @@ extension ChatScreen {
                         "answer.restoredWritten",
                         ["mode": pending.mode, "chars": "\(written.count)",
                             "ageSeconds": "\(Int(Date().timeIntervalSince(pending.askedAt)))"])
-                    var restored = ChatMessage(
-                        role: .assistant,
-                        content: written
-                            + "\n\n*(Saved before its sources were checked: iOS closed the app in the background. "
-                            + "Ask again for the checked answer with its sources.)*")
+                    var restored = ChatMessage(role: .assistant, content: written + pending.restoredNote)
                     restored.containerId = activeId
                     appendAndPersistMessage(restored, for: activeId)
-                    PendingAnswerStore.clear()
+                    PendingAnswerStore.finish(
+                        question: pending.messageId, answer: written, message: restored.id, threadId: openThreadId,
+                        isSaved: ragService.isSaved(restored.id))
+                    Self.countRestoredMaximumRun(pending, in: entitlementStore)
                 } else if !PendingAnswerStore.askedThisLaunch, !isProcessing, effectiveQualityMode.canonical != .maximum,
                     let pending = PendingAnswerStore.resumable(
                         PendingAnswerStore.current, lastMessageId: messages.last?.id,
@@ -693,18 +701,7 @@ extension ChatScreen {
                         document: scene.document, pageNumber: scene.page, passage: scene.passage, chunk: scene.chunk)
                 }
             #endif
-            .sheet(item: $activeCloudConsent) { record in
-                CloudConsentPromptView(record: record) { decision in
-                    Task { await ragService.resolveCloudConsent(decision: decision) }
-                }
-                .interactiveDismissDisabled(true)
-                #if os(iOS)
-                    .presentationDetents([.height(580), .large])
-                    .presentationDragIndicator(.hidden)
-                    .presentationCornerRadius(DSCorners.sheet)
-                    .presentationBackground(.ultraThinMaterial)
-                #endif
-            }
+            .cloudConsentSheet(for: activeCloudConsent, engine: ragService)
             .confirmationDialog(
                 "Maximum mode limit reached",
                 isPresented: $showMaximumModeLimitDialog,

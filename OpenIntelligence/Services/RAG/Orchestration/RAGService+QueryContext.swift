@@ -1351,7 +1351,7 @@ extension RAGService {
                 for kw in queryKeywords {
                     var count = 0
                     for c in contextCandidates {
-                        let text = c.chunk.contextText.lowercased()
+                        let text = KeywordText.plainDigits(c.chunk.contextText).lowercased()
                         if text.contains(kw) { count += 1 }
                     }
                     freq[kw] = count

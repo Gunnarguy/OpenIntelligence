@@ -10,6 +10,20 @@ import StoreKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension WorkspaceSyncService {
+    /// Reads the libraries and the documents again after a sync. While an import holds that back, only the sync modes
+    /// the sync set are taken.
+    func reload(_ libraries: ContainerService, _ ragService: RAGService) {
+        guard !ragService.importHoldsBackReload else {
+            takeModesSetBySync(into: libraries)
+            return
+        }
+        libraries.reloadFromDisk()
+        takeModesSetBySync(into: libraries)
+        ragService.reloadWorkspaceData()
+    }
+}
+
 extension DocumentLibraryView {
     @ViewBuilder
     var sharedWorkspaceBanner: some View {
@@ -185,10 +199,24 @@ extension DocumentLibraryView {
                         .clipShape(Capsule())
                 }
 
-                if let detail = compactSharedWorkspaceDetail {
+                // What the person's last action did comes first, and what sync waits for under it.
+                let result = sharedWorkspaceResult
+                if let result {
+                    Text(result)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                let problem = compactSharedWorkspaceProblem
+                if let problem, problem != result {
+                    Text(problem)
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if result == nil, let detail = compactSharedWorkspaceDetail {
                     Text(detail)
                         .font(.caption2)
-                        .foregroundStyle(compactSharedWorkspaceDetailColor)
+                        .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -229,7 +257,7 @@ extension DocumentLibraryView {
                     syncCardButton("Not Now") { workspaceSyncService.declineFoundLibraries() }
                         .buttonStyle(.bordered)
                 }
-                .disabled(isRefreshingSharedWorkspace)
+                .disabled(isRefreshingSharedWorkspace || workspaceSyncService.isAddingLibraries)
             }
         }
     }
@@ -276,11 +304,24 @@ extension DocumentLibraryView {
             || hasConfiguredICloudLibraries
             || workspaceSyncService.syncCompatibilityMessage != nil
             || workspaceSyncService.lastErrorMessage != nil
-            || sharedWorkspaceRefreshMessage != nil
+            || sharedWorkspaceResult != nil
+    }
+
+    /// What the person asked for and is running, or how the last of it went while that is still so.
+    private var sharedWorkspaceResult: String? {
+        if let moving = workspaceSyncService.libraryMovingOffICloud { return WorkspaceSyncService.movingMessage(moving.name) }
+        if workspaceSyncService.isAddingLibraries { return WorkspaceSyncService.addingMessage }
+        guard let message = sharedWorkspaceRefreshMessage else { return nil }
+        if message.contains("is now Local Only"), let library = libraryMovedOffICloud,
+            containerService.containers.first(where: { $0.id == library })?.syncMode != .localOnly
+        {
+            return nil
+        }
+        return message
     }
 
     private var isDisplayingLocalTransitionMessage: Bool {
-        sharedWorkspaceRefreshMessage?.contains("is now Local Only") == true
+        sharedWorkspaceResult?.contains("is now Local Only") == true
     }
 
     private var compactSharedWorkspaceBannerTitle: String {
@@ -323,19 +364,11 @@ extension DocumentLibraryView {
         return "No iCloud libraries configured"
     }
 
+    private var compactSharedWorkspaceProblem: String? {
+        workspaceSyncService.syncCompatibilityMessage ?? workspaceSyncService.lastErrorMessage
+    }
+
     private var compactSharedWorkspaceDetail: String? {
-        if let compatibilityMessage = workspaceSyncService.syncCompatibilityMessage {
-            return compatibilityMessage
-        }
-
-        if let lastErrorMessage = workspaceSyncService.lastErrorMessage {
-            return lastErrorMessage
-        }
-
-        if let sharedWorkspaceRefreshMessage {
-            return sharedWorkspaceRefreshMessage
-        }
-
         if let syncActivitySummary {
             return syncActivitySummary
         }
@@ -345,14 +378,6 @@ extension DocumentLibraryView {
         }
 
         return nil
-    }
-
-    private var compactSharedWorkspaceDetailColor: Color {
-        if workspaceSyncService.syncCompatibilityMessage != nil || workspaceSyncService.lastErrorMessage != nil {
-            return .orange
-        }
-
-        return .secondary
     }
 
     private var sharedWorkspaceModeLabel: String {

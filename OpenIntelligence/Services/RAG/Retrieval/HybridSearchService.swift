@@ -108,7 +108,7 @@ struct BM25Scorer {
     }
 
     func tokenize(_ text: String) -> [String] {
-        let normalized = text.lowercased()
+        let normalized = KeywordText.plainDigits(text, footnotes: false).lowercased()
         let tokenizer = NLTokenizer(unit: .word)
         tokenizer.string = normalized
 
@@ -426,10 +426,10 @@ class HybridSearchService {
         let decayCeiling = 0.50  // hit rate at which boost reaches zero
         let totalChunks = Double(results.count)
         var discriminativeKeywords: [(keyword: String, scaleFactor: Double)] = []
-        let comparable = Self.comparableText(for: queryKeywords)
+        let passages = Self.searchedTexts(of: results.map(\.chunk.content), for: queryKeywords)
 
         for keyword in queryKeywords {
-            let hitCount = results.filter { comparable($0.chunk.content).contains(keyword) }.count
+            let hitCount = passages.count { $0.contains(keyword) }
             let hitRate = Double(hitCount) / totalChunks
             let scaleFactor = max(0.0, 1.0 - (hitRate / decayCeiling))
             if scaleFactor > 0.0 {
@@ -447,11 +447,11 @@ class HybridSearchService {
         var boostedResults: [RetrievedChunk] = []
         var boostedCount = 0
 
-        for result in results {
-            let contentLower = comparable(result.chunk.content)
+        for (result, passage) in zip(results, passages) {
             var weightedMatchScore = 0.0
 
             for (keyword, scaleFactor) in discriminativeKeywords {
+                let contentLower = passage.text(for: keyword)
                 if contentLower.contains(keyword) {
                     weightedMatchScore += 1.0 * scaleFactor
                     // Extra for exact word boundary matches
@@ -709,11 +709,10 @@ class HybridSearchService {
         return important
     }
 
-    /// How a passage is read when a question's words are looked for in it: in lowercase, and with small digits as plain
-    /// ones where a word can have them, so CO2 is found in "CO₂" (5.9.1).
-    private static func comparableText(for words: some Sequence<String>) -> (String) -> String {
-        let readsSmallDigits = words.contains(where: KeywordText.canHaveSmallDigits)
-        return { readsSmallDigits ? KeywordText.plainDigits($0.lowercased()) : $0.lowercased() }
+    /// Passages as a question's words are looked for in them (5.9.1). Their small digits are read only for a word with one.
+    private static func searchedTexts(of passages: [String], for words: some Sequence<String>) -> [KeywordText.SearchedText] {
+        let readsSmallDigits = words.contains(where: KeywordText.hasDigit)
+        return passages.map { KeywordText.SearchedText($0, readsSmallDigits: readsSmallDigits) }
     }
 
     /// Determines whether lexical recall should run and how many candidates to fetch.
@@ -753,13 +752,17 @@ class HybridSearchService {
         cachedChunks: [DocumentChunk]? = nil,
         isOverviewQuery: Bool = false
     ) async throws -> [RetrievedChunk] {
-        let queryLower = KeywordText.plainDigits(query.lowercased())
-        let queryTerms = tokenize(queryLower).filter(KeywordText.isLongEnough)
+        let queryLower = KeywordText.plainDigits(query).lowercased()
+        let queryWords = tokenize(queryLower)
+        let queryTerms = queryWords.filter(KeywordText.isLongEnough)
         guard !queryTerms.isEmpty, maxCandidates > 0 else { return [] }
 
-        let comparable = Self.comparableText(for: queryTerms)
         let digitTerms = queryLower.split(whereSeparator: { !$0.isNumber }).map(String.init)
         let requiresDigits = !digitTerms.isEmpty
+        // A passage with only CO₂ has the question's CO2 and no number 2 (5.9.1). Ca(OH)2 is one word between spaces.
+        let formulas = Set(
+            queryWords + queryLower.split(whereSeparator: \.isWhitespace).map { $0.trimmingCharacters(in: .punctuationCharacters) }
+        ).filter(KeywordText.canHaveSmallDigits)
         let queryNorm = computeNorm(embedding)
 
         // Use cached chunks if provided, otherwise fetch (avoids repeated allChunks calls)
@@ -779,12 +782,13 @@ class HybridSearchService {
         for chunk in allChunks {
             if matched.count >= maxCandidates { break }
 
-            let contentLower = comparable(chunk.content)
+            let passage = KeywordText.SearchedText(chunk.content, readsSmallDigits: requiresDigits)
             if requiresDigits {
-                let hasDigitMatch = digitTerms.contains(where: { contentLower.contains($0) })
+                let hasDigitMatch =
+                    digitTerms.contains(where: passage.contains) || formulas.contains(where: passage.containsFormula)
                 if !hasDigitMatch { continue }
             }
-            guard queryTerms.contains(where: { contentLower.contains($0) }) else { continue }
+            guard queryTerms.contains(where: passage.contains) else { continue }
             matched.append(chunk)
         }
         guard !matched.isEmpty else { return [] }
@@ -972,7 +976,7 @@ class HybridSearchService {
         let terms = Set(
             (tokenize(KeywordText.plainDigits(query)) + tokenize(KeywordText.plainDigits(boostQuery)))
                 .filter(KeywordText.isLongEnough))
-        let comparable = Self.comparableText(for: terms)
+        let readsSmallDigits = terms.contains(where: KeywordText.hasDigit)
         var comparedByVector = 0
         var scored: [RetrievedChunk] = []
         scored.reserveCapacity(candidates.count)
@@ -987,8 +991,8 @@ class HybridSearchService {
             }
             var keyword: Float = 0
             if !terms.isEmpty {
-                let content = comparable(chunk.content)
-                keyword = Float(terms.reduce(0) { $0 + (content.contains($1) ? 1 : 0) }) / Float(terms.count)
+                let passage = KeywordText.SearchedText(chunk.content, readsSmallDigits: readsSmallDigits)
+                keyword = Float(terms.count(where: passage.contains)) / Float(terms.count)
             }
             scored.append(
                 RetrievedChunk(

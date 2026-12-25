@@ -5,6 +5,33 @@
 
 import AppIntents
 import Foundation
+#if os(iOS)
+    import UIKit
+#endif
+
+/// A document's file is handed to another app or action only while the iPhone or iPad is unlocked (5.9.1). The actions
+/// here that return document text ask for the unlock themselves, and passages and answers come only from those. The Find
+/// actions can't ask: the system makes them from the queries below, and a query has no policy in the 27.0 and 27.2 SDKs
+/// (`AppEntity` gets one in 27.3, Apple's documentation, read 2026-12-25). So on a locked device they still return names,
+/// which Siri needs to know which document is meant, and nothing of what a document says. A Mac's files aren't locked
+/// this way.
+@MainActor
+enum DocumentHandover {
+    /// Whether the device is unlocked. Tests set their own.
+    static var isUnlocked: @MainActor () -> Bool = {
+        #if os(iOS)
+            return UIApplication.shared.isProtectedDataAvailable
+        #else
+            return true
+        #endif
+    }
+
+    static func check() throws {
+        guard isUnlocked() else {
+            throw OIIntentError("Unlock this device first. Your documents stay here while it's locked.")
+        }
+    }
+}
 
 /// Reads documents and libraries from the files the app keeps them in, so a shortcut can list and
 /// pick them without the app's engine being built.
@@ -69,8 +96,10 @@ struct OIDocumentEntityQuery: EntityQuery, EntityStringQuery, EnumerableEntityQu
         )
     }
 
-    /// Where a document's file is stored. The entity carries no path, so this reads the record again.
-    static func storedFileURL(for id: UUID) throws -> URL {
+    /// Where a document's file is stored, for handing it over: it refuses while the device is locked. The entity carries
+    /// no path, so this reads the record again.
+    static func storedFileURL(for id: UUID) async throws -> URL {
+        try await DocumentHandover.check()
         guard let document = loadDocumentRecords().first(where: { $0.id == id }) else {
             throw CocoaError(.fileNoSuchFile)
         }
@@ -82,14 +111,16 @@ struct OIDocumentEntityQuery: EntityQuery, EntityStringQuery, EnumerableEntityQu
     }
 
     /// Every stored document record, read from the documents file, but those whose deletion is waiting out its
-    /// undo seconds (5.7, `PendingDocumentRemovalLedger`): they are out of the app's list, so not offered here.
+    /// undo seconds (5.7, `PendingDocumentRemovalLedger`): they are out of the app's list, so not offered here. A record
+    /// this version can't read is left out alone (`UnreadableList`). Through 5.9 one hid every document from Siri,
+    /// Shortcuts and Spotlight.
     static func loadDocumentRecords() -> [Document] {
         let url = AppSupportPaths.documentsMetadataURL()
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
         do {
             let data = try Data(contentsOf: url)
             let pending = PendingDocumentRemovalLedger.allIds()
-            return try JSONDecoder().decode([Document].self, from: data).filter { !pending.contains($0.id) }
+            return try UnreadableList.entries(Document.self, in: data, of: url).filter { !pending.contains($0.id) }
         } catch {
             return []
         }
@@ -153,7 +184,7 @@ struct OILibraryEntityQuery: EntityQuery, EntityStringQuery, EnumerableEntityQue
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
         do {
             let data = try Data(contentsOf: url)
-            return try JSONDecoder().decode([KnowledgeContainer].self, from: data)
+            return try UnreadableList.entries(ofList: [KnowledgeContainer].self, in: data, of: url)
         } catch {
             return []
         }

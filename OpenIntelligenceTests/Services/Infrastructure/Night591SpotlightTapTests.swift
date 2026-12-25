@@ -16,16 +16,26 @@ import XCTest
 
 @testable import OpenIntelligence
 
+extension XCTestCase {
+    /// On a Mac the suite runs in the person's own container.
+    func skipWhereTheLibraryIsAPersons() throws {
+        #if os(macOS)
+            throw XCTSkip("on a Mac the suite runs in the person's own container")
+        #endif
+    }
+}
+
 @MainActor
 final class Night591SpotlightTapTests: XCTestCase {
-    /// Whether an entry names a document or a library as its app item: by the system's own property, or in what the entry
-    /// archives.
+    /// Whether an entry names a document or a library as its app item, read from what the entry archives. A Mac on 27
+    /// archives the type's name as UTF-8 and the iOS 27 Simulator as UTF-16, so both are looked for (measured
+    /// 2026-12-25). `relatedAppEntityIdentifier` isn't asked: it read back nil on both, even right after it was set.
     private func carriesAnAppItem(_ item: CSSearchableItem) throws -> Bool {
-        if #available(iOS 27.0, macOS 27.0, *) {
-            if item.relatedAppEntityIdentifier != nil || item.attributeSet.relatedAppEntityIdentifier != nil { return true }
-        }
         let archived = try NSKeyedArchiver.archivedData(withRootObject: item, requiringSecureCoding: true)
-        return ["OIDocumentEntity", "OILibraryEntity"].contains { archived.range(of: Data($0.utf8)) != nil }
+        return try ["OIDocumentEntity", "OILibraryEntity"].contains { name in
+            let utf16 = try XCTUnwrap(name.data(using: .utf16LittleEndian))
+            return archived.range(of: Data(name.utf8)) != nil || archived.range(of: utf16) != nil
+        }
     }
 
     func testADocumentsEntryLeavesTheTapToTheApp() throws {
@@ -55,6 +65,7 @@ final class Night591SpotlightTapTests: XCTestCase {
 
     /// A document of more than 2,000 passages had no first lines after a re-index, so Spotlight found it by name only.
     func testALongDocumentsFirstLinesAreReadWithoutTheRest() async throws {
+        try skipWhereTheLibraryIsAPersons()
         let index = SQLiteFullTextService.shared
         let document = UUID()
         let start = "Bail résidentiel, 住宅租賃契約. The larkspur deposit is 500 dollars. "
@@ -70,6 +81,7 @@ final class Night591SpotlightTapTests: XCTestCase {
 
     /// The entries 5.7 to 5.9 made are on people's devices with the app item in them.
     func testEntriesMadeBeforeAreWrittenAgainOnce() throws {
+        try skipWhereTheLibraryIsAPersons()
         let suite = "Night591SpotlightTapTests"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defaults.removePersistentDomain(forName: suite)

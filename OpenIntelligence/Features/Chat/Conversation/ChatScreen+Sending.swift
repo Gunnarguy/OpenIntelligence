@@ -292,7 +292,7 @@ extension ChatScreen {
         // The composer takes a question while the previous answer is only being checked. That
         // answer is finished first, so it keeps its sources and lands above the new question;
         // cancelling it, which is what this path used to do mid-answer, would discard both.
-        if isCheckingFinishedAnswer, let finishing = currentQueryTask {
+        if isAnswerTextComplete, let finishing = currentQueryTask {
             // One question waits at a time. A second send used to queue a second question, which
             // then cancelled the first on arrival, and the first never got an answer.
             guard questionAfterCheck == nil else { return true }
@@ -369,8 +369,10 @@ extension ChatScreen {
         questionsBeingAnswered.begin(questionId, in: windowId)
         persistChatHistory(for: usedContainerId)
         // Kept on this device until the answer is saved, so a lost answer can be asked again (5.8).
+        let askedAt = Date()
         PendingAnswerStore.record(
-            messageId: questionId, question: query, mode: effectiveQualityMode, containerId: usedContainerId)
+            messageId: questionId, question: query, mode: effectiveQualityMode, containerId: usedContainerId,
+            now: askedAt)
         // Which library is asked in, and when, for Siri's suggestions (5.7): the one the question
         // goes to, which a one-question override can make other than the open one.
         SiriDonations.libraryUsed(ragService.containerService.containers.first { $0.id == usedContainerId })
@@ -541,7 +543,7 @@ extension ChatScreen {
                             // app during them, and the answer would be lost (`PendingAnswerStore.keepAnswer`).
                             PendingAnswerStore.keepAnswer(
                                 self.sanitizeFinalResponse(self.streamingText + self.streamingBuffer),
-                                forQuestion: self.messages.last(where: { $0.role == .user })?.id)
+                                forQuestion: questionId, fromLongRun: event.isFromLongRun)
                             // DO NOT flush - let the pump finish naturally for a smooth end
                         } else {
                             // New words after a final event are a second write (Deep Think writes its synthesis again
@@ -647,8 +649,8 @@ extension ChatScreen {
                     // flushStreamingBufferToVisibleText already handled cleanup when isFinal arrived
                     // No need to reset again here - would race with final flush
                     self.appendAndPersistMessage(assistant, for: capturedUsedContainerId)
-                    self.countMaximumRun(response.metadata)
-                    PendingAnswerStore.clear(question: questionId)
+                    self.finishPendingQuestion(questionId, with: assistant)
+                    self.countMaximumRun(response.metadata, askedAt: askedAt)
                     TourContext.answers += 1
                     // The tour's "Not in your documents" card shows while the newest answer found nothing to stand on
                     // and can be asked again in Deep Think (the card's button), as it is placed (`MessageBubbleV2`).
@@ -816,6 +818,7 @@ extension ChatScreen {
                         )
                         partialMessage.containerId = capturedUsedContainerId
                         self.appendAndPersistMessage(partialMessage, for: capturedUsedContainerId)
+                        self.finishPendingQuestion(questionId, with: partialMessage)
                     } else {
                         let toastTitle = friendlyMessage.count > 42 ? "Couldn't complete" : friendlyMessage
                         self.pushToast(toastTitle, icon: "exclamationmark.triangle.fill", tint: .red)
@@ -829,8 +832,9 @@ extension ChatScreen {
                         )
                         errorMsg.containerId = capturedUsedContainerId
                         self.appendAndPersistMessage(errorMsg, for: capturedUsedContainerId)
+                        // No answer to keep, so a failed save leaves nothing to show again.
+                        PendingAnswerStore.clear(question: questionId)
                     }
-                    PendingAnswerStore.clear(question: questionId)
 
                     self.stage = .idle
                     self.resetStreamingState()
@@ -866,14 +870,35 @@ extension ChatScreen {
         return false
     }
 
-    /// Counts a Maximum answer that has come back against the free plan's runs for today. Paid plans have no count.
-    func countMaximumRun(_ answer: ResponseMetadata) {
-        Self.countMaximumRun(answer, in: entitlementStore)
+    /// Forgets a question whose answer is in the conversation, or keeps both when the conversation couldn't be saved
+    /// (`PendingAnswerStore.finish`). Called before a run is counted.
+    func finishPendingQuestion(_ question: UUID, with answer: ChatMessage) {
+        PendingAnswerStore.finish(
+            question: question, answer: answer.content, message: answer.id,
+            threadId: answer.containerId.flatMap { ragService.activeThreadIds[$0] },
+            isSaved: ragService.isSaved(answer.id))
     }
 
-    static func countMaximumRun(_ answer: ResponseMetadata, in entitlementStore: EntitlementStore) {
+    /// Counts a Maximum answer that has come back against the free plan's runs for the day it was asked. Paid plans have
+    /// no count.
+    func countMaximumRun(_ answer: ResponseMetadata, askedAt: Date) {
+        Self.countMaximumRun(answer, askedAt: askedAt, in: entitlementStore)
+    }
+
+    static func countMaximumRun(_ answer: ResponseMetadata, askedAt: Date, in entitlementStore: EntitlementStore) {
         guard QuotaPolicy.countsAsMaximumRun(answer) else { return }
-        _ = entitlementStore.consumeMaximumModeUseIfNeeded()
+        useMaximumRun(askedAt: askedAt, in: entitlementStore)
+    }
+
+    /// Counts a Maximum answer the app ended before saving, shown after the relaunch. Its record is finished first
+    /// (`finishPendingQuestion`).
+    static func countRestoredMaximumRun(_ answer: PendingAnswerStore.Record, in entitlementStore: EntitlementStore) {
+        guard answer.maximumWroteIt == true else { return }
+        useMaximumRun(askedAt: answer.askedAt, in: entitlementStore)
+    }
+
+    private static func useMaximumRun(askedAt: Date, in entitlementStore: EntitlementStore) {
+        _ = entitlementStore.consumeMaximumModeUseIfNeeded(askedAt: askedAt)
     }
 
     func presentMaximumModePaywall() {

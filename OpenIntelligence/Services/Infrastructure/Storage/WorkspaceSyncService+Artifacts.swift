@@ -10,17 +10,18 @@ import CryptoKit
 import os
 
 extension WorkspaceSyncService {
+    /// The search index, the chats and the conversations of every library that syncs. Returns the names of the libraries
+    /// whose index had to wait, which cost the others nothing.
     nonisolated func synchronizeContainerArtifacts(
         localRoot: URL,
         sharedRoot: URL,
         syncedContainers: [KnowledgeContainer],
         syncedDocuments: [Document],
         documentAliases: [UUID: UUID],
-        sourceContainerIDsByCanonicalID: [UUID: [UUID]],
+        deletedDocuments: Set<String>,
         librariesImportingAtPassStart: Set<UUID>,
-        localOnlyLibraries: Set<UUID> = [],
-        strategy: SyncResolutionStrategy
-    ) async throws {
+        localOnlyLibraries: Set<UUID> = []
+    ) async throws -> [String] {
         let deletedOnlyHere = conversationsDeletedWhileLocalOnly(localRoot: localRoot, localOnly: localOnlyLibraries)
         let defaultContainerId = syncedContainers.first?.id
         let documentIdsByContainer = Dictionary(grouping: syncedDocuments, by: { resolvedContainerID(for: $0, defaultContainerId: defaultContainerId) })
@@ -59,98 +60,118 @@ extension WorkspaceSyncService {
             )
         }
 
+        // A chat file iCloud has a newer copy of that isn't here yet waits. Taken for missing, this device's older one was
+        // written over it.
+        let chatFiles = syncedContainers.flatMap { chatFileURLs(for: $0.id, in: sharedRoot) }.filter(ubiquitousItemExists)
+        let lateChatFiles = Set(await ensureItemsAvailableLocally(chatFiles, timeout: 5).map(\.lastPathComponent))
+
+        let listedDocuments = Set(syncedDocuments.map(\.id))
+        var waiting: [String] = []
         for container in syncedContainers {
-            let allowedDocumentIds = documentIdsByContainer[container.id] ?? []
-            let sourceContainerIDs = Set(sourceContainerIDsByCanonicalID[container.id] ?? [container.id])
-            if !importQueueIsReadable || !sourceContainerIDs.isDisjoint(with: librariesImporting) {
+            if !importQueueIsReadable || librariesImporting.contains(container.id) {
                 Log.debug(
                     "[WorkspaceSyncService] Vector store for \(container.id) left alone this pass: an import into it has not finished",
                     category: .vectorDB
                 )
             } else {
-                try await synchronizeVectorStore(
-                    for: container,
-                    localRoot: localRoot,
-                    sharedRoot: sharedRoot,
-                    sourceContainerIDs: sourceContainerIDs,
-                    allowedDocumentIds: allowedDocumentIds,
-                    documentAliases: documentAliases,
-                    strategy: strategy
-                )
+                do {
+                    try await synchronizeVectorStore(
+                        for: container,
+                        localRoot: localRoot,
+                        sharedRoot: sharedRoot,
+                        allowedDocumentIds: documentIdsByContainer[container.id] ?? [],
+                        listedDocuments: listedDocuments,
+                        deletedDocuments: deletedDocuments,
+                        documentAliases: documentAliases
+                    )
+                } catch where Self.isAboutOneIndex(error) {
+                    // Nothing was written: both copies are read first. Through 5.9 one such library ended the pass, every
+                    // time, and the libraries after it got no passages and no conversations (found 2026-12-24).
+                    waiting.append(container.name)
+                    Log.warning(
+                        "[WorkspaceSync] The search index of \(container.id) is left as it is on both sides this pass: \(error.localizedDescription)",
+                        category: .ingestion)
+                }
             }
 
-            try await synchronizeAuxiliaryFile(
-                filePrefix: "chat_history_",
-                canonicalContainerID: container.id,
-                sourceContainerIDs: sourceContainerIDs,
-                localRoot: localRoot,
-                sharedRoot: sharedRoot,
-                strategy: strategy
-            )
-            try await synchronizeAuxiliaryFile(
-                filePrefix: "transcript_",
-                canonicalContainerID: container.id,
-                sourceContainerIDs: sourceContainerIDs,
-                localRoot: localRoot,
-                sharedRoot: sharedRoot,
-                strategy: strategy
-            )
-            try await synchronizeAuxiliaryFile(
-                filePrefix: "conversation_memory_",
-                canonicalContainerID: container.id,
-                sourceContainerIDs: sourceContainerIDs,
-                localRoot: localRoot,
-                sharedRoot: sharedRoot,
-                strategy: strategy
-            )
+            for file in chatFileURLs(for: container.id, in: localRoot) where !lateChatFiles.contains(file.lastPathComponent) {
+                try await synchronizeChatFile(file, with: sharedRoot.appendingPathComponent(file.lastPathComponent))
+            }
             try await synchronizeEvidenceThreads(
-                canonicalContainerID: container.id,
-                sourceContainerIDs: sourceContainerIDs,
+                of: container.id,
                 localRoot: localRoot,
                 sharedRoot: sharedRoot,
                 localOnlyLibraries: localOnlyLibraries,
-                deletedOnlyHere: deletedOnlyHere,
-                strategy: strategy
+                deletedOnlyHere: deletedOnlyHere
             )
         }
+        return waiting
+    }
+
+    /// Whether an error means only that one library's index can't be read in full just now, here or in iCloud.
+    nonisolated private static func isAboutOneIndex(_ error: Error) -> Bool {
+        switch error {
+        case VectorDatabaseError.filesUnreadable, WorkspaceSyncError.searchIndexIncomplete,
+            WorkspaceSyncError.sharedVectorStoreUnavailable:
+            true
+        default: false
+        }
+    }
+
+    /// The library whose index is being written, so one cut short is told from one that is still arriving.
+    nonisolated static let indexBeingWrittenDefaultsKey = "openIntelligence.workspaceSync.indexBeingWritten"
+
+    /// One side's passages. A store this device was writing when the app was closed is made again from the other side's,
+    /// which was whole: nothing else puts it right.
+    @concurrent nonisolated private func passages(of container: KnowledgeContainer, in root: URL) async throws -> [DocumentChunk] {
+        guard vectorStoreExists(for: container.id, in: root) else { return [] }
+        let store = vectorStoreBaseURL(for: container.id, in: root)
+        do {
+            return try await loadVectorChunks(from: store, dimension: container.embeddingDim)
+        } catch where Self.isAboutOneIndex(error) {
+            guard savedIds(Self.indexBeingWrittenDefaultsKey).contains(container.id.uuidString),
+                isCutShort(store, dimension: container.embeddingDim)
+            else { throw error }
+            return []
+        }
+    }
+
+    /// Whether a store's files can be read and don't fit together. A store that merely can't be read isn't one.
+    nonisolated private func isCutShort(_ storageURL: URL, dimension: Int) -> Bool {
+        let files = BNNSVectorDatabase.binaryFileURLs(from: storageURL)
+        let vectors = sizeAndDate(of: files[1])?.0 ?? 0
+        guard fileManager.fileExists(atPath: files[0].path) else { return vectors > 0 }
+        guard let list = try? Data(contentsOf: files[0], options: .alwaysMapped), let slots = PassageFileIndex.scan(list)
+        else { return false }
+        let each = Int64(dimension * MemoryLayout<Float>.size)
+        return vectors < Int64(slots.count) * each || vectors % each != 0
     }
 
     @concurrent nonisolated private func synchronizeVectorStore(
         for container: KnowledgeContainer,
         localRoot: URL,
         sharedRoot: URL,
-        sourceContainerIDs: Set<UUID>,
         allowedDocumentIds: Set<UUID>,
-        documentAliases: [UUID: UUID],
-        strategy: SyncResolutionStrategy
+        listedDocuments: Set<UUID>,
+        deletedDocuments: Set<String>,
+        documentAliases: [UUID: UUID]
     ) async throws {
         let localVectorURL = vectorStoreBaseURL(for: container.id, in: localRoot)
         let sharedVectorURL = vectorStoreBaseURL(for: container.id, in: sharedRoot)
 
-        guard container.vectorDBKind == .persistentJSON else {
-            removeVectorStoreArtifacts(for: container.id, in: sharedRoot, reason: "library does not use the persistent JSON vector store")
-            removeVectorStoreArtifacts(for: container.id, in: localRoot, reason: "library does not use the persistent JSON vector store")
-            for sourceContainerID in sourceContainerIDs where sourceContainerID != container.id {
-                removeVectorStoreArtifacts(for: sourceContainerID, in: localRoot, reason: "merge source of a non-JSON vector store")
-                removeVectorStoreArtifacts(for: sourceContainerID, in: sharedRoot, reason: "merge source of a non-JSON vector store")
-            }
-            return
-        }
+        guard container.vectorDBKind == .persistentJSON else { return }
 
         // Fast path: nothing this pass reads has changed since a pass that concluded there
         // was nothing to write. Skipping here avoids two full store reads per container per
         // sync pass, which is where 43,164 chunk deserialisations for zero writes came from.
         //
-        // Placed after the `vectorDBKind` guard on purpose — that branch performs cleanup and
-        // must not be skipped — and before the loads, which are the cost being avoided.
+        // Placed before the loads, which are the cost being avoided.
         let currentSignature = vectorStoreSignature(
             for: container.id,
             localRoot: localRoot,
             sharedRoot: sharedRoot,
-            sourceContainerIDs: sourceContainerIDs,
             allowedDocumentIds: allowedDocumentIds,
-            documentAliases: documentAliases,
-            strategy: strategy
+            documentAliases: documentAliases
         )
         if let currentSignature,
            vectorStoreSyncSignatures.withLock({ $0[container.id] }) == Self.vectorStoreSignatureDigest(currentSignature) {
@@ -162,52 +183,39 @@ extension WorkspaceSyncService {
             return
         }
 
-        var localChunks: [DocumentChunk] = []
-        for sourceContainerID in sourceContainerIDs where vectorStoreExists(for: sourceContainerID, in: localRoot) {
-            localChunks += try await loadVectorChunks(
-                from: vectorStoreBaseURL(for: sourceContainerID, in: localRoot),
-                dimension: container.embeddingDim
-            )
-        }
-        localChunks = applyingDocumentAliases(to: localChunks, aliases: documentAliases)
+        let localChunks = applyingDocumentAliases(
+            to: try await passages(of: container, in: localRoot), aliases: documentAliases)
 
-        let sharedArtifactURLs = sourceContainerIDs.flatMap { vectorStoreArtifactURLs(for: $0, in: sharedRoot) }
-        await ensureItemsAvailableLocally(sharedArtifactURLs)
+        await ensureItemsAvailableLocally(vectorStoreArtifactURLs(for: container.id, in: sharedRoot))
 
         // Fail closed. Everything below merges the shared and local stores and
         // writes the result over both, deleting them outright when the merge is
         // empty. A shared store we could not download reads as zero chunks, so
         // continuing here would delete another device's index and tell the user
         // to re-import documents that were never lost.
-        let unmaterialized = sourceContainerIDs
-            .filter { vectorStoreIsUnmaterialized(for: $0, in: sharedRoot) }
-            .sorted { $0.uuidString < $1.uuidString }
-        if !unmaterialized.isEmpty {
-            Log.warning(
-                "[WorkspaceSync] Shared vector store not downloaded for \(unmaterialized.count) container(s); aborting merge to avoid destroying it. Containers: \(unmaterialized.map(\.uuidString).joined(separator: ", "))",
-                category: .vectorDB
-            )
-            throw WorkspaceSyncError.sharedVectorStoreUnavailable(containerIDs: unmaterialized)
+        if vectorStoreIsUnmaterialized(for: container.id, in: sharedRoot) {
+            throw WorkspaceSyncError.sharedVectorStoreUnavailable(containerIDs: [container.id])
         }
 
-        var sharedChunks: [DocumentChunk] = []
-        for sourceContainerID in sourceContainerIDs where vectorStoreExists(for: sourceContainerID, in: sharedRoot) {
-            sharedChunks += try await loadVectorChunks(
-                from: vectorStoreBaseURL(for: sourceContainerID, in: sharedRoot),
-                dimension: container.embeddingDim
-            )
-        }
-        sharedChunks = applyingDocumentAliases(to: sharedChunks, aliases: documentAliases)
+        let sharedChunks = applyingDocumentAliases(
+            to: try await passages(of: container, in: sharedRoot), aliases: documentAliases)
 
-        let resolvedChunks: [DocumentChunk]
-        switch strategy {
-        case .mergeLibraries:
-            resolvedChunks = Self.mergeVectorChunks(shared: sharedChunks, local: localChunks, allowedDocumentIds: allowedDocumentIds)
-        case .useICloudWorkspace, .importExistingICloudLibraries:
-            resolvedChunks = PassageGenerations.newest(of: sharedChunks.filter { allowedDocumentIds.contains($0.documentId) }).kept
-        }
+        let resolvedChunks = Self.mergeVectorChunks(
+            shared: sharedChunks, local: localChunks, allowedDocumentIds: allowedDocumentIds)
+        // Passages in iCloud of a document no list names and no deletion does stay in iCloud: the list that names it can
+        // still be on its way.
+        let unlisted = Set(sharedChunks.map(\.documentId)).subtracting(listedDocuments)
+            .filter { !deletedDocuments.contains($0.uuidString) }
+        let resolvedInICloud =
+            unlisted.isEmpty
+            ? resolvedChunks
+            : Self.mergeVectorChunks(
+                shared: sharedChunks, local: localChunks, allowedDocumentIds: allowedDocumentIds.union(unlisted))
 
-        if resolvedChunks.isEmpty {
+        // The passages of a library's last documents go when a deletion on record names every one of them. Otherwise an
+        // empty result is no reason to write anything.
+        let documentsRead = Set((localChunks + sharedChunks).map(\.documentId.uuidString))
+        if resolvedChunks.isEmpty, documentsRead.isEmpty || !documentsRead.isSubset(of: deletedDocuments) {
             // An empty resolution for a library that still has documents means we
             // failed to read an index, not that the index should not exist.
             // Deleting here is what turned a slow download into missing documents
@@ -225,9 +233,8 @@ extension WorkspaceSyncService {
             //      genuinely required. Still not ours to delete.
             guard allowedDocumentIds.isEmpty else {
                 let loadedChunkCount = localChunks.count + sharedChunks.count
-                let anyStoreExists = sourceContainerIDs.contains {
-                    vectorStoreExists(for: $0, in: localRoot) || vectorStoreExists(for: $0, in: sharedRoot)
-                }
+                let anyStoreExists =
+                    vectorStoreExists(for: container.id, in: localRoot) || vectorStoreExists(for: container.id, in: sharedRoot)
 
                 if loadedChunkCount > 0 {
                     // Case 3. Name the mismatch so the next device log identifies
@@ -292,19 +299,11 @@ extension WorkspaceSyncService {
             // provide. The reader who needs this is looking at an ingestion trace
             // because an import lost its vectors.
             let unreferencedChunkCount = localChunks.count + sharedChunks.count
-            guard unreferencedChunkCount == 0 else {
+            if unreferencedChunkCount > 0 {
                 Log.info(
                     "[WorkspaceSync] Container \(container.id) has no documents in metadata but its vector store holds \(unreferencedChunkCount) chunk(s); refusing to delete. An import may still be writing.",
                     category: .ingestion
                 )
-                return
-            }
-
-            removeVectorStoreArtifacts(for: container.id, in: sharedRoot, reason: "library has no documents and no indexed chunks")
-            removeVectorStoreArtifacts(for: container.id, in: localRoot, reason: "library has no documents and no indexed chunks")
-            for sourceContainerID in sourceContainerIDs where sourceContainerID != container.id {
-                removeVectorStoreArtifacts(for: sourceContainerID, in: localRoot, reason: "merge source of an empty library")
-                removeVectorStoreArtifacts(for: sourceContainerID, in: sharedRoot, reason: "merge source of an empty library")
             }
             return
         }
@@ -325,15 +324,26 @@ extension WorkspaceSyncService {
         // comments record a past incident of exactly that shape. ~557k float comparisons for the
         // largest store here costs far less than the 4 MB write it avoids.
         //
-        // Consolidation is excluded outright: when `sourceContainerIDs` names more than this
-        // container, `localChunks` is a union gathered from several stores and is not the content
-        // of `localVectorURL`, so the comparison would not mean what it says. Those passes write
-        // unconditionally, as before.
-        let isSingleSourceMerge = sourceContainerIDs == [container.id]
+        // iCloud's copy is written first (5.9.1). Joined passages that only this device had are then in iCloud before this
+        // device's own files are touched, and an app closed in between loses none of them.
+        let localAlreadyCurrent =
+            vectorStoreExists(for: container.id, in: localRoot)
+            ? vectorChunksAreIdentical(resolvedChunks, localChunks) : resolvedChunks.isEmpty
+        let sharedAlreadyCurrent =
+            vectorStoreExists(for: container.id, in: sharedRoot)
+            ? vectorChunksAreIdentical(resolvedInICloud, sharedChunks) : resolvedInICloud.isEmpty
 
-        let localAlreadyCurrent = isSingleSourceMerge
-            && vectorStoreExists(for: container.id, in: localRoot)
-            && vectorChunksAreIdentical(resolvedChunks, localChunks)
+        if !localAlreadyCurrent || !sharedAlreadyCurrent {
+            changeSavedIds(Self.indexBeingWrittenDefaultsKey) { _ = $0.insert(container.id.uuidString) }
+        }
+        if sharedAlreadyCurrent {
+            Log.debug(
+                "[WorkspaceSyncService] Shared vector store already current for \(container.id); skipping rewrite of \(resolvedInICloud.count) chunk(s)",
+                category: .vectorDB
+            )
+        } else {
+            try await persistVectorChunksIntoICloud(resolvedInICloud, dimension: container.embeddingDim, to: sharedVectorURL)
+        }
         if localAlreadyCurrent {
             Log.debug(
                 "[WorkspaceSyncService] Local vector store already current for \(container.id); skipping rewrite of \(resolvedChunks.count) chunk(s)",
@@ -344,23 +354,7 @@ extension WorkspaceSyncService {
             // first, so an app closed or a disk full in between lost passages only this device had (2026-12-24).
             try await persistVectorChunksIntoICloud(resolvedChunks, dimension: container.embeddingDim, to: localVectorURL)
         }
-
-        let sharedAlreadyCurrent = isSingleSourceMerge
-            && vectorStoreExists(for: container.id, in: sharedRoot)
-            && vectorChunksAreIdentical(resolvedChunks, sharedChunks)
-        if sharedAlreadyCurrent {
-            Log.debug(
-                "[WorkspaceSyncService] Shared vector store already current for \(container.id); skipping rewrite of \(resolvedChunks.count) chunk(s)",
-                category: .vectorDB
-            )
-        } else {
-            try await persistVectorChunksIntoICloud(resolvedChunks, dimension: container.embeddingDim, to: sharedVectorURL)
-        }
-
-        for sourceContainerID in sourceContainerIDs where sourceContainerID != container.id {
-            removeVectorStoreArtifacts(for: sourceContainerID, in: localRoot, reason: "chunks merged into the destination library")
-            removeVectorStoreArtifacts(for: sourceContainerID, in: sharedRoot, reason: "chunks merged into the destination library")
-        }
+        changeSavedIds(Self.indexBeingWrittenDefaultsKey) { _ = $0.remove(container.id.uuidString) }
 
         // Only a pass that wrote nothing may license skipping the next one. If either store
         // was rewritten, its size and modification date have just changed, so the signature
@@ -372,10 +366,8 @@ extension WorkspaceSyncService {
                 for: container.id,
                 localRoot: localRoot,
                 sharedRoot: sharedRoot,
-                sourceContainerIDs: sourceContainerIDs,
                 allowedDocumentIds: allowedDocumentIds,
-                documentAliases: documentAliases,
-                strategy: strategy
+                documentAliases: documentAliases
             )
             let digest = settled.map(Self.vectorStoreSignatureDigest)
             let all = vectorStoreSyncSignatures.withLock { state -> [UUID: String] in
@@ -446,7 +438,7 @@ extension WorkspaceSyncService {
     }
 
     @concurrent nonisolated private func persistVectorChunks(_ chunks: [DocumentChunk], dimension: Int, to url: URL) async throws {
-        // Instrumentation only. Opens a database and writes it; see `mergeVectorStoresIfNeeded`.
+        // Instrumentation only. Opens a database and writes it.
         Log.debug(
             "[WorkspaceSyncService] persistVectorChunks writing \(chunks.count) chunk(s) to \(url.lastPathComponent)",
             category: .vectorDB
@@ -455,106 +447,56 @@ extension WorkspaceSyncService {
             BNNSVectorDatabase(dimension: dimension, storageURL: url)
         }
         try await database.clear()
-        if !chunks.isEmpty {
-            try await database.storeBatch(chunks: chunks)
-            try await database.persist()
+        guard !chunks.isEmpty else {
+            // A store with nothing in it is three files too, so that taking the last passage out replaces files and
+            // removes none.
+            let files = BNNSVectorDatabase.binaryFileURLs(from: url)
+            try Data("[]".utf8).write(to: files[0])
+            try Data().write(to: files[1])
+            try Data().write(to: files[2])
+            return
         }
+        try await database.storeBatch(chunks: chunks)
+        try await database.persist()
     }
 
     /// Writes a vector store that lives in iCloud (5.7): the store is written in a replacement folder
     /// on the same volume, then its files take the place of the ones in iCloud in one coordinated
-    /// step (`coordinatedReplaceItems`). An empty `chunks` removes the store's files, as the
-    /// `clear()` this replaces did. A merge writes this device's own store the same way.
+    /// step (`coordinatedReplaceItems`). A merge writes this device's own store the same way.
     @concurrent nonisolated func persistVectorChunksIntoICloud(_ chunks: [DocumentChunk], dimension: Int, to url: URL) async throws {
         let staging = try fileManager.url(
             for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: url, create: true)
         defer { try? fileManager.removeItem(at: staging) }
         let stagedURL = staging.appendingPathComponent(url.lastPathComponent)
         try await persistVectorChunks(chunks, dimension: dimension, to: stagedURL)
-        // The three files `clear()` removes and a save writes; the legacy single-file store, if one
-        // is still there, is left alone, as before.
+        // The three files a save writes; the legacy single-file store, if one is still there, is left alone.
         try await Self.coordinatedReplaceItems(
             at: BNNSVectorDatabase.binaryFileURLs(from: url).filter { $0 != url },
             with: BNNSVectorDatabase.binaryFileURLs(from: stagedURL).filter { $0 != stagedURL })
     }
 
-    @concurrent nonisolated private func synchronizeAuxiliaryFile(
-        filePrefix: String,
-        canonicalContainerID: UUID,
-        sourceContainerIDs: Set<UUID>,
-        localRoot: URL,
-        sharedRoot: URL,
-        strategy: SyncResolutionStrategy
-    ) async throws {
-        let localURL = localRoot.appendingPathComponent("\(filePrefix)\(canonicalContainerID.uuidString).json")
-        let sharedURL = sharedRoot.appendingPathComponent("\(filePrefix)\(canonicalContainerID.uuidString).json")
-
-        let localCandidates = sourceContainerIDs.map {
-            localRoot.appendingPathComponent("\(filePrefix)\($0.uuidString).json")
-        }
-        let sharedCandidates = sourceContainerIDs.map {
-            sharedRoot.appendingPathComponent("\(filePrefix)\($0.uuidString).json")
-        }
-
-        let preferredSource: URL?
-        switch strategy {
-        case .mergeLibraries:
-            preferredSource = (localCandidates + sharedCandidates)
-                .filter { fileManager.fileExists(atPath: $0.path) }
+    /// Chats from before 4.4 and two files made from them. They hold no message ids to join by, so the copy changed last
+    /// goes to both sides, as in every version: what the other copy alone had is lost (known limit).
+    @concurrent nonisolated private func synchronizeChatFile(_ local: URL, with shared: URL) async throws {
+        guard
+            let newest = [local, shared].filter({ fileManager.fileExists(atPath: $0.path) })
                 .max(by: { modificationDate(for: $0) < modificationDate(for: $1) })
-
-        case .useICloudWorkspace, .importExistingICloudLibraries:
-            preferredSource = sharedCandidates
-                .filter { fileManager.fileExists(atPath: $0.path) }
-                .max(by: { modificationDate(for: $0) < modificationDate(for: $1) })
-        }
-
-        guard let preferredSource else {
-            if strategy != .mergeLibraries {
-                try? Self.coordinatedRemoveItem(at: sharedURL)
-            }
-
-            for sourceContainerID in sourceContainerIDs where sourceContainerID != canonicalContainerID {
-                try? Self.coordinatedRemoveItem(at: localRoot.appendingPathComponent("\(filePrefix)\(sourceContainerID.uuidString).json"))
-                try? Self.coordinatedRemoveItem(at: sharedRoot.appendingPathComponent("\(filePrefix)\(sourceContainerID.uuidString).json"))
-            }
-            return
-        }
-
-        if preferredSource.standardizedFileURL != localURL.standardizedFileURL {
-            try await copyItem(at: preferredSource, to: localURL)
-        }
-        if preferredSource.standardizedFileURL != sharedURL.standardizedFileURL {
-            try await copyItem(at: preferredSource, to: sharedURL)
-        }
-
-        for sourceContainerID in sourceContainerIDs where sourceContainerID != canonicalContainerID {
-            try? Self.coordinatedRemoveItem(at: localRoot.appendingPathComponent("\(filePrefix)\(sourceContainerID.uuidString).json"))
-            try? Self.coordinatedRemoveItem(at: sharedRoot.appendingPathComponent("\(filePrefix)\(sourceContainerID.uuidString).json"))
-        }
+        else { return }
+        for target in [shared, local] where target != newest { try await copyItem(at: newest, to: target) }
     }
 
     @concurrent nonisolated private func synchronizeEvidenceThreads(
-        canonicalContainerID: UUID,
-        sourceContainerIDs: Set<UUID>,
+        of library: UUID,
         localRoot: URL,
         sharedRoot: URL,
         localOnlyLibraries: Set<UUID>,
-        deletedOnlyHere: Set<String>,
-        strategy: SyncResolutionStrategy
+        deletedOnlyHere: Set<String>
     ) async throws {
-        let localThreadDir = localRoot.appendingPathComponent("EvidenceThreads/\(canonicalContainerID.uuidString)", isDirectory: true)
-        let sharedThreadDir = sharedRoot.appendingPathComponent("EvidenceThreads/\(canonicalContainerID.uuidString)", isDirectory: true)
-
-        let localSourceDirs = sourceContainerIDs.map {
-            localRoot.appendingPathComponent("EvidenceThreads/\($0.uuidString)", isDirectory: true)
-        }
-        let sharedSourceDirs = sourceContainerIDs.map {
-            sharedRoot.appendingPathComponent("EvidenceThreads/\($0.uuidString)", isDirectory: true)
-        }
+        let localThreadDir = localRoot.appendingPathComponent("EvidenceThreads/\(library.uuidString)", isDirectory: true)
+        let sharedThreadDir = sharedRoot.appendingPathComponent("EvidenceThreads/\(library.uuidString)", isDirectory: true)
 
         var allThreadFilenames: Set<String> = []
-        for dir in (localSourceDirs + sharedSourceDirs) {
+        for dir in [localThreadDir, sharedThreadDir] {
             if let files = try? fileManager.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles) {
                 for fileURL in files where fileURL.pathExtension == "json" {
                     allThreadFilenames.insert(fileURL.lastPathComponent)
@@ -591,68 +533,32 @@ extension WorkspaceSyncService {
             let localTargetURL = localThreadDir.appendingPathComponent(filename)
             let sharedTargetURL = sharedThreadDir.appendingPathComponent(filename)
 
-            let localCandidates = sourceContainerIDs.map {
-                localRoot.appendingPathComponent("EvidenceThreads/\($0.uuidString)/\(filename)")
-            }
-            let sharedCandidates = sourceContainerIDs.map {
-                sharedRoot.appendingPathComponent("EvidenceThreads/\($0.uuidString)/\(filename)")
-            }
-
             let threadName = (filename as NSString).deletingPathExtension
             // Deleted here while the library was Local Only, which syncs again: iCloud's copy is the other devices'.
-            if EvidenceThreadStore.isDeleted(
-                threadName, in: [canonicalContainerID] + sourceContainerIDs, entries: deletedOnlyHere)
-            {
-                continue
-            }
-            if EvidenceThreadStore.isDeleted(
-                threadName, in: [canonicalContainerID] + sourceContainerIDs, entries: deletedThreads)
-            {
+            if EvidenceThreadStore.isDeleted(threadName, in: [library], entries: deletedOnlyHere) { continue }
+            if EvidenceThreadStore.isDeleted(threadName, in: [library], entries: deletedThreads) {
                 // 5.9 doesn't know an entry that names the library, and puts its copy back whenever iCloud's is gone. So
                 // iCloud's is removed for such an entry once, and stays hidden here if it returns (2026-12-24).
-                let entry = "\(canonicalContainerID.uuidString)/\(threadName)"
+                let entry = "\(library.uuidString)/\(threadName)"
                 let removedBefore = defaults.stringArray(forKey: Self.conversationsRemovedOnceDefaultsKey) ?? []
                 let leaveICloud = !deletedThreads.contains(threadName) && removedBefore.contains(entry)
-                let inICloud = (sharedCandidates + [sharedTargetURL]).filter { fileManager.fileExists(atPath: $0.path) }
-                for url in localCandidates + [localTargetURL] + (leaveICloud ? [] : inICloud)
+                let isInICloud = fileManager.fileExists(atPath: sharedTargetURL.path)
+                for url in [localTargetURL] + (leaveICloud ? [] : [sharedTargetURL])
                 where fileManager.fileExists(atPath: url.path) {
                     try? Self.coordinatedRemoveItem(at: url)
                 }
                 // Only once it's gone: a removal that failed is tried again at the next pass.
-                if !deletedThreads.contains(threadName), !leaveICloud, !inICloud.isEmpty,
-                    inICloud.allSatisfy({ !fileManager.fileExists(atPath: $0.path) })
+                if !deletedThreads.contains(threadName), !leaveICloud, isInICloud,
+                    !fileManager.fileExists(atPath: sharedTargetURL.path)
                 {
                     defaults.set(removedBefore + [entry], forKey: Self.conversationsRemovedOnceDefaultsKey)
                 }
                 continue
             }
 
-            if strategy == .mergeLibraries {
-                try? await joinConversation(
-                    from: (localCandidates + sharedCandidates).filter { fileManager.fileExists(atPath: $0.path) },
-                    local: localTargetURL, shared: sharedTargetURL)
-                continue
-            }
-
-            let preferredSource = sharedCandidates
-                .filter { fileManager.fileExists(atPath: $0.path) }
-                .max(by: { modificationDate(for: $0) < modificationDate(for: $1) })
-
-            guard let preferredSource else { continue }
-
-            if !fileManager.fileExists(atPath: localTargetURL.path) || modificationDate(for: preferredSource) > modificationDate(for: localTargetURL) {
-                try? await copyItem(at: preferredSource, to: localTargetURL)
-            }
-            if !fileManager.fileExists(atPath: sharedTargetURL.path) || modificationDate(for: preferredSource) > modificationDate(for: sharedTargetURL) {
-                try? await copyItem(at: preferredSource, to: sharedTargetURL)
-            }
-        }
-
-        for sourceContainerID in sourceContainerIDs where sourceContainerID != canonicalContainerID {
-            let localOldDir = localRoot.appendingPathComponent("EvidenceThreads/\(sourceContainerID.uuidString)", isDirectory: true)
-            let sharedOldDir = sharedRoot.appendingPathComponent("EvidenceThreads/\(sourceContainerID.uuidString)", isDirectory: true)
-            try? Self.coordinatedRemoveItem(at: localOldDir)
-            try? Self.coordinatedRemoveItem(at: sharedOldDir)
+            try? await joinConversation(
+                from: [localTargetURL, sharedTargetURL].filter { fileManager.fileExists(atPath: $0.path) },
+                local: localTargetURL, shared: sharedTargetURL)
         }
     }
 
@@ -670,8 +576,10 @@ extension WorkspaceSyncService {
     ) -> Set<String> {
         let localURL = localRoot.appendingPathComponent(EvidenceThreadStore.deletedThreadsFileName)
         let sharedURL = sharedRoot.appendingPathComponent(EvidenceThreadStore.deletedThreadsFileName)
-        let local = Set((try? readJSONIfPresent([String].self, from: localURL)) ?? [])
-        let shared = Set((try? readJSONIfPresent([String].self, from: sharedURL)) ?? [])
+        let localRead = try? idsOnThisDevice(at: localURL)
+        let sharedRead = try? idsInICloud(at: sharedURL)
+        let local = localRead ?? []
+        let shared = sharedRead ?? []
         func isHeld(_ entry: String, in root: URL) -> Bool {
             let name = "\(entry.split(separator: "/").last ?? "").json"
             return localOnly.contains { library in
@@ -684,8 +592,9 @@ extension WorkspaceSyncService {
         let sent = local.subtracting(deletedOnlyHere)
         let localAfter = local.union(shared.subtracting(local).filter { !isHeld($0, in: localRoot) })
         let sharedAfter = shared.union(sent.subtracting(shared).filter { !isHeld($0, in: sharedRoot) })
-        if localAfter != local { try? writeJSON(localAfter.sorted(), to: localURL) }
-        if sharedAfter != shared { try? writeJSON(sharedAfter.sorted(), to: sharedURL) }
+        // A list that couldn't be read isn't an empty one, and is left as it is.
+        if localRead != nil, localAfter != local { try? changeIds(at: localURL, inICloud: false) { $0.formUnion(localAfter) } }
+        if sharedRead != nil, sharedAfter != shared { try? changeIds(at: sharedURL, inICloud: true) { $0.formUnion(sharedAfter) } }
         return sent.union(shared)
     }
 
@@ -730,42 +639,35 @@ extension WorkspaceSyncService {
         for containerId: UUID,
         localRoot: URL,
         sharedRoot: URL,
-        sourceContainerIDs: Set<UUID>,
         allowedDocumentIds: Set<UUID>,
-        documentAliases: [UUID: UUID],
-        strategy: SyncResolutionStrategy
+        documentAliases: [UUID: UUID]
     ) -> String? {
         var parts: [String] = []
 
         for root in [localRoot, sharedRoot] {
-            for sourceContainerID in sourceContainerIDs.sorted(by: { $0.uuidString < $1.uuidString }) {
-                for url in vectorStoreArtifactURLs(for: sourceContainerID, in: root) {
-                    guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else {
-                        // Absent is a legitimate, stable state and is recorded as such; only an
-                        // unreadable one is disqualifying, and that is handled by the throw above.
-                        parts.append("\(url.lastPathComponent):absent")
-                        continue
-                    }
-                    let size = (attributes[.size] as? NSNumber)?.int64Value
-                    let modified = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970
-                    guard let size, let modified else { return nil }
-                    parts.append("\(url.lastPathComponent):\(size):\(modified)")
+            for url in vectorStoreArtifactURLs(for: containerId, in: root) {
+                guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else {
+                    // Absent is a legitimate, stable state and is recorded as such; only an
+                    // unreadable one is disqualifying, and that is handled by the return below.
+                    parts.append("\(url.lastPathComponent):absent")
+                    continue
                 }
+                let size = (attributes[.size] as? NSNumber)?.int64Value
+                let modified = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970
+                guard let size, let modified else { return nil }
+                parts.append("\(url.lastPathComponent):\(size):\(modified)")
             }
         }
 
         parts.append("docs:" + allowedDocumentIds.map(\.uuidString).sorted().joined(separator: ","))
-        parts.append("sources:" + sourceContainerIDs.map(\.uuidString).sorted().joined(separator: ","))
-
-        // `documentAliases` and `strategy` are inputs to the merge too. Two passes over
-        // byte-identical files with the same document set can still resolve differently if an
-        // alias was added or the resolution strategy changed, so leaving them out would license
-        // skipping a pass whose result would not have been the same.
+        // As 5.9 wrote them, when a merge could have several sources and a choice of side. A signature 5.9 saved still
+        // counts, so the first pass after the update doesn't read every store again.
+        parts.append("sources:" + containerId.uuidString)
         parts.append("aliases:" + documentAliases
             .map { "\($0.key.uuidString)>\($0.value.uuidString)" }
             .sorted()
             .joined(separator: ","))
-        parts.append("strategy:\(strategy)")
+        parts.append("strategy:mergeLibraries")
         return parts.joined(separator: "|")
     }
 
@@ -806,21 +708,29 @@ extension WorkspaceSyncService {
         let didRepairDocuments = !jsonEncodedValuesMatch(repairedDocuments, documents)
         let didRepairQueue = !jsonEncodedValuesMatch(repairedQueue, ingestionQueue)
 
+        // Each list only while it still says what was read: another device can have added to it since.
         if didRepairContainers {
-            try Self.writeJSON(mergeResult.containers, to: root.appendingPathComponent("containers.json"))
+            let url = root.appendingPathComponent("containers.json")
+            let repaired = try Self.sortedJSON(mergeResult.containers)
+            try Self.coordinatedMergeData(at: url) { existing in
+                guard let existing else { throw CocoaError(.fileNoSuchFile) }
+                let now = try? UnreadableList.sharedEntries(ofList: [KnowledgeContainer].self, in: existing, of: url)
+                return jsonEncodedValuesMatch(now, containers) ? repaired : existing
+            }
         }
 
         if didRepairDocuments {
-            try Self.writeJSON(repairedDocuments, to: root.appendingPathComponent("documents_metadata.json"))
+            let url = root.appendingPathComponent("documents_metadata.json")
+            let repaired = try Self.sortedJSON(repairedDocuments)
+            try Self.coordinatedMergeData(at: url) { existing in
+                guard let existing else { throw CocoaError(.fileNoSuchFile) }
+                let now = try? UnreadableList.sharedEntries(ofList: [Document].self, in: existing, of: url)
+                return jsonEncodedValuesMatch(now, documents) ? repaired : existing
+            }
         }
 
-        if didRepairQueue {
-            let queueURL = root.appendingPathComponent("ingestion_queue.json")
-            if let repairedQueue, repairedQueue.isEmpty == false {
-                try Self.writeJSON(repairedQueue, to: queueURL)
-            } else {
-                try? Self.coordinatedRemoveItem(at: queueURL)
-            }
+        if didRepairQueue, let repairedQueue {
+            try Self.writeJSON(repairedQueue, to: root.appendingPathComponent("ingestion_queue.json"))
         }
 
         return (mergeResult.containers, repairedDocuments)

@@ -28,7 +28,7 @@ Fifty-two concepts. This is the reading room: getting the words, tables and pict
 ### Audio transcription (Conditional, verified)
 - **Idiot:** the phone listens to the recording and types it out.
 - **Dot-connector:** a recording has no words to index until it is transcribed; the transcript then goes through normal chunking with timestamps kept.
-- **Expert:** `SpeechAnalyzerService` runs first, with `SpeechAnalyzer` and `SpeechTranscriber`. `AudioTranscriptionService` on `SFSpeechRecognizer`, on-device required and segmented at 600 s, is the fallback (`DocumentProcessor+MediaAndOffice.swift:31`).
+- **Expert:** `SpeechAnalyzerService` runs first, with `SpeechAnalyzer` and `SpeechTranscriber`. `AudioTranscriptionService` on `SFSpeechRecognizer`, on-device required and segmented at 600 s, is the fallback (`DocumentProcessor+MediaAndOffice.swift:31`). The language is the one the file's name states, and otherwise English. From 5.9.1, on a device that isn't set to English, samples of up to 20 seconds from two parts of the recording can settle it (`SpeechAnalyzerService.likeliestLanguage`).
 
 ### Barcode detection (Conditional, verified)
 - **Idiot:** reads the barcode instead of squinting at the digits.

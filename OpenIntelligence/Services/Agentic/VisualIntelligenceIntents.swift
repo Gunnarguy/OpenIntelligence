@@ -14,6 +14,46 @@ import Foundation
 import SwiftUI
 import Vision
 
+// MARK: - What the image actions share
+
+/// A question asked with the text read from an image, for "Ask About an Image" and "Search with a Photo".
+@available(iOS 26.0, macOS 26.0, *)
+enum ImageQuestion {
+    /// Asks on an engine of its own, as the ask actions do (`AskActionRunner.ask`), whether the app is open or not.
+    /// Through 5.9 it asked on the chat's engine when there was one, which stopped an answer being written there. On a
+    /// Mac with no window open, its request to use Private Cloud Compute then waited for good, because only the chat
+    /// shows that engine's sheet (found 2026-12-25). Now the request goes through `CloudConsentRelay`, which gives it up
+    /// after 15 seconds with no window to show it, and the question goes on without Private Cloud Compute.
+    @MainActor
+    static func ask(_ question: String, imageText: String, topK: Int) async throws -> RAGResponse {
+        // Marked in the step that makes it: what an engine starts by itself checks the mark (`RAGService.init`).
+        let engine = AskActionRunner.makeEngine()
+        engine.asksThroughRelay = true
+        defer { engine._llmService.toolHandler = nil }
+        // A passage of a document the engine hasn't listed yet would be left out of the answer.
+        for _ in 0..<30 where !engine.hasLoadedDocumentsFromDisk {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        if let reason = await engine.outdatedIndexReason(again: "ask") { throw OIIntentError(reason) }
+        let metadata = VisualEvidenceMetadata(
+            timestamp: Date(),
+            ocrWordCount: imageText.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.count,
+            barcodeCount: 0,
+            detectedObjects: [],
+            boundingBoxes: nil
+        )
+        return try await engine.query(
+            question,
+            topK: topK,
+            config: InferenceConfig(maxTokens: 300, temperature: 0.7),
+            // Only Standard reads evidence brought with the question (2026-12-24: with Deep Think or
+            // Maximum selected in the app, the image's text was left out).
+            qualityModeOverride: .standard,
+            externalEvidence: [.imageOCR(imageText, metadata)]
+        )
+    }
+}
+
 // MARK: - Analyze Image Intent
 
 /// Analyze an image using Visual Intelligence and RAG
@@ -68,26 +108,8 @@ struct AnalyzeImageIntent: AppIntent {
 
             // If a question was asked, query RAG with the extracted context
             if !question.isEmpty {
-                let ragService = await MainActor.run { RAGService.activePresentedInstance ?? RAGService() }
-                let config = InferenceConfig(maxTokens: 300, temperature: 0.7)
-
                 do {
-                    let metadata = VisualEvidenceMetadata(
-                        timestamp: Date(),
-                        ocrWordCount: extractedText.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.count,
-                        barcodeCount: 0,
-                        detectedObjects: [],
-                        boundingBoxes: nil
-                    )
-                    let response = try await ragService.query(
-                        question,
-                        topK: 3,
-                        config: config,
-                        // Only Standard reads evidence brought with the question (2026-12-24: with Deep Think or
-                        // Maximum selected in the app, the image's text was left out).
-                        qualityModeOverride: .standard,
-                        externalEvidence: [.imageOCR(extractedText, metadata)]
-                    )
+                    let response = try await ImageQuestion.ask(question, imageText: extractedText, topK: 3)
                     let answer = response.generatedResponse
 
                     return .result(
@@ -99,6 +121,8 @@ struct AnalyzeImageIntent: AppIntent {
                             question: question
                         )
                     )
+                } catch let stopped as OIIntentError {
+                    throw stopped
                 } catch {
                     throw OIIntentError(
                         "The text in the image was read, but the question could not be answered: \(error.localizedDescription)"
@@ -233,24 +257,9 @@ struct VisualSearchIntent: AppIntent {
             }
 
             // Use extracted text as a query
-            let ragService = await MainActor.run { RAGService.activePresentedInstance ?? RAGService() }
-            let config = InferenceConfig(maxTokens: 300, temperature: 0.7)
-
             do {
-                let metadata = VisualEvidenceMetadata(
-                    timestamp: Date(),
-                    ocrWordCount: extractedText.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.count,
-                    barcodeCount: 0,
-                    detectedObjects: [],
-                    boundingBoxes: nil
-                )
-                let response = try await ragService.query(
-                    Self.question(forPhotoText: extractedText),
-                    topK: 5,
-                    config: config,
-                    qualityModeOverride: .standard,  // the one mode that reads the photo's text beside the passages
-                    externalEvidence: [.imageOCR(extractedText, metadata)]
-                )
+                let response = try await ImageQuestion.ask(
+                    Self.question(forPhotoText: extractedText), imageText: extractedText, topK: 5)
 
                 return .result(
                     value: response.generatedResponse,
@@ -261,6 +270,8 @@ struct VisualSearchIntent: AppIntent {
                         question: "Visual search from photo"
                     )
                 )
+            } catch let stopped as OIIntentError {
+                throw stopped
             } catch {
                 throw OIIntentError("The search didn't finish: \(error.localizedDescription)")
             }

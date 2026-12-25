@@ -314,6 +314,7 @@ final class EntitlementStore: ObservableObject {
         defaults.set(addOnPacks, forKey: Keys.addOns)
         defaults.set(legacyProtectionState.rawValue, forKey: Keys.legacyProtection)
         persistDocumentPacks()
+        if effectiveTier.isAtLeast(.pro) { WorkspaceSyncService.notePlanAnswer(hasPlan: true, defaults: defaults) }
         // Libraries that stopped syncing when the plan ended sync again now, and not at the next launch
         // (`WorkspaceSyncService.resumePausedLibraries`, 5.9.1).
         if !couldSync, defaults === UserDefaults.standard,
@@ -392,13 +393,15 @@ final class EntitlementStore: ObservableObject {
         recalculateAllowances()
     }
 
-    func consumeMaximumModeUseIfNeeded() -> MaximumModeExecutionDecision {
+    /// Counts one Maximum run on the day its question was asked, which isn't today when its answer came back after
+    /// midnight.
+    func consumeMaximumModeUseIfNeeded(askedAt: Date = Date()) -> MaximumModeExecutionDecision {
         switch maximumModeAccessPolicy {
         case .unlimited:
             recalculateAllowances()
             return .allowedUnlimited
         case let .meteredDaily(limit):
-            let decision = maximumModeQuotaStore.consumeIfAllowed(limit: limit)
+            let decision = maximumModeQuotaStore.consumeIfAllowed(limit: limit, askedAt: askedAt)
             recalculateAllowances()
             return decision
         }
@@ -457,12 +460,36 @@ final class EntitlementStore: ObservableObject {
 
         persistState()
         recalculateAllowances()
+        await noteAMissingPlan()
 
         if reconciledCount > 0 || isLegacyPaidProtected {
             Log.info(
                 "Entitlement reconciliation complete — activeTier: \(activeTier.rawValue), effectiveTier: \(effectiveTier.rawValue), legacy: \(legacyProtectionState.rawValue), docs: \(documentLimit), libs: \(libraryLimit)",
                 category: .billing
             )
+        }
+    }
+
+    /// Tells iCloud Sync whether a plan the App Store doesn't show is known to have ended (5.9.1). Through 5.9 one empty
+    /// answer at a launch stopped the sync of every library. The plan, its limits and what it unlocks don't go by this.
+    private func noteAMissingPlan() async {
+        // A plan that is shown was noted by `persistState`, which clears an empty answer from an earlier launch.
+        guard !effectiveTier.isAtLeast(.pro) else { return }
+        var hasEnded = false
+        for product in [BillingProduct.lifetimeCohort, .proMonthly, .proAnnual] {
+            guard case .verified(let transaction)? = await Transaction.latest(for: product.rawValue) else { continue }
+            if transaction.revocationDate != nil { hasEnded = true }
+            if let expiration = transaction.expirationDate, expiration < Date() { hasEnded = true }
+        }
+        // A purchase can have come in meanwhile.
+        guard !effectiveTier.isAtLeast(.pro) else { return }
+        noteNoPlan(hasEnded: hasEnded)
+    }
+
+    private func noteNoPlan(hasEnded: Bool) {
+        let isNews = WorkspaceSyncService.notePlanAnswer(hasPlan: false, endIsProven: hasEnded, defaults: defaults)
+        if isNews, defaults === UserDefaults.standard {
+            NotificationCenter.default.post(name: .localWorkspaceDidChange, object: nil)
         }
     }
 
@@ -570,6 +597,7 @@ final class EntitlementStore: ObservableObject {
             }
             persistState()
             recalculateAllowances()
+            if !effectiveTier.isAtLeast(.pro) { noteNoPlan(hasEnded: true) }
         }
     #endif
 
@@ -634,6 +662,7 @@ final class EntitlementStore: ObservableObject {
         }
         persistState()
         recalculateAllowances()
+        if product.associatedTier != nil, !effectiveTier.isAtLeast(.pro) { noteNoPlan(hasEnded: true) }
         TelemetryCenter.emitBillingEvent(
             "Purchase revoked",
             severity: .warning,

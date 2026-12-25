@@ -1621,6 +1621,8 @@ from the question whose only match is on words the index does not rank in its be
 
 ## 2026-10-14 - Spotlight entries last as long as their document, and each way a document leaves removes them
 
+*The part about app items was changed on 2026-12-25 (the entry "A Spotlight entry carries no app item"). The rest stands.*
+
 **Context.** Through 5.6 a document's Spotlight entry and its passages' entries expired 30 days after they were
 written and nothing wrote them again, so a document imported a month earlier could not be found from Spotlight,
 and a deleted document's passages stayed searchable for up to 30 days. 5.7 makes documents and libraries
@@ -1738,6 +1740,9 @@ each way and keeps no record of deletions, so a deleted conversation came back f
 `WorkspaceSyncService.mergeDeletedThreads` (the file was named for 5.7) and honored on both sides, as
 `deleted_documents.json` is for documents. A conversation stays one file with the newest copy winning, as the
 chat history does; turns added on two devices before they sync are kept from one of them only.
+
+**Superseded in part by 2026-12-25** ("Only a deletion on record, or a confirmed move, takes anything out of iCloud"):
+from 5.9.1 the two copies of a conversation are joined message by message.
 
 **Alternatives.** Delete the iCloud copy from the store alone: rejected, another device would copy it back.
 
@@ -2318,3 +2323,158 @@ inspector.)*
 **Consequence.** A screen that adds toolbar items, a `navigationSubtitle`, an inspector or `onAppear` work must gate
 them on `macAreaIsActive` on the Mac, or a hidden area shows them, and sets its title with `areaNavigationTitle`. `.searchable` cannot be gated, so no Mac area uses it.
 
+## 2026-12-25 - On-Device and Never cover every question, and the step only narrows
+
+**Context.** The chat builds each answer's route from the picker and the permission. Go Deeper, Retry on Maximum, the
+Siri and Shortcuts actions and the image actions passed no route, which reads as Hybrid. With On-Device picked and
+Private Cloud Compute allowed, their answers could still be written there.
+
+**Decision.** `RAGService.query` applies the saved choice once (`SavedAnswerRoute`), before anything reads the config,
+when the caller names no route. It pins the question to the device when On-Device is picked or the permission is Never,
+and otherwise leaves the config as it came.
+
+**Alternatives.** Have every caller pass the chat's route. That is the fix that had already been missed several times,
+and each new caller would have to remember it. Applying Private Cloud Compute when it is the pick was turned down,
+because a question nobody routed would then send more than it did before.
+
+**Consequence.** A benchmark run whose caller names no route is now pinned to the device when On-Device or Never is
+saved. `[evidence_level: code_verified, confidence: high]`
+
+## 2026-12-25 - Illustrate uses the answers' consent, and a picture's Not Now saves nothing
+
+**Context.** On version 27 Apple makes Image Playground's pictures in Private Cloud Compute (WWDC26, session 375).
+Through 5.9 Illustrate handed Apple's sheet an answer's text whatever the person had chosen.
+
+**Decision.** On 27 Illustrate passes the same gate as an answer. On-Device and Never refuse it, and otherwise the
+app's own consent sheet comes first. Always Allow is one permission for both. Not Now under a picture isn't saved: as
+Never it would have kept every later answer off Private Cloud Compute, which that sheet doesn't say. The style that
+uses another company's service is left out, because the consent sheet names Apple's servers.
+
+**Alternatives.** A permission of its own for pictures, which adds a setting for one button. Leaving it to Apple's
+sheet, which doesn't know what the person chose in this app. `[evidence_level: code_verified, confidence: high]`
+
+## 2026-12-25 - An action that shows what a document says needs the device unlocked
+
+**Context.** Through 5.9 none of the app's Siri and Shortcuts actions set an authentication policy, so an answer or a
+passage could be read out on a locked phone.
+
+**Decision.** The 14 actions that show or remove what documents and conversations hold carry
+`.requiresAuthentication`. Actions that only add a file, open the app or pick a library don't.
+
+**Consequence.** A timed automation that asks the documents something stops at a locked phone. The release notes have
+to say so, because it worked in 5.9. `[evidence_level: code_verified, confidence: high, not run on a locked device]`
+
+## 2026-12-25 - A free Maximum run is counted from the answer's own record, wherever it was asked
+
+**Context.** Through 5.9 the chat counted a Maximum question when it was sent, so a failed or stopped one used a run.
+Go Deeper and Retry on Maximum weren't counted at all, and the Siri and Shortcuts actions counted once an answer came
+back. The owner's answer on 2026-12-24 to whether Go Deeper
+and Retry should use one of the 3 free runs: "Count them (Recommended)". The limit of 3 a day didn't change.
+
+**Decision.** One rule, `QuotaPolicy.countsAsMaximumRun`, reads the finished answer: Maximum ran, and the model wrote
+something in it. An answer that ended in Standard, was copied from a document with no model, or came from a library
+with no passages isn't counted. A run that searched and found nothing is, because the model planned its searches.
+
+**Accepted.** Two runs started at the same moment can both pass the check on the last free one. A run over midnight
+counts for the new day. `[evidence_level: code_verified, confidence: high]`
+
+## 2026-12-25 - Only small talk is answered without documents
+
+**Context.** Through 5.9 a Standard question to an empty library went to the model with no passages, and the model
+answered from what it knew. The app's promise is that answers come from the documents.
+
+**Decision.** A question to a library without passages is answered by the app, in every mode, and the answer names the
+reason: still being added, being rebuilt, needs a rebuild, or no documents. Only a message made whole of phrases in a
+fixed table (greetings, thanks, "what can you do") gets the model's reply. When in doubt a message is a question.
+
+**Alternatives.** A model call to tell small talk from a question. It costs a call before every such answer, and it can
+be wrong in the direction that matters. `[evidence_level: code_verified, confidence: high]`
+
+## 2026-12-25 - A Spotlight entry carries no app item
+
+**Context.** From 5.7 to 5.9 a document's and a library's entry named the document or library as the app's item
+(`associateAppEntity`). On 2026-10-20 a tap on such an entry in the Simulator asked for a question or did nothing visible,
+and never opened the document, while a passage's entry, which has no app item, opened it. That was left for the owner to
+decide. On 2026-12-24 he tapped one on his iPhone with 5.9 and said something started in the background.
+
+**Decision.** The entries carry no app item, so the system hands the app the entry's identifier, as it does for a passage.
+The entries on a device are written again once, when the app opens or in its background task. The chat, the Documents screen and a document's page are no longer offered
+to search as activities, because "Viewing Lease.pdf" named the document as its app item too. Actions that only ask or read
+get an engine that restores no import and starts no rebuild, since that is the background work a tap could start.
+
+**Alternatives.** (1) Keep the app item and rely on `OpenDocumentIntent`. Rejected: it is what 5.9 did, and the tap didn't
+open the document. (2) Remove the document parameter from the App Shortcut phrases. Not done: Siri would no longer
+understand "Summarize Lease.pdf in OpenIntelligence".
+
+**Consequences.** Siri and Apple Intelligence can't take a Spotlight result as the app's document. The app's own actions
+still find documents by name. What ran on his iPhone isn't proven: the fix rests on the Simulator's result and on reading
+the code, and closes when a tap on his iPhone opens the document. To undo it, call `associateAppEntity` in `documentItem`
+and `libraryItem` again and change `rewrittenKey`, so the entries are written once more.
+`[evidence_level: code_verified, confidence: medium for the cause, high for the mechanism; evidence_source: SpotlightIndexService.swift documentItem, libraryItem, rewriteEntriesOnce; IntentSupport.swift engineForOneAction; CSSearchableItem.h, read 2026-12-24]`
+
+## 2026-12-25 - A search index that can't be read is set aside by a person, never rebuilt by the app
+
+**Context.** Through 5.9 the app rebuilt a library's search index by itself when it couldn't read its files. A read can
+fail for a while and then work (a locked device, a full disk, a file iCloud hasn't brought yet), and a rebuild writes over
+the files.
+
+**Decision.** After two failed reads a minute apart the library shows a banner with Rebuild. A rebuild the person starts
+moves the old files to names ending in `.unreadable` and keeps one such set. A rebuild the app starts never moves them.
+Documents, their text and the keyword index aren't touched. Once a document has been deleted, the set-aside files go as
+soon as every listed document has passages in the new index, because they still hold the deleted document's text.
+
+**Alternatives.** (1) Rebuild automatically, as before. Rejected: it can replace a good index because of a passing failure.
+(2) Delete the unreadable files at the rebuild. Rejected: they may be readable later, and nothing else holds the vectors.
+
+**Consequences.** Search in that library waits for the person. The set-aside files use disk space until the next deletion.
+A synced library with an unreadable index doesn't sync its index until it can be read or is rebuilt.
+`[evidence_level: code_verified, confidence: high, evidence_source: BNNSVectorDatabase.swift, RAGService+IndexHealth.swift; tests in Night591UnreadableIndexTests and Night591VectorStoreFilesTests]`
+
+## 2026-12-25 - A file with a listed document's name is a new file unless its contents are the document's
+
+**Context.** The app recognizes a document it already has by its stored path. Through 5.9 the name of a listed document
+was free when its file wasn't on the device, which is usual after a sync, so a different file with that name took the path,
+was reported as "Already imported" and was shown as that document's file.
+
+**Decision.** A name is taken when a listed document has it and the new file's contents differ from that document's saved
+digest. The new file then gets the next free name. The same contents get the old name back, which restores a missing file.
+When the saved list can't be read, no file gets the name it came with. A copy never replaces a file: a name taken in the
+meantime is refused and the next one is tried.
+
+**Consequences.** Two documents can have the names "Report.pdf" and "Report-2.pdf" where 5.9 kept one. A new file is hashed
+only when its name belongs to a listed document whose file is missing.
+`[evidence_level: code_verified, confidence: high, evidence_source: KnowledgeContainer.swift nextAvailableImportedDocumentURL; tests in Night591StoredNameTests]`
+
+## 2026-12-25 - Only a deletion on record, or a confirmed move, takes anything out of iCloud
+
+**Context.** Through 5.9 each sync pass wrote its merged lists to iCloud and then removed every original, search index and
+chat file those lists didn't name. A list that iCloud hadn't delivered yet was read as an empty one. By reading the code, one
+pass on a new or restored device could therefore write that device's list over the full one and delete the files of every
+document only the other devices had added. A library set to Local Only was removed from iCloud on every pass, without checking
+that its files were on the device. Nobody is known to have hit either, and neither was reproduced.
+
+**Decision.**
+
+- **Absence proves nothing.** A file, an index, a conversation or a library leaves iCloud only when a deletion record names
+  it, or in the last step of a move off iCloud. The records are `deleted_documents.json`, `deleted_containers.json`,
+  `deleted_threads.json` and, new in 5.9.1, `deleted_document_files.json`, which keeps the path and the hash (or the size and
+  date) of the file a deleted document had. A file under that name with other contents stays.
+- **A missing list stops the pass.** While iCloud's folder holds files that only a listed document or library leaves there,
+  the pass waits for the list and says so. It waits up to seven days on which the app ran, or one day when the only sign is
+  something 5.9 could have left behind. Then it goes on, writes its lists and still removes nothing for being absent.
+- **Moving a library off iCloud is one action with six steps.** The pass finishes, both copies are compared, the library
+  becomes Local Only here, the other devices are told (`withdrawn_libraries.json`), its lines leave the lists, and the files
+  confirmed in the second step are removed. An end between two steps leaves files in iCloud, never the other way round.
+- **A plan that ends pauses sync.** The libraries stay on the device and in iCloud, their ids are kept, and they sync again
+  when the plan is back. A purchase that ran out or was refunded is proof. An empty answer from the App Store isn't, until a
+  second launch gets one too.
+- **Conversations are joined by message**, turn by turn, and a message taken out by Ask Again is recorded in the file.
+
+**Alternatives.** Keep removing by absence behind a waiting time: rejected, because no waiting time tells a late list from an
+empty one. Remove a library's iCloud copy on every pass until it is gone: rejected, because a device that lacks a file would
+remove the only copy.
+
+**Consequences.** Files that no list and no record names stay in iCloud and take space there, and the log counts them. A 5.9
+device in the same account still removes by absence and puts back a copy that was moved off, so all devices should be updated.
+A document deleted while the plan has lapsed comes back once when sync resumes.
+`[evidence_level: code_verified, confidence: high, evidence_source: WorkspaceSyncService+Deletions.swift, +MovingOffICloud.swift, +PausedLibraries.swift, +Conversations.swift, EntitlementStore.swift; tests Night591FileLossTests, Night591SyncStepsTests, Night591MovingOffICloudTests, Night591SyncPlanTests, Night591ConversationJoinTests; not run on two devices]`

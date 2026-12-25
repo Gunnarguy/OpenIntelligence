@@ -451,7 +451,7 @@ struct AttachmentMenuButton: View {
 
                     do {
                         let destinationURL = try ChatAttachmentFiles.newURL(named: url.lastPathComponent)
-                        try FileManager.default.copyItem(at: url, to: destinationURL)
+                        try AppSupportPaths.copyPickedFile(at: url, to: destinationURL)
                         copiedURLs.append(destinationURL)
                         Log.debug("[ExtendedDocumentPicker] Copied: \(url.lastPathComponent)", category: .ingestion)
                     } catch {
@@ -524,7 +524,7 @@ struct AttachmentMenuButton: View {
 
                 do {
                     let destinationURL = try ChatAttachmentFiles.newURL(named: url.lastPathComponent)
-                    try FileManager.default.copyItem(at: url, to: destinationURL)
+                    try AppSupportPaths.copyPickedFile(at: url, to: destinationURL)
                     copiedURLs.append(destinationURL)
                     Log.debug("[ExtendedDocumentPicker] Copied: \(url.lastPathComponent)", category: .ingestion)
                 } catch {

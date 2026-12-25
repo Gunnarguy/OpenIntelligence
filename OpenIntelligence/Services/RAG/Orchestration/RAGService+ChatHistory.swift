@@ -168,8 +168,9 @@ extension RAGService {
             let held = Set(messages.map(\.id))
             let added = onDisk.messages.filter { !held.contains($0.id) && !removed.contains($0.id) }
             if !added.isEmpty || !held.isDisjoint(with: removedThere) {
-                messages = (messages.filter { !removedThere.contains($0.id) } + added.map { $0.sanitizedForPersistence() })
-                    .sorted { $0.timestamp < $1.timestamp }
+                messages = Self.inTurns(
+                    messages.filter { !removedThere.contains($0.id) }, adding: added.map { $0.sanitizedForPersistence() },
+                    from: onDisk.messages)
                 chatHistories[resolvedId] = messages
                 writer = nil
             }
@@ -217,6 +218,14 @@ extension RAGService {
             name: .chatConversationSaved,
             object: SavedConversation(threadId: threadIdToSave, messages: messages, writer: writer))
         return threadIdToSave
+    }
+
+    /// Whether a conversation's file holds this message, as far as this engine has written or read it. A save that failed
+    /// leaves it out (5.9.1).
+    @MainActor
+    func isSaved(_ messageId: UUID) -> Bool {
+        let engine = ObjectIdentifier(self)
+        return Self.conversationFiles.contains { $0.key.engine == engine && $0.value.messages.contains(messageId) }
     }
 
     /// Reads each open conversation again when its file is newer than the copy held here, which is what a sync pass
@@ -268,7 +277,7 @@ extension RAGService {
             Self.conversationFiles[file]?.restored = lastSeen.restored.union(restoredThere).subtracting(removedThere)
             if !unsent.isEmpty {
                 conversationDates[threadId] = onDisk.updatedAt
-                persistChatHistory((loaded + unsent).sorted { $0.timestamp < $1.timestamp }, for: library, threadId: threadId)
+                persistChatHistory(Self.inTurns(loaded, adding: unsent, from: held), for: library, threadId: threadId)
                 continue
             }
             Self.conversationFiles[file]?.taken = onDisk.updatedAt
@@ -278,6 +287,37 @@ extension RAGService {
                 name: .chatConversationSaved,
                 object: SavedConversation(threadId: threadId, messages: loaded, writer: nil))
         }
+    }
+
+    /// `kept` and the messages only `other` has, in time order turn by turn: a question and what followed it stay
+    /// together, because Ask Again takes the message before an answer for its question. The same order
+    /// `ConversationJoin` writes to the file. By message, two devices asked at the same moment gave question,
+    /// question, answer, answer (found 2026-12-25).
+    static func inTurns(_ kept: [ChatMessage], adding added: [ChatMessage], from other: [ChatMessage]) -> [ChatMessage] {
+        var turns: [[ChatMessage]] = []
+        var turnOfMessage: [UUID: Int] = [:]
+        func place(_ message: ChatMessage, inTurn turn: Int?) {
+            if let turn { turns[turn].append(message) } else { turns.append([message]) }
+            turnOfMessage[message.id] = turn ?? turns.count - 1
+        }
+        func isBefore(_ first: ChatMessage, _ second: ChatMessage) -> Bool {
+            (first.timestamp, first.id.uuidString) < (second.timestamp, second.id.uuidString)
+        }
+        for message in kept { place(message, inTurn: message.role == .user || turns.isEmpty ? nil : turns.count - 1) }
+
+        // The question each message of the other copy followed there.
+        var questionBefore: [UUID: UUID] = [:]
+        var question: UUID?
+        for message in other {
+            if message.role == .user { question = message.id } else { questionBefore[message.id] = question }
+        }
+        for message in added {
+            let asked = message.role == .user ? nil : questionBefore[message.id]
+            place(message, inTurn: asked.flatMap { turnOfMessage[$0] })
+        }
+        return turns.map { [$0[0]] + $0.dropFirst().sorted(by: isBefore) }
+            .sorted { isBefore($0[0], $1[0]) }
+            .flatMap { $0 }
     }
 
     /// What this engine knows of a conversation's file.
@@ -1117,34 +1157,33 @@ extension RAGService {
 
                     // Metadata itself reports zero chunks, which is the ambiguous case:
                     // either the ingestion truly did not finish, or the record predates
-                    // chunk counting. Consult the store, and treat a read failure as
-                    // "not proven missing" rather than as evidence to re-ingest.
+                    // chunk counting. Consult the store. One that can't be read says neither,
+                    // so the import stays in the queue, paused, for the person to go on with.
+                    // Through 5.9 it was left out here and gone with the queue's next save.
                     let database = self.vectorRouter.db(for: container)
                     // The check needs which document each passage belongs to and nothing of
                     // its text, so it reads the store's records (5.7).
-                    let allChunks: [PassageRecord]
+                    let allChunks: [PassageRecord]?
                     do {
                         allChunks = try await database.passageRecords()
                     } catch {
                         Log.error(
                             "[RAGService] Vector store read failed while checking '\(item.url.lastPathComponent)' "
                                 + "(container \(resolvedContainerId)): \(type(of: error)) — \(error.localizedDescription). "
-                                + "Dropping the queued item rather than re-ingesting a document that may already be complete.",
+                                + "Keeping the queued item, paused.",
                             category: .ingestion
                         )
-                        continue
+                        allChunks = nil
                     }
 
-                    let documentChunks = allChunks.filter { $0.documentId == existingDoc.id }
-
-                    if !documentChunks.isEmpty {
+                    if allChunks?.contains(where: { $0.documentId == existingDoc.id }) == true {
                         Log.info(
                             "[RAGService] Dropping persisted ingestion item for already imported document: \(item.url.lastPathComponent)",
                             category: .ingestion
                         )
                         retire(item)
                         continue
-                    } else {
+                    } else if let allChunks {
                         // Name what was actually inspected. Zero matches out of a store
                         // holding thousands of chunks means the lookup missed, not that
                         // the document is absent -- most likely the wrong container's

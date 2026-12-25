@@ -38,8 +38,8 @@ extension DocumentProcessor {
 
         // The language the file's name states, or English, in which every unmarked recording was transcribed through
         // 5.9. On a device in another language it is that one, when a recording can be transcribed in it here, unless
-        // short samples from two parts of it are both clearly in English, or in the same other language of the person's
-        // (2026-12-24).
+        // short samples of it are clearly in English, or in the same other language of the person's, or have no speech in
+        // them, which leaves English (2026-12-24).
         let statedLanguage = Self.speechLanguage(forFilename: url.lastPathComponent, otherwise: "")
         var language = statedLanguage.isEmpty ? "en-US" : statedLanguage
         if statedLanguage.isEmpty {

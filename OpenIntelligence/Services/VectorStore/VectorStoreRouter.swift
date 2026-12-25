@@ -267,6 +267,19 @@ final class VectorStoreRouter {
         }
     }
 
+    /// Whether files a Rebuild couldn't read are still kept beside a library's store.
+    nonisolated static func hasFilesSetAside(for containerId: UUID) -> Bool {
+        setAsideFiles(of: containerId).contains { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    nonisolated static func removeFilesSetAside(for containerId: UUID) {
+        for file in setAsideFiles(of: containerId) { try? FileManager.default.removeItem(at: file) }
+    }
+
+    nonisolated private static func setAsideFiles(of containerId: UUID) -> [URL] {
+        BNNSVectorDatabase.setAsideFileURLs(from: AppSupportPaths.vectorsFileURL(containerId: containerId))
+    }
+
     /// On-disk signature of a store's backing files, used to skip reloads that would be no-ops. A store's own save
     /// changes it too, and the store then has nothing to read (`BNNSVectorDatabase.reload`).
     private var lastSeenDiskSignature: [UUID: [String: String]] = [:]

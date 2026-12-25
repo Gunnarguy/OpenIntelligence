@@ -14,46 +14,6 @@ import XCTest
 
 @MainActor
 final class Night591MovingOffICloudTests: Night591SyncTestCase {
-    private var phone: Device!
-    private var mac: Device!
-    private var papers: KnowledgeContainer!
-    private var other: KnowledgeContainer!
-    private var paper: Document!
-    private var chat: UUID!
-
-    /// Two libraries that sync, made on the phone and synced to the Mac.
-    private func makeSyncedDevices() async throws {
-        phone = try device("phone")
-        mac = try device("mac")
-        papers = KnowledgeContainer(name: "Papers", createdAt: Date(timeIntervalSince1970: 1_000), syncMode: .iCloudShared)
-        other = KnowledgeContainer(name: "Other", createdAt: Date(timeIntervalSince1970: 2_000), syncMode: .iCloudShared)
-        try write([papers, other], "containers.json", to: phone.root)
-        paper = try await add("paper.txt", to: papers, on: phone.root)
-        try await add("other.txt", to: other, on: phone.root)
-        chat = UUID()
-        try save(
-            EvidenceThread(
-                id: chat, containerId: papers.id, title: "Asked",
-                messages: [ChatMessage(role: .user, content: "Asked on the phone", timestamp: Date(timeIntervalSince1970: 9_000))]),
-            on: phone.root)
-        try await sync(phone)
-        try await sync(mac)
-        XCTAssertEqual(names(on: mac.root), ["Other", "Papers"])
-        XCTAssertEqual(filenames(on: mac.root), ["other.txt", "paper.txt"])
-        for file in ["ImportedDocuments/paper.txt", "ImportedDocuments/other.txt"] {
-            try age(iCloud.appendingPathComponent(file))
-        }
-    }
-
-    private func assertComplete(on device: Device, _ message: String = "", line: UInt = #line) async throws {
-        XCTAssertNotNil(library("Papers", on: device.root), "\(message): the library", line: line)
-        XCTAssertTrue(filenames(on: device.root).contains("paper.txt"), "\(message): its document", line: line)
-        XCTAssertTrue(exists("ImportedDocuments/paper.txt", on: device.root), "\(message): the file", line: line)
-        let count = try await passageCount(of: papers.id, on: device.root)
-        XCTAssertEqual(count, 1, "\(message): its passage", line: line)
-        XCTAssertNotNil(thread(chat, in: papers.id, on: device.root), "\(message): its conversation", line: line)
-    }
-
     /// Everything iCloud lists can be had from it.
     private func assertWhatICloudListsIsThere(_ message: String, line: UInt = #line) {
         for document in documents(on: iCloud) {
@@ -77,10 +37,10 @@ final class Night591MovingOffICloudTests: Night591SyncTestCase {
         for _ in 0..<2 { try await sync(mac) }
 
         XCTAssertEqual(names(on: iCloud), ["Other", "Papers"])
-        try await assertComplete(on: Device(root: iCloud, defaults: mac.defaults, suite: ""), "iCloud")
-        try await assertComplete(on: mac, "the Mac")
+        try await assertComplete(on: iCloud, "iCloud")
+        try await assertComplete(on: mac.root, "the Mac")
         try await sync(phone)
-        try await assertComplete(on: phone, "the phone")
+        try await assertComplete(on: phone.root, "the phone")
     }
 
     func testAConversationDeletedInALocalOnlyLibraryStaysOnTheOtherDevices() async throws {
@@ -137,11 +97,11 @@ final class Night591MovingOffICloudTests: Night591SyncTestCase {
         let names = try FileManager.default.contentsOfDirectory(atPath: iCloud.path)
         XCTAssertEqual(names.filter { $0.contains(papers.id.uuidString) }, [])
         XCTAssertTrue(exists("ImportedDocuments/other.txt", on: iCloud), "the other library's file")
-        try await assertComplete(on: phone, "the phone")
+        try await assertComplete(on: phone.root, "the phone")
         XCTAssertEqual(library("Papers", on: phone.root)?.syncMode, .localOnly)
 
         try await sync(phone)
-        try await assertComplete(on: phone, "the phone after a pass")
+        try await assertComplete(on: phone.root, "the phone after a pass")
         XCTAssertEqual(self.names(on: iCloud), ["Other"])
     }
 
@@ -153,14 +113,14 @@ final class Night591MovingOffICloudTests: Night591SyncTestCase {
 
         let first = try await sync(mac)
 
-        XCTAssertEqual(first.movedOffElsewhere, ["Papers"])
+        XCTAssertEqual(first.movedOffElsewhere.map(\.name), ["Papers"])
         XCTAssertEqual(library("Papers", on: mac.root)?.syncMode, .localOnly)
-        try await assertComplete(on: mac, "the Mac")
+        try await assertComplete(on: mac.root, "the Mac")
         XCTAssertEqual(names(on: iCloud), ["Other"], "the Mac put it back")
 
         let second = try await sync(mac)
         XCTAssertEqual(second.movedOffElsewhere, [])
-        try await assertComplete(on: mac, "the Mac after a second pass")
+        try await assertComplete(on: mac.root, "the Mac after a second pass")
 
         // A device that never had it isn't given it.
         let iPad = try device("ipad")
@@ -196,8 +156,8 @@ final class Night591MovingOffICloudTests: Night591SyncTestCase {
             }
 
             assertWhatICloudListsIsThere("after \(steps) steps and the passes")
-            try await assertComplete(on: phone, "the phone after \(steps) steps")
-            try await assertComplete(on: mac, "the Mac after \(steps) steps")
+            try await assertComplete(on: phone.root, "the phone after \(steps) steps")
+            try await assertComplete(on: mac.root, "the Mac after \(steps) steps")
             XCTAssertEqual(library("Papers", on: phone.root)?.syncMode, steps == 0 ? .iCloudShared : .localOnly)
             XCTAssertEqual(library("Papers", on: mac.root)?.syncMode, steps < 2 ? .iCloudShared : .localOnly)
             XCTAssertEqual(names(on: iCloud).contains("Papers"), steps < 4, "after \(steps) steps")
@@ -283,10 +243,11 @@ final class Night591MovingOffICloudTests: Night591SyncTestCase {
         XCTAssertEqual(movedOff(), [], "the Mac would stop syncing it")
     }
 
+    /// The same number of bytes as before, so only the date and the contents tell.
     func testAFileChangedSinceTheCheckStays() async throws {
         try await makeSyncedDevices()
         let copy = try await confirm(on: phone)
-        try Data("written by another device".utf8).write(to: iCloud.appendingPathComponent("ImportedDocuments/paper.txt"))
+        try Data("Another device's text".utf8).write(to: iCloud.appendingPathComponent("ImportedDocuments/paper.txt"))
 
         let left = try await phone.service.removeFromICloud(copy, sharedRoot: iCloud)
 
@@ -326,8 +287,8 @@ final class Night591MovingOffICloudTests: Night591SyncTestCase {
         XCTAssertTrue(exists("ImportedDocuments/paper.txt", on: iCloud), "the device on 5.9 can have the only other copy")
         XCTAssertEqual(library("Papers", on: phone.root)?.syncMode, .localOnly)
         XCTAssertEqual(library("Papers", on: mac.root)?.syncMode, .localOnly)
-        try await assertComplete(on: phone, "the phone")
-        try await assertComplete(on: mac, "the Mac")
+        try await assertComplete(on: phone.root, "the phone")
+        try await assertComplete(on: mac.root, "the Mac")
     }
 
     func testChoosingICloudSyncAgainPublishesItAndTheOldModeAloneDoesNot() async throws {
@@ -346,11 +307,11 @@ final class Night591MovingOffICloudTests: Night591SyncTestCase {
         try await sync(phone)
         XCTAssertEqual(library("Papers", on: phone.root)?.syncMode, .iCloudShared)
         XCTAssertEqual(movedOff(), [])
-        try await assertComplete(on: Device(root: iCloud, defaults: phone.defaults, suite: ""), "iCloud")
+        try await assertComplete(on: iCloud, "iCloud")
         XCTAssertEqual(phone.service.savedIds(WorkspaceSyncService.chosenForICloudDefaultsKey), [])
 
         try await sync(mac)
-        try await assertComplete(on: mac, "the Mac")
+        try await assertComplete(on: mac.root, "the Mac")
     }
 
     func testWhatIsSaidMatchesWhatHappened() {
@@ -358,7 +319,7 @@ final class Night591MovingOffICloudTests: Night591SyncTestCase {
         XCTAssertEqual(done, "Papers is now Local Only and stays on this device. Its copy in iCloud is removed.")
         let problems: [MoveOffICloudProblem] = [
             .lastSyncDidNotFinish, .stillDownloading, .importUnfinished, .notHere("a.pdf"), .differs("a.pdf"),
-            .passagesNotHere, .conversationsNotHere, .unreadable, .changedMeanwhile, .iCloudNotReached, .couldNotSave,
+            .passagesNotHere, .conversationsNotHere, .unreadable, .changedMeanwhile, .iCloudNotReached,
         ]
         for problem in problems {
             let said = WorkspaceSyncService.movedOffMessage("Papers", problem: problem)
@@ -366,6 +327,9 @@ final class Night591MovingOffICloudTests: Night591SyncTestCase {
         }
         XCTAssertTrue(
             WorkspaceSyncService.movedOffMessage("Papers", problem: .someFilesStayed).contains("still has part of it"))
+        XCTAssertEqual(
+            WorkspaceSyncService.movedOffMessage("Papers", problem: .couldNotSave),
+            "Papers couldn't be saved as Local Only on this device, so it may go on syncing. Nothing was removed from iCloud.")
         XCTAssertFalse(
             WorkspaceSyncService.movingOffExplanation.contains("stops appearing"),
             "the other devices keep it, as the question has to say")

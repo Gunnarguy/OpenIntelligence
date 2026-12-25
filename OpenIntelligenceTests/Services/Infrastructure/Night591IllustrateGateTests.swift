@@ -46,12 +46,8 @@ final class Night591IllustrateGateTests: XCTestCase {
 
     /// The outside provider's styles send the text to another company, which the consent sheet doesn't say.
     func testOnlyApplesOwnStylesAreOffered() {
-        let styles = ImagePlaygroundSheetModifier.appleStyles
-        XCTAssertFalse(styles.contains(.externalProvider))
-        XCTAssertTrue(styles.contains(.animation))
-        if #available(iOS 27.0, macOS 27.0, *) {
-            XCTAssertTrue(styles.contains(.any), "the sheet opens on it, so it has to be in the list")
-        }
+        // The sheet opens on animation, so it has to be in the list.
+        XCTAssertEqual(ImagePlaygroundSheetModifier.appleStyles, [.animation, .illustration, .sketch])
     }
 
     /// Apple's sheet and the phrases both get the answer's first 1,000 characters.
@@ -84,15 +80,15 @@ final class Night591IllustrateGateTests: XCTestCase {
         return engine
     }
 
-    func testASavedPermissionIsUsedWithoutAsking() async {
+    func testASavedPermissionIsUsedWithoutAsking() async throws {
         let record = IllustrateGate.record(for: "A red barn.")
         let allowing = makeEngine(permission: .allowed)
-        let allowed = await allowing.allowsPrivateCloudCompute(for: record)
+        let allowed = try await within { await allowing.allowsPrivateCloudCompute(for: record) }
         XCTAssertTrue(allowed)
         XCTAssertNil(allowing.pendingCloudConsent)
 
         let refusing = makeEngine(permission: .denied)
-        let refused = await refusing.allowsPrivateCloudCompute(for: record)
+        let refused = try await within { await refusing.allowsPrivateCloudCompute(for: record) }
         XCTAssertFalse(refused)
         XCTAssertNil(refusing.pendingCloudConsent)
     }
@@ -108,9 +104,10 @@ final class Night591IllustrateGateTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertEqual(engine.pendingCloudConsent?.id, record.id, "the question's Just Once was used for the picture")
+        openConsentSheet(for: record)
         engine.transientConsentGrants.removeAll()
-        await engine.resolveCloudConsent(decision: .allowOnce)
-        let allowed = await asking.value
+        await engine.resolveCloudConsent(record.id, decision: .allowOnce)
+        let allowed = try await within { await asking.value }
         XCTAssertTrue(allowed)
         XCTAssertTrue(engine.transientConsentGrants.isEmpty)
         XCTAssertEqual(engine.cloudConsent[.applePCC] ?? .notDetermined, .notDetermined)
@@ -129,6 +126,7 @@ final class Night591IllustrateGateTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertEqual(engine.pendingCloudConsent?.id, record.id)
+        openConsentSheet(for: record)
     }
 
     /// Asks for one record, gives the sheet one answer, and says what was allowed and what is saved after it.
@@ -138,8 +136,8 @@ final class Night591IllustrateGateTests: XCTestCase {
         let engine = makeEngine(permission: .notDetermined)
         let asking = Task { await engine.allowsPrivateCloudCompute(for: record) }
         try await waitForSheet(record, on: engine)
-        await engine.resolveCloudConsent(decision: decision)
-        let allowed = await asking.value
+        await engine.resolveCloudConsent(record.id, decision: decision)
+        let allowed = try await within { await asking.value }
         return (allowed, engine.cloudConsent[.applePCC] ?? .notDetermined)
     }
 
@@ -170,14 +168,96 @@ final class Night591IllustrateGateTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(300))
             XCTAssertEqual(engine.pendingCloudConsent?.id, first.id, "the second request took the sheet")
 
-            await engine.resolveCloudConsent(decision: .allowOnce)
-            let firstAllowed = await askingFirst.value
+            await engine.resolveCloudConsent(first.id, decision: .allowOnce)
+            let firstAllowed = try await within { await askingFirst.value }
             XCTAssertTrue(firstAllowed)
             try await waitForSheet(second, on: engine)
-            await engine.resolveCloudConsent(decision: .allowOnce)
-            let secondAllowed = await askingSecond.value
+            // A second tap on the first sheet, which is still closing.
+            await engine.resolveCloudConsent(first.id, decision: .allowAndRemember)
+            XCTAssertEqual(engine.pendingCloudConsent?.id, second.id, "the second request was answered unseen")
+            XCTAssertEqual(engine.cloudConsent[.applePCC] ?? .notDetermined, .notDetermined)
+            await engine.resolveCloudConsent(second.id, decision: .allowOnce)
+            let secondAllowed = try await within { await askingSecond.value }
             XCTAssertTrue(secondAllowed)
         }
+    }
+
+    // MARK: A sheet no window shows
+
+    private func shortenTheLimit(to limit: Duration) {
+        let saved = RAGService.consentSheetLimit
+        RAGService.consentSheetLimit = limit
+        addTeardownBlock { @MainActor in RAGService.consentSheetLimit = saved }
+    }
+
+    /// Through the first 5.9.1 builds a picture's request waited for good, and so did every answer behind it.
+    func testAPicturesRequestNobodyShowsIsGivenUpAndTheAnswerBehindItAsks() async throws {
+        shortenTheLimit(to: .milliseconds(1_000))
+        let engine = makeEngine(permission: .notDetermined)
+        let picture = IllustrateGate.record(for: "A red barn.")
+        let answer = answerRecord()
+        let drawing = Task { await engine.allowsPrivateCloudCompute(for: picture) }
+        for _ in 0..<50 where engine.pendingCloudConsent?.id != picture.id {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertEqual(engine.pendingCloudConsent?.id, picture.id)
+        let asking = Task { await engine.cloudConsentDecision(for: .applePCC, record: answer) }
+
+        let drawn = try await within { await drawing.value }
+        XCTAssertFalse(drawn)
+        XCTAssertEqual(engine.cloudConsent[.applePCC] ?? .notDetermined, .notDetermined, "a choice was saved")
+        XCTAssertFalse(engine.consentRequestWentUnseen, "the next answer's Deny would read as a sheet nobody saw")
+        try await waitForSheet(answer, on: engine)
+        await engine.resolveCloudConsent(answer.id, decision: .allowOnce)
+        let decision = try await within { await asking.value }
+        XCTAssertEqual(decision, .allowOnce)
+    }
+
+    func testASheetThatIsOpenWaitsForThePerson() async throws {
+        shortenTheLimit(to: .milliseconds(700))
+        let engine = makeEngine(permission: .notDetermined)
+        let picture = IllustrateGate.record(for: "A red barn.")
+        let drawing = Task { await engine.allowsPrivateCloudCompute(for: picture) }
+        for _ in 0..<30 where engine.pendingCloudConsent?.id != picture.id {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        var window: CloudConsentTurn? = CloudConsentTurn()
+        window?.request(picture)
+        window?.opened(picture.id)
+        try await Task.sleep(for: .milliseconds(2_000))
+        XCTAssertEqual(engine.pendingCloudConsent?.id, picture.id, "it was given up while the person was reading")
+
+        // The window is closed with its sheet up, so nothing says the sheet closed.
+        window = nil
+        let drawn = try await within { await drawing.value }
+        XCTAssertFalse(drawn)
+        XCTAssertNil(engine.pendingCloudConsent)
+    }
+
+    /// The next sheet opens when the one before it has closed. SwiftUI may not present an item set during the closing.
+    func testAWindowShowsTheNextRequestOnceTheLastSheetHasClosed() {
+        let window = CloudConsentTurn()
+        let (first, second) = (IllustrateGate.record(for: "A red barn."), answerRecord())
+        window.request(first)
+        XCTAssertEqual(window.shown?.id, first.id)
+        window.opened(first.id)
+        XCTAssertTrue(CloudConsentTurn.isOpen(first.id))
+
+        window.request(nil)
+        XCTAssertNil(window.shown)
+        window.request(second)
+        XCTAssertNil(window.shown, "the first sheet is still closing")
+        XCTAssertFalse(CloudConsentTurn.isOpen(second.id))
+        window.closed()
+        XCTAssertEqual(window.shown?.id, second.id)
+        XCTAssertFalse(CloudConsentTurn.isOpen(first.id))
+
+        // Settled while its sheet was closing: nothing opens after it.
+        window.opened(second.id)
+        window.request(first)
+        window.request(nil)
+        window.closed()
+        XCTAssertNil(window.shown)
     }
 
     // MARK: A tap that opens nothing
@@ -201,7 +281,8 @@ final class Night591IllustrateGateTests: XCTestCase {
         let service = ImagePlaygroundService.shared
         service.notice = nil
         service.showImagePlayground = false
-        await service.presentPlaygroundFromResponse("A red barn beside a lake.").value
+        let tap = service.presentPlaygroundFromResponse("A red barn beside a lake.")
+        try await within { await tap.value }
         XCTAssertFalse(service.showImagePlayground, "Apple's sheet was opened")
     }
 
@@ -220,16 +301,49 @@ final class Night591IllustrateGateTests: XCTestCase {
 
             let request = ImageGenerationRequest(
                 prompt: "A red barn beside a lake.", sourceText: nil, style: .illustration, containerId: nil)
-            let result = await service.generateImage(from: request)
+            let result = try await within { await service.generateImage(from: request) }
             XCTAssertFalse(service.showImagePlayground, "Apple's sheet was opened")
             XCTAssertEqual(result.error, refusal.message)
         }
     }
 
+    /// On-Device picked after Just Once and before the sheet opens. Fails when the choices are read only at the tap.
+    func testAChoiceMadeWhileThePictureIsPreparedIsObeyed() async throws {
+        guard #available(iOS 27.0, macOS 27.0, *) else { throw XCTSkip("26 makes the picture on the device") }
+        let service = ImagePlaygroundService.shared
+        let engine = makeEngine(permission: .notDetermined)
+        present(engine, picking: .automatic)
+        service.notice = nil
+        service.showImagePlayground = false
+
+        let tap = service.presentPlaygroundFromResponse("A red barn beside a lake.")
+        for _ in 0..<150 where engine.pendingCloudConsent == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let request = try XCTUnwrap(engine.pendingCloudConsent)
+        openConsentSheet(for: request)
+        await engine.resolveCloudConsent(request.id, decision: .allowOnce)
+        UserDefaults.standard.set(FoundationModelPreference.core3B.rawValue, forKey: "foundationModelPreference")
+        try await within { await tap.value }
+        XCTAssertFalse(service.showImagePlayground, "Apple's sheet was opened")
+        XCTAssertEqual(service.notice, IllustrateGate.Refusal.onDevicePicked.notice)
+    }
+
     func testIllustrateSaysSoWhenTheAppHasNoEngineYet() async throws {
         guard #available(iOS 27.0, macOS 27.0, *) else { throw XCTSkip("26 makes the picture on the device") }
-        _ = makeEngine(permission: .notDetermined)
+        // The permission alone, since an engine made here takes the empty place a moment later. Through 2026-12-25 it did,
+        // and the tap waited for an answer to a sheet nobody showed.
+        for key in ["cloudConsent.applePCC", "pcc.setting"] {
+            let saved = UserDefaults.standard.object(forKey: key)
+            addTeardownBlock { UserDefaults.standard.set(saved, forKey: key) }
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+        UserDefaults.standard.set(CloudConsentState.notDetermined.rawValue, forKey: "cloudConsent.applePCC")
         present(nil, picking: .automatic)
+        // An engine an earlier test made may still be about to take it.
+        try await Task.sleep(for: .milliseconds(200))
+        RAGService.activePresentedInstance = nil
+        XCTAssertNil(RAGService.activePresentedInstance)
         try await tapIllustrate()
         XCTAssertEqual(ImagePlaygroundService.shared.notice, .notReady)
     }

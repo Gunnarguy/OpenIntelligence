@@ -26,7 +26,19 @@ final class SpotlightIndexService {
     private let searchableIndex = CSSearchableIndex.default()
     private let domainIdentifier = "com.openintelligence.documents"
 
-    private init() {}
+    /// The app uses `shared`. A test makes its own and replaces the three below, so it writes nothing to the index.
+    init() {}
+
+    /// The records entries are made from, and how a run over many of them writes and removes entries.
+    var records: @MainActor () -> (libraries: [KnowledgeContainer], documents: [Document]) = {
+        (OILibraryEntityQuery.loadContainers(), OIDocumentEntityQuery.loadDocumentRecords())
+    }
+    var writeEntries: @MainActor ([CSSearchableItem]) async throws -> Void = {
+        try await CSSearchableIndex.default().indexSearchableItems($0)
+    }
+    var removeEntries: @MainActor ([String]) async throws -> Void = {
+        try await CSSearchableIndex.default().deleteSearchableItems(withIdentifiers: $0)
+    }
 
     /// The Settings switch "Spotlight Indexing", on until the person turns it off.
     nonisolated static var isEnabled: Bool {
@@ -85,6 +97,7 @@ final class SpotlightIndexService {
     /// Index a container (library) for Spotlight search
     func indexContainer(_ container: KnowledgeContainer) {
         let item = Self.libraryItem(container, domain: domainIdentifier)
+        removedMeanwhile.remove(item.uniqueIdentifier)
 
         HardwareTelemetryState.shared.pulse(.dataDecoding, intensity: 0.5, duration: 0.2)
         searchableIndex.indexSearchableItems([item]) { error in
@@ -98,6 +111,7 @@ final class SpotlightIndexService {
 
     /// Remove a container from Spotlight index
     func deindexContainer(id: UUID) {
+        noteRemoved("container-\(id.uuidString)")
         searchableIndex.deleteSearchableItems(withIdentifiers: ["container-\(id.uuidString)"]) { error in
             if let error = error {
                 Log.error("[Spotlight] Failed to deindex container \(id): \(error.localizedDescription)", category: .initialization)
@@ -139,6 +153,7 @@ final class SpotlightIndexService {
         // Document-specific attributes
         attributeSet.metadataModificationDate = Date()
         attributeSet.addedDate = Date()
+        removedMeanwhile.remove(item.uniqueIdentifier)
 
         searchableIndex.indexSearchableItems([item]) { error in
             if let error = error {
@@ -161,6 +176,7 @@ final class SpotlightIndexService {
     func deindexDocument(id: UUID, containerId: UUID? = nil) {
         // Passages still being written are removed once they are (`indexDocumentChunks`).
         passageIndexing[id]?.task.cancel()
+        noteRemoved("document-\(id.uuidString)")
         importing.remove(id)
         let library = containerId ?? (knownDocuments ?? Self.readKnownDocuments())?[id]
         updateKnownDocuments { $0[id] = nil }
@@ -182,6 +198,12 @@ final class SpotlightIndexService {
     /// Remove all documents in a container from Spotlight index
     func deindexAllDocuments(in containerId: UUID) {
         for writing in passageIndexing.values where writing.library == containerId { writing.task.cancel() }
+        if writesUnderWay > 0 {
+            let now = records()
+            for document in now.documents where (document.containerId ?? now.libraries.first?.id) == containerId {
+                noteRemoved("document-\(document.id.uuidString)")
+            }
+        }
         updateKnownDocuments { known in known = known.filter { $0.value != containerId } }
         searchableIndex.deleteSearchableItems(withDomainIdentifiers: ["\(domainIdentifier).\(containerId.uuidString)"]) { error in
             if let error = error {
@@ -216,39 +238,97 @@ final class SpotlightIndexService {
         await indexFromStoredRecords(documentIds: documentIds, libraryIds: libraryIds, asUpdate: asUpdate)
     }
 
-    /// How many documents were written; nil when it stopped before the last entry.
+    /// What the background task does. The rewrite comes first (`rewriteEntriesOnce`): after an update the app may not have
+    /// been opened yet, and the refresh keeps the app item an entry from 5.9 carries. A run its time limit stops goes on
+    /// at the next one, or when the app opens.
+    func refreshInBackground(defaults: UserDefaults = .standard) async {
+        await rewriteEntriesOnce(defaults: defaults)
+        guard !Task.isCancelled else { return }
+        await reindexFromStoredRecords(asUpdate: true)
+    }
+
+    /// How many documents the records list; nil when it stopped before the last entry, or when the libraries couldn't be
+    /// read: there is always one, and the documents' entries name theirs. With `progress`, the last entry written is kept
+    /// there, and the next run given the same goes on after it.
+    ///
+    /// A document can be deleted while this runs. Its entry is left out if it goes before its batch is written, and
+    /// removed again if it goes while the batch is: an entry never expires, so one written back would stay for good.
     @discardableResult
     private func indexFromStoredRecords(
-        documentIds: Set<UUID>?, libraryIds: Set<UUID>?, asUpdate: Bool
+        documentIds: Set<UUID>?, libraryIds: Set<UUID>?, asUpdate: Bool, progress: UserDefaults? = nil
     ) async -> Int? {
-        let entries = Self.itemsFromStoredRecords(
-            domain: domainIdentifier, documentIds: documentIds, libraryIds: libraryIds)
-        if !asUpdate {
-            for (item, document) in entries where document != nil {
-                guard let document else { continue }
-                let preview =
-                    document.totalChunks <= Self.largestDocumentForAPreview
-                    ? await Self.textPreview(of: document.id) : await Self.beginningOfText(of: document.id)
-                if let preview { item.attributeSet.contentDescription = preview }
-            }
+        let read = records()
+        guard !read.libraries.isEmpty else { return nil }
+        let entries = Self.entries(
+            from: read, domain: domainIdentifier, documentIds: documentIds, libraryIds: libraryIds
+        ).sorted { $0.item.uniqueIdentifier < $1.item.uniqueIdentifier }
+        let written = progress?.string(forKey: Self.rewrittenUpToKey) ?? ""
+        let waiting = entries.filter { $0.item.uniqueIdentifier > written }
+        writesUnderWay += 1
+        defer {
+            writesUnderWay -= 1
+            if writesUnderWay == 0 { removedMeanwhile = [] }
         }
-        let items = entries.map { $0.item }
-        items.forEach { $0.isUpdate = asUpdate }
-        for batch in stride(from: 0, to: items.count, by: 200) {
-            // Turned off while this ran: the switch's own removal covers what was written.
-            guard Self.isEnabled else { return nil }
-            let slice = Array(items[batch..<min(batch + 200, items.count)])
+        for start in stride(from: 0, to: waiting.count, by: Self.entriesPerWrite) {
+            // Turned off while this ran: the switch's own removal covers what was written. Or the background task's time
+            // is up.
+            guard Self.isEnabled, !Task.isCancelled else { return nil }
+            let batch = waiting[start..<min(start + Self.entriesPerWrite, waiting.count)]
+            if !asUpdate {
+                for (item, document) in batch {
+                    guard let document else { continue }
+                    let preview =
+                        document.totalChunks <= Self.largestDocumentForAPreview
+                        ? await Self.textPreview(of: document.id) : await Self.beginningOfText(of: document.id)
+                    if let preview { item.attributeSet.contentDescription = preview }
+                }
+            }
+            guard let listed = identifiersListedNow(for: batch) else { return nil }
+            let items = batch.map { $0.item }.filter { listed.contains($0.uniqueIdentifier) && !wasRemoved($0) }
+            items.forEach { $0.isUpdate = asUpdate }
             do {
-                try await searchableIndex.indexSearchableItems(slice)
+                if !items.isEmpty { try await writeEntries(items) }
+                let listedAfter = identifiersListedNow(for: batch)
+                let gone = items.filter {
+                    !Self.isEnabled || wasRemoved($0) || listedAfter?.contains($0.uniqueIdentifier) == false
+                }
+                if !gone.isEmpty { try await removeEntries(gone.map(\.uniqueIdentifier)) }
             } catch {
                 Log.error("[Spotlight] Re-index failed: \(error.localizedDescription)", category: .initialization)
                 return nil
             }
+            if let last = batch.last { progress?.set(last.item.uniqueIdentifier, forKey: Self.rewrittenUpToKey) }
         }
         Log.info(
-            "[Spotlight] \(asUpdate ? "Refreshed" : "Re-indexed") \(items.count) entries from stored records",
+            "[Spotlight] \(asUpdate ? "Refreshed" : "Re-indexed") \(waiting.count) entries from stored records",
             category: .initialization)
         return entries.filter { $0.document != nil }.count
+    }
+
+    /// How many entries go to the index at a time.
+    nonisolated static let entriesPerWrite = 200
+
+    /// Runs of `indexFromStoredRecords` that haven't ended, and the entries removed since the first of them began. A
+    /// document's entry goes before its record does, so the records alone don't say it is being deleted.
+    private var writesUnderWay = 0
+    private var removedMeanwhile: Set<String> = []
+
+    private func noteRemoved(_ identifier: String) {
+        if writesUnderWay > 0 { removedMeanwhile.insert(identifier) }
+    }
+
+    private func wasRemoved(_ item: CSSearchableItem) -> Bool {
+        removedMeanwhile.contains(item.uniqueIdentifier)
+    }
+
+    /// The identifiers the records list now. Nil when they list no library, or no document and the batch has one: a list
+    /// that can't be read comes back empty too, and that isn't a deletion.
+    private func identifiersListedNow(for batch: ArraySlice<Entry>) -> Set<String>? {
+        let now = records()
+        if now.documents.isEmpty, batch.contains(where: { $0.document != nil }) { return nil }
+        if now.libraries.isEmpty { return nil }
+        return Set(
+            now.documents.map { "document-\($0.id.uuidString)" } + now.libraries.map { "container-\($0.id.uuidString)" })
     }
 
     /// A text preview reads the document's whole text from the full-text store and keeps 500
@@ -304,43 +384,56 @@ final class SpotlightIndexService {
     /// Once, on the first launch of 5.9.1: the document and library entries 5.7 to 5.9 made carry an app item, which can
     /// take the tap (`documentItem`, `libraryItem`), and those 5.6 made expire after 30 days. Each one is written again
     /// whole: "index insertions are treated as a full delete of any existing item, followed by an insert"
-    /// (CSSearchableItem.h, read 2026-12-24), and an update would keep what the entry has. Tried again at the next
-    /// launch when it didn't finish; 5.7's own rewrite counted as done either way.
+    /// (CSSearchableItem.h, read 2026-12-24), and an update would keep what the entry has. A run that is cut short goes
+    /// on where it stopped. Each window asks for this when it opens, and the background task before its refresh
+    /// (`refreshInBackground`). One run is under way at a time.
     ///
-    /// The pages the app gave Spotlight as activities go too: "Viewing Lease.pdf" carried the document as its app item and
-    /// is no longer offered (`annotateActiveDocument`). A chat or a library is offered again when it is next opened.
+    /// The pages the app gave Spotlight as activities go too: "Viewing Lease.pdf" carried the document as its app item.
+    /// From 5.9.1 the app offers no page of its own to search, only these entries and the passages.
     func rewriteEntriesOnce(defaults: UserDefaults = .standard) async {
-        guard Self.shouldRewriteEntries(in: defaults) else { return }
-        guard let written = await indexFromStoredRecords(documentIds: nil, libraryIds: nil, asUpdate: false)
+        guard !isRewriting, Self.shouldRewriteEntries(in: defaults) else { return }
+        isRewriting = true
+        defer { isRewriting = false }
+        guard
+            let listed = await indexFromStoredRecords(
+                documentIds: nil, libraryIds: nil, asUpdate: false, progress: defaults)
         else { return }
-        // Documents are listed and none was read: the records couldn't be read this time.
-        if written == 0, let known = knownDocuments ?? Self.readKnownDocuments(), !known.isEmpty { return }
+        // Documents are known and none was read: the records couldn't be read this time.
+        if listed == 0, let known = knownDocuments ?? Self.readKnownDocuments(), !known.isEmpty { return }
         await NSUserActivity.deleteAllSavedUserActivities()
         defaults.set(true, forKey: Self.rewrittenKey)
+        defaults.removeObject(forKey: Self.rewrittenUpToKey)
     }
 
+    private var isRewriting = false
+
     nonisolated static let rewrittenKey = "spotlightEntriesRewrittenFor591"
+    /// The last entry the rewrite wrote, while it isn't finished.
+    nonisolated static let rewrittenUpToKey = "spotlightEntriesRewrittenUpTo591"
 
     /// Not with the switch off: nothing is listed then, and turning it on writes every entry new.
     nonisolated static func shouldRewriteEntries(in defaults: UserDefaults) -> Bool {
         defaults.object(forKey: "enableSpotlightIndexing") as? Bool != false && !defaults.bool(forKey: rewrittenKey)
     }
 
+    typealias Entry = (item: CSSearchableItem, document: OIDocumentEntity?)
+
     /// One entry per library and per document, each document's with its record. The records are
     /// two small files (one record per library and per document, no passages), so they are read
-    /// here, where they are decoded.
-    private static func itemsFromStoredRecords(
-        domain: String, documentIds: Set<UUID>?, libraryIds: Set<UUID>?
-    ) -> [(item: CSSearchableItem, document: OIDocumentEntity?)] {
-        let containers = OILibraryEntityQuery.loadContainers()
-        var items: [(item: CSSearchableItem, document: OIDocumentEntity?)] = []
+    /// on the main actor, where they are decoded.
+    private static func entries(
+        from records: (libraries: [KnowledgeContainer], documents: [Document]), domain: String,
+        documentIds: Set<UUID>?, libraryIds: Set<UUID>?
+    ) -> [Entry] {
+        let containers = records.libraries
+        var items: [Entry] = []
         for container in containers where libraryIds?.contains(container.id) ?? (documentIds == nil) {
             items.append((libraryItem(container, domain: domain), nil))
         }
         guard libraryIds == nil || documentIds != nil else { return items }
         let defaultLibrary = containers.first?.id
         let libraryNames = Dictionary(containers.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-        for record in OIDocumentEntityQuery.loadDocumentRecords() where documentIds?.contains(record.id) ?? true {
+        for record in records.documents where documentIds?.contains(record.id) ?? true {
             // A document stored before libraries existed has no library id and lives in the first one.
             guard let libraryId = record.containerId ?? defaultLibrary else { continue }
             let document = OIDocumentEntityQuery.entity(for: record, libraryNames: libraryNames)

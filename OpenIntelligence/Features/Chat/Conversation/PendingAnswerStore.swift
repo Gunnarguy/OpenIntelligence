@@ -25,6 +25,22 @@ import Foundation
         /// and iOS ended the app during the checks that follow, before it was saved; the reopened chat asked the
         /// question again from the start. With the text kept here the chat shows that answer instead.
         var answer: String? = nil
+        /// Whether Maximum's model wrote `answer`, which uses one of the free plan's runs when the chat shows it.
+        var maximumWroteIt: Bool? = nil
+        /// The answer's message, when the conversation couldn't be saved with it (5.9.1). `answer` is then what the chat
+        /// showed, and its run is counted already.
+        var unsavedMessage: UUID? = nil
+        /// The conversation `unsavedMessage` belongs to.
+        var threadId: UUID? = nil
+
+        /// What the chat says under `answer` when it shows it after a relaunch.
+        var restoredNote: String {
+            unsavedMessage == nil
+                ? "\n\n*(Saved before its sources were checked: iOS closed the app in the background. "
+                    + "Ask again for the checked answer with its sources.)*"
+                : "\n\n*(This device couldn't save the conversation when this was answered, so the sources are missing. "
+                    + "Ask again for the answer with its sources.)*"
+        }
     }
 
     /// How old a lost question may be and still be asked again by itself.
@@ -55,35 +71,86 @@ import Foundation
     }
 
     /// Keeps the written answer with its question's record, for the chat to show if the app ends before it is saved.
-    static func keepAnswer(_ text: String, forQuestion messageId: UUID?) {
+    /// `fromLongRun` is what the words themselves say (`LLMStreamEvent.isFromLongRun`): a Maximum question handed to
+    /// Standard is no Maximum run.
+    static func keepAnswer(_ text: String, forQuestion messageId: UUID, fromLongRun: Bool = false) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let messageId, var record = current, record.messageId == messageId else { return }
+        guard !trimmed.isEmpty, var record = current, record.messageId == messageId else { return }
         record.answer = trimmed
+        record.maximumWroteIt = fromLongRun && RAGQualityMode(rawValue: record.mode)?.canonical == .maximum
         save(record)
     }
 
+    /// The answer to a question is in the conversation. The question is forgotten once the conversation is saved with
+    /// it. When that save failed, as on a full disk, the record stays and holds the answer for the next launch: through
+    /// 5.9 it was cleared either way, and a relaunch lost the answer. Its run is counted now, so the record says none is
+    /// left to count.
+    static func finish(
+        question messageId: UUID, answer: String, message: UUID, threadId: UUID?, isSaved: Bool
+    ) {
+        guard !isSaved else { return clear(question: messageId) }
+        guard var record = current, record.messageId == messageId else { return }
+        record.answer = answer
+        record.maximumWroteIt = nil
+        record.unsavedMessage = message
+        record.threadId = threadId
+        save(record)
+        UserDefaults.standard.synchronize()
+    }
+
+    /// Forgets an answer whose conversation couldn't be saved, once a later save holds it.
+    static func forgetOnceSaved(_ isSaved: (UUID) -> Bool) {
+        if let message = current?.unsavedMessage, isSaved(message) { clear() }
+    }
+
+    /// Forgets the question, and returns once that's saved. The chat counts a Maximum run only after this, both for an
+    /// answer that arrives and for one shown after a relaunch, and the second needs the record. So an app that ends in
+    /// between counts an answer once or not at all, and never twice (5.9.1).
     static func clear() {
         UserDefaults.standard.removeObject(forKey: key)
+        // Apple calls this unnecessary, and it's the documented way to wait for a removal to be written.
+        UserDefaults.standard.synchronize()
     }
 
     /// Forgets this question once its answer, or the reason there is none, is saved in the conversation. The record of a
     /// question asked since stays.
     static func clear(question messageId: UUID) {
-        if current?.messageId == messageId { clear() }
+        clear { $0 == messageId }
+    }
+
+    /// Forgets the question only when it's one of a window's own. The windows share this record, and through the first
+    /// 5.9.1 builds Stop or Clear Chat in one forgot the question another was answering.
+    static func clear(where isOwn: (UUID) -> Bool) {
+        if let question = current?.messageId, isOwn(question) { clear() }
     }
 
     static func save(_ record: Record) {
         if let data = try? JSONEncoder().encode(record) { UserDefaults.standard.set(data, forKey: key) }
     }
 
+    /// The question to put back in the open conversation, when the save that failed had left it out too. Only in its own
+    /// conversation, or in an empty one, which is what opens when its own was never saved.
+    nonisolated static func unsavedQuestion(
+        _ record: Record?, among messageIds: [UUID], threadId: UUID?, containerId: UUID?, now: Date = Date()
+    ) -> ChatMessage? {
+        guard let record, record.unsavedMessage != nil, record.containerId == containerId,
+            !messageIds.contains(record.messageId), messageIds.isEmpty || record.threadId == threadId,
+            now.timeIntervalSince(record.askedAt) < resumeWindow
+        else { return nil }
+        return ChatMessage(
+            id: record.messageId, role: .user, content: record.question, timestamp: record.askedAt,
+            containerId: record.containerId)
+    }
+
     /// The record when the chat's last message is its question, unanswered, in the same library and mode, asked within
-    /// the window, and not already asked again once. Nil otherwise.
+    /// the window, and not already asked again once. Nil otherwise. An answer that couldn't be saved is only shown, so
+    /// neither the mode nor a second try matters to it.
     nonisolated static func resumable(
         _ record: Record?, lastMessageId: UUID?, lastMessageIsQuestion: Bool, containerId: UUID?, mode: RAGQualityMode,
         now: Date = Date()
     ) -> Record? {
-        guard let record, !record.resumed, lastMessageIsQuestion, record.messageId == lastMessageId,
-            record.containerId == containerId, record.mode == mode.rawValue,
+        guard let record, lastMessageIsQuestion, record.messageId == lastMessageId, record.containerId == containerId,
+            record.unsavedMessage != nil || (!record.resumed && record.mode == mode.rawValue),
             now.timeIntervalSince(record.askedAt) < resumeWindow
         else { return nil }
         return record

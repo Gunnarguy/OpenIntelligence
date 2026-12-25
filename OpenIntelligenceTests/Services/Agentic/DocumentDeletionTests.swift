@@ -32,6 +32,8 @@ final class DocumentDeletionTests: XCTestCase {
     func testADocumentNotInTheLibrariesIsRefusedAndNothingIsDeleted() async throws {
         guard #available(iOS 26.0, macOS 26.0, *) else { throw XCTSkip("needs iOS 26") }
         let engine = RAGService()
+        // Not read yet is another answer (5.9.1).
+        for _ in 0..<300 where !engine.hasLoadedDocumentsFromDisk { try await Task.sleep(for: .milliseconds(100)) }
         do {
             _ = try await DocumentDeletion.documents([UUID()], in: engine, attempts: 2)
             XCTFail("an unknown document was accepted")

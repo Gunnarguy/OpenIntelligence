@@ -1,6 +1,6 @@
 # Billing and Limits
 
-The plans OpenIntelligence 5.9 sells, what each one allows, how the app keeps earlier purchases, and how prices and sales are set. The limits come from `QuotaPolicy.swift` and the product identifiers from `BillingProduct.swift`, both checked on 2026-12-24. Where this page and the code disagree, the code is right.
+The plans OpenIntelligence 5.9 sells, what each one allows, how the app keeps earlier purchases, and how prices and sales are set. The limits come from `QuotaPolicy.swift` and the product identifiers from `BillingProduct.swift`, both checked on 2026-12-24. "From 5.9.1" marks what the next version does differently. Where this page and the code disagree, the code is right.
 
 ## 1. Product Identifier Register
 
@@ -26,7 +26,7 @@ The limits are in [QuotaPolicy.swift](../OpenIntelligence/Services/Infrastructur
 | **Document Limit** | 5 documents | 1,000 documents | Unlimited |
 | **Library Limit** | 1 library | 10 libraries | 20 libraries |
 | **Conversations in each library** | 5 | 20 | Unlimited |
-| **Maximum Mode Runs** | 3 per day | Unlimited | Unlimited |
+| **Maximum Mode Runs** (from 5.9.1, Go Deeper in Maximum counts too) | 3 per day | Unlimited | Unlimited |
 | **Standard Mode Runs** | Unlimited | Unlimited | Unlimited |
 | **Deep Think Runs** | Unlimited | Unlimited | Unlimited |
 | **Private Cloud Compute** | Yes, on iOS, iPadOS and macOS 27, after you agree | Same | Same |
@@ -50,8 +50,38 @@ their five documents around.
 
 The conversation limit counts a library's conversations (`RAGService.countedThreadCount`), and the plans screen's
 "Chats here" shows the same count. It leaves out one: the library's chat from before 4.4, which 4.4 to 5.9 did not show
-and the version after 5.9 brings back, so it takes no place from the person (2026-12-24).
+and 5.9.1 brings back, so it takes no place from the person (2026-12-24).
 `[evidence_level: code_verified, confidence: high]`
+
+### What counts as a Maximum run
+
+The limit is the same as before, three a day on Free. What changed for 5.9.1 is when a run is counted.
+
+- **From 5.9.1** a run is counted once its answer is back, and only when Apple's model wrote something in it
+  (`QuotaPolicy.countsAsMaximumRun`). A question, a Retry and a Go Deeper asked with Maximum selected all count.
+- **These aren't counted:** a run that failed or was stopped, a run the app finished as a Standard answer, an answer
+  copied from a document with no model, an answer made of excerpts because the model couldn't run, and a question asked
+  of a library with nothing in it. A run that searched and found nothing is counted, because the model planned its
+  searches.
+- **It counts for the day the question was asked**, in Chat and from Siri or Shortcuts. An answer that comes back after
+  midnight takes nothing from the new day. Setting the device's clock back gives no extra runs
+  (`MaximumModeQuotaStore`).
+- **Through 5.9** a run was counted when the question was sent, so one that failed or was stopped cost one of the three.
+  Go Deeper with Maximum selected cost none.
+- With the three used, the app says so before it starts another, and offers the other modes and the plans
+  (`ChatScreen.canAskInSelectedMode`). A Retry stopped this way keeps the question and its answer on screen from 5.9.1.
+  Through 5.9 it removed both.
+
+`[evidence_level: code_verified, confidence: high, evidence_source: QuotaPolicy.swift countsAsMaximumRun; ChatScreen+Sending.swift canAskInSelectedMode and countMaximumRun; ChatScreen+Actions.swift goDeeper; 5.9's ChatScreen+Sending.swift:213-217; read 2026-12-25]`
+
+### What the app says at a limit (from 5.9.1)
+
+- **Libraries, on Lifetime.** At 20 libraries a message says "You Have 20 Libraries" and "That's the most any plan has.
+  Delete one to make room for another." The other plans see the plans screen, because a bigger plan exists.
+- **Conversations.** The alert is titled "Conversation Limit Reached" and gives the plan's limit for a library. The list
+  itself is still headed "Evidence Threads", which I decided to keep (`Docs/ai/DESIGN.md`).
+
+`[evidence_level: code_verified, confidence: high, evidence_source: presentLibraryLimit; ThreadSidebarView.swift:148; MacShell.swift:280; read 2026-12-25]`
 
 ### What each plan advertises, and the rule behind it
 
@@ -79,6 +109,12 @@ library through a session and the count of conflict copies doesn't grow. My phon
 that check passes the app doesn't advertise sync any harder, and `testICloudSyncWaitsForTheTwoDeviceCheck` fails on the
 day the bullet is added, as a reminder.
 
+**When a plan ends (from 5.9.1).** The libraries that synced stop syncing and are marked Local Only on each device. Their
+copies stay on the device and in iCloud, and they sync again by themselves when the plan is back. Sync stops only when the
+App Store shows a purchase that ran out or was refunded, or shows no plan in two launches. Through 5.9 one empty answer
+switched every library to Local Only, and a plan that came back left them that way. Limits, prices and what each plan
+includes are the same as in 5.9. `[evidence_level: code_verified, confidence: high, evidence_source: WorkspaceSyncService+PausedLibraries.swift, EntitlementStore.swift; tests in Night591SyncPlanTests; not seen with a real lapse]`
+
 `[evidence_level: code_verified, confidence: exact, evidence_source: PlanBenefits.swift; phone trace 2026-11-01 11:16]`
 
 **How it opens.** The Plan & Usage row in Settings and the Plan block of the panel at the top of Settings both open the
@@ -87,6 +123,14 @@ with its own `PlanUpgradeEntryPoint`. On a Mac a Settings page replaces the list
 (`detailScroll` in `SettingsView+List.swift`). `[evidence_level: measured, macOS 27 and iOS 27 Simulator screenshots]`
 
 **What's on it, in order.**
+
+From 5.9.1 a notice comes first on a device where Apple's model can't run (`PlanDeviceNotice`). It says why (the device
+isn't eligible, Apple Intelligence is off, the model is still downloading, or it isn't available right now), that
+questions come back as excerpts, and that Deep Think and Maximum can't run on any plan. On a device that will never run
+them it also says what a paid plan does add there: room for more documents, libraries and conversations, and watched
+folders. Through 5.9 the screen offered Maximum with no daily cap on such a device and said nothing. The line under the
+table now reads "Apple Intelligence, Deep Think and Private Cloud Compute are in every plan, on devices that can run
+them." `[evidence_level: code_verified, confidence: high, evidence_source: PlanBenefits.swift PlanDeviceNotice and inEveryPlan; PlanUpgradeSheet.swift deviceNotice; read 2026-12-25]`
 
 1. The reason it opened, unless that was Settings.
 2. The "Your plan" panel: documents, libraries, conversations in the open library and Maximum left today when it's

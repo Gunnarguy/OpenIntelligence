@@ -155,8 +155,8 @@ extension DocumentLibraryView {
 
     /// When the viewer closes: Add to Library copies the files into the library's folder and runs the
     /// usual import review on them; Don't Add removes the app's copies. Either is about the files that were on screen,
-    /// and one that came while the viewer was closing is shown next. Each viewing copy is kept until its own file is
-    /// queued (`enqueueDocumentIngestion`), so nothing is lost.
+    /// and one that came while the viewer was closing is shown next. Each viewing copy is kept until its own file is in
+    /// the library (`ImportedFileStaging.importEnded`), so nothing is lost.
     @MainActor
     func finishOpenedFiles() {
         let files = OpenedFilesSheet.takeAnswered(from: openedFiles)
@@ -185,6 +185,10 @@ extension DocumentLibraryView {
 
     @MainActor
     private func addOpened(_ files: [URL], to library: UUID?) async {
+        // What an earlier Add left of them, when the app closed before the queue had them or their import failed. With it
+        // there, the same file came in as "Report-2.pdf". One a document or the queue uses stays.
+        let leftBehind = files.compactMap { ImportedFileStaging.workspaceFile(madeFrom: $0) }
+        await ragService.removeImportedCopies(of: leftBehind, after: nil)?.value
         let staged = await ImportedFileStaging.stageOpened(files)
         if !staged.failures.isEmpty {
             Log.error(
@@ -198,20 +202,25 @@ extension DocumentLibraryView {
         }
     }
 
+    /// Opened files an import review ended without: the viewer asks about them again, so each is added or refused. Left
+    /// unasked, they came back at every launch.
+    @MainActor
+    private func askAgain(about files: [URL]) {
+        guard !files.isEmpty else { return }
+        Task { @MainActor in
+            // Once at least: a sheet set while the review is still closing can be missed, as an alert is, and an alert
+            // that waited behind the review comes first.
+            repeat { try? await Task.sleep(for: .milliseconds(300)) } while documentsAlertIsUp
+            showOpenedFiles(files)
+        }
+    }
+
     /// Ingests a picked document and unlocks the onboarding step once any content exists.
     private func enqueueDocumentIngestion(_ urls: [URL], into library: UUID? = nil) {
         guard !urls.isEmpty else { return }
         DSHaptics.drop()  // Files dropped/selected feedback
         ImportedFileStaging.release(urls)
-        // A file past the plan's room fails in the queue, so its viewing copy stays.
-        let count = ragService.countedDocumentCount
-        var viewed: [URL] = []
-        for (place, url) in urls.enumerated() where entitlementStore.canAddDocument(currentCount: count + place) {
-            viewed += ImportedFileStaging.viewingCopies(behind: [url])
-        }
         ragService.enqueueDocuments(urls, containerId: library)
-        // The queue is saved by now, so these files are imported even if the app closes here.
-        ImportedFileStaging.discardViewingCopies(viewed)
         Task { @MainActor in
             onboardingStore.markSamplesImported()
         }
@@ -253,18 +262,22 @@ extension DocumentLibraryView {
         pendingImportURLs = []
         pendingImportLibraryId = nil
         pendingImportReview = nil
+        let opened = ImportedFileStaging.takeBack(leftOut)
         leftOut.forEach { try? FileManager.default.removeItem(at: $0) }
         enqueueDocumentIngestion(urls, into: library)
+        askAgain(about: opened)
     }
 
     @MainActor
     func discardPendingImportFiles() {
         let fileManager = FileManager.default
+        let opened = ImportedFileStaging.takeBack(pendingImportURLs)
         for url in pendingImportURLs {
             try? fileManager.removeItem(at: url)
         }
         pendingImportURLs = []
         pendingImportLibraryId = nil
+        askAgain(about: opened)
     }
 
     /// Imports the curated onboarding workspace so the document list is not empty.
@@ -417,15 +430,15 @@ extension DocumentLibraryView {
     @MainActor
     private func moveOffICloud(_ library: KnowledgeContainer) async {
         isRefreshingSharedWorkspace = true
-        sharedWorkspaceRefreshMessage = "Checking that all of \(library.name) is on this device..."
+        sharedWorkspaceRefreshMessage = nil
         defer { isRefreshingSharedWorkspace = false }
 
         let outcome = await workspaceSyncService.moveLibraryOffICloud(library) {
             containerService.setLocalOnly(library.id)
         }
         _ = await workspaceSyncService.reconfigureIfNeeded()
-        containerService.reloadFromDisk()
-        ragService.reloadWorkspaceData()
+        workspaceSyncService.reload(containerService, ragService)
+        libraryMovedOffICloud = library.id
         sharedWorkspaceRefreshMessage = outcome
     }
 
@@ -441,12 +454,9 @@ extension DocumentLibraryView {
         sharedWorkspaceRefreshMessage = nil
         Task { @MainActor in
             defer { isRefreshingSharedWorkspace = false }
-            _ = await workspaceSyncService.connectExistingICloudLibraries()
-            containerService.reloadFromDisk()
-            ragService.reloadWorkspaceData()
-            sharedWorkspaceRefreshMessage = workspaceSyncService.isUsingSharedWorkspace
-                ? "Libraries from iCloud were added here, and they stay in sync."
-                : workspaceSyncService.lastErrorMessage ?? workspaceSyncService.statusMessage
+            let outcome = await workspaceSyncService.connectExistingICloudLibraries()
+            workspaceSyncService.reload(containerService, ragService)
+            sharedWorkspaceRefreshMessage = outcome
         }
     }
 
@@ -465,8 +475,7 @@ extension DocumentLibraryView {
         }
         _ = await workspaceSyncService.reconfigureForExplicitICloudOptIn()
 
-        containerService.reloadFromDisk()
-        ragService.reloadWorkspaceData()
+        workspaceSyncService.reload(containerService, ragService)
 
         if let kept = keptLocalMessage(for: [library]) {
             sharedWorkspaceRefreshMessage = kept

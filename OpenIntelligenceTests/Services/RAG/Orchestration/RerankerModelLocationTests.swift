@@ -7,6 +7,7 @@
 
 import CoreML
 import XCTest
+import os
 
 @testable import OpenIntelligence
 
@@ -82,14 +83,71 @@ final class RerankerModelLocationTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: again.appendingPathComponent("weights/weight.bin").path))
     }
 
-    /// The Swift package ships its models uncompiled, a form Core ML refuses. Through 5.9 they were passed on as they were.
-    func testAnUncompiledModelIsCompiledOnceAndLoads() throws {
+    /// Through 5.9 a second load removed the copy the first had just returned, or the files it was still copying.
+    func testLoadsAtTheSameTimeEachGetAWholeCopy() throws {
+        let model = try makeModel("ReRankerModel", weights: "w1")
+        let root = try XCTUnwrap(root)
+        let broken = OSAllocatedUnfairLock(initialState: 0)
+        for round in 0..<40 {
+            let support = root.appendingPathComponent("support-\(round)")
+            DispatchQueue.concurrentPerform(iterations: 8) { _ in
+                let copy = RerankerModelLocation.stableCopy(of: model, under: support)
+                let weights = copy.flatMap { try? Data(contentsOf: $0.appendingPathComponent("weights/weight.bin")) }
+                if weights != Data("w1".utf8) { broken.withLock { $0 += 1 } }
+            }
+            let left = try FileManager.default.contentsOfDirectory(atPath: support.appendingPathComponent("Models").path)
+            XCTAssertEqual(left.count, 2, "\(left)")
+        }
+        XCTAssertEqual(broken.withLock { $0 }, 0)
+    }
+
+    /// The embedder and the reranker load at the same time. Through 5.9 the one that finished first removed the other's.
+    func testAnotherModelsUnfinishedCopyStays() throws {
+        let support = root.appendingPathComponent("support")
+        let models = support.appendingPathComponent("Models")
+        let another = ".staging-EmbeddingModel-\(UUID().uuidString)"
+        let unfinished = [another, ".staging-ReRankerModel-\(UUID().uuidString)", ".staging-\(UUID().uuidString)"]
+        for name in unfinished {
+            try FileManager.default.createDirectory(
+                at: models.appendingPathComponent(name), withIntermediateDirectories: true)
+        }
+        XCTAssertNotNil(
+            RerankerModelLocation.stableCopy(of: try makeModel("ReRankerModel", weights: "w1"), under: support))
+        let left = try FileManager.default.contentsOfDirectory(atPath: models.path).filter { $0.hasPrefix(".staging-") }
+        XCTAssertEqual(left, [another], "its own, and one of 5.9's with no model in its name, are removed")
+    }
+
+    private func shippedPackage() throws -> URL {
         var checkout = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 { checkout.deleteLastPathComponent() }
         let package = checkout.appendingPathComponent("OpenIntelligence/Resources/MLModels/EmbeddingModel.mlpackage")
         guard FileManager.default.fileExists(atPath: package.path) else {
             throw XCTSkip("The checkout isn't on this machine.")
         }
+        return package
+    }
+
+    /// As on a full disk.
+    private nonisolated final class RefusesMoves: FileManager, @unchecked Sendable {
+        let refused = OSAllocatedUnfairLock<URL?>(initialState: nil)
+        override func moveItem(at source: URL, to destination: URL) throws {
+            refused.withLock { $0 = source }
+            throw CocoaError(.fileWriteOutOfSpace)
+        }
+    }
+
+    func testACompiledModelThatCannotBeKeptIsNotLeftInTheTemporaryFolder() throws {
+        let files = RefusesMoves()
+        let support = root.appendingPathComponent("support")
+        XCTAssertNil(RerankerModelLocation.stableCopy(of: try shippedPackage(), under: support, fileManager: files))
+        let compiled = try XCTUnwrap(files.refused.withLock { $0 }, "nothing was compiled")
+        XCTAssertEqual(compiled.pathExtension, "mlmodelc")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: compiled.path), compiled.path)
+    }
+
+    /// The Swift package ships its models uncompiled, a form Core ML refuses. Through 5.9 they were passed on as they were.
+    func testAnUncompiledModelIsCompiledOnceAndLoads() throws {
+        let package = try shippedPackage()
         let support = root.appendingPathComponent("support")
         let compiled = try XCTUnwrap(RerankerModelLocation.stableCopy(of: package, under: support))
         XCTAssertEqual(compiled.pathExtension, "mlmodelc")

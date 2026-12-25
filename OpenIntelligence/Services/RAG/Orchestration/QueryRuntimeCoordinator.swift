@@ -181,6 +181,8 @@ final class QueryRuntimeCoordinator {
     ///   - cloudConsent: Current cloud consent state for Apple PCC
     ///   - forceAgentic: Whether the user forced agentic mode (e.g., "Go Deeper")
     ///   - inferenceConfig: The base inference config (will be mutated for PCC routing)
+    ///   - hasNothingToSearch: Whether the library holds no passages and the question brings none. Its plan then comes
+    ///     from the rules: the model took 6 to 9 seconds on the owner's iPhone to plan a search there is nothing for.
     /// - Returns: A fully resolved `QueryRuntimeContext`
     func resolveContext(
         question: String,
@@ -188,7 +190,8 @@ final class QueryRuntimeCoordinator {
         isAppleFMService: Bool,
         cloudConsent: CloudConsentState,
         forceAgentic: Bool,
-        inferenceConfig: InferenceConfig
+        inferenceConfig: InferenceConfig,
+        hasNothingToSearch: Bool = false
     ) async -> QueryRuntimeContext {
 
         var config = inferenceConfig
@@ -252,7 +255,8 @@ final class QueryRuntimeCoordinator {
             for: question,
             profile: queryProfile,
             requestedQualityMode: qualityMode,
-            allowToolCalling: qualityMode.usesAgenticOrchestrator
+            allowToolCalling: qualityMode.usesAgenticOrchestrator,
+            asksModel: !hasNothingToSearch
         )
 
         // Disable auto-escalation for Apple FMs because PCC context limits and 3B fallbacks

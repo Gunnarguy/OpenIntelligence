@@ -639,7 +639,7 @@ extension RAGService {
 
         let boosted = chunks.map { candidate -> (chunk: RetrievedChunk, structured: Bool) in
             let content = candidate.chunk.contextText
-            let lowerContent = content.lowercased()
+            let lowerContent = KeywordText.plainDigits(content).lowercased()
             let metadata = candidate.chunk.metadata
             let sectionKeywords = Self.trustedSectionKeywordSet(
                 title: metadata.sectionTitle,
@@ -864,8 +864,10 @@ extension RAGService {
         // table rows and rescued snippets still contribute lexical evidence.
         let chunkText = chunks.prefix(5)
             .map { chunk -> String in
-                let content = chunk.chunk.content.lowercased()
-                guard let parent = chunk.chunk.parentContent?.lowercased(), !parent.isEmpty, parent != content else {
+                let content = KeywordText.plainDigits(chunk.chunk.content).lowercased()
+                guard let parent = chunk.chunk.parentContent.map({ KeywordText.plainDigits($0).lowercased() }),
+                    !parent.isEmpty, parent != content
+                else {
                     return content
                 }
                 return content + " " + parent
@@ -947,7 +949,7 @@ extension RAGService {
         }
 
         // A question whose sheet already went unseen asks no more (5.7).
-        if consentUnavailableForThisEngine {
+        if consentUnavailableForThisEngine || Self.unseenConsentEngine === self {
             throw RAGServiceError.cloudConsentUnavailable(provider: provider)
         }
 
@@ -1030,7 +1032,11 @@ extension RAGService {
             // A sheet no window showed is not a refusal, and nothing was remembered.
             if consentRequestWentUnseen {
                 consentRequestWentUnseen = false
-                consentUnavailableForThisEngine = true
+                if asksThroughRelay {
+                    consentUnavailableForThisEngine = true
+                } else {
+                    Self.unseenConsentEngine = self
+                }
                 throw RAGServiceError.cloudConsentUnavailable(provider: provider)
             }
             throw RAGServiceError.cloudConsentDenied(provider: provider)
@@ -1095,8 +1101,10 @@ extension RAGService {
                     if asksThroughRelay {
                         CloudConsentRelay.shared.post(
                             record,
-                            resolve: { [weak self] decision in await self?.resolveCloudConsent(decision: decision) },
+                            resolve: { [weak self] decision in await self?.resolveCloudConsent(id, decision: decision) },
                             abandon: { [weak self] in self?.abandonCloudConsentRequest(id) })
+                    } else {
+                        giveUpConsentUnlessShown(id)
                     }
                 }
             } onCancel: {
@@ -1112,7 +1120,10 @@ extension RAGService {
     @MainActor
     func allowsPrivateCloudCompute(for record: CloudTransmissionRecord) async -> Bool {
         refreshCloudConsentFromDefaults()
-        return await cloudConsentDecision(for: .applePCC, record: record) != .deny
+        let decision = await cloudConsentDecision(for: .applePCC, record: record)
+        // A sheet nobody saw is this picture's, not the next answer's.
+        consentRequestWentUnseen = false
+        return decision != .deny
     }
 
     @MainActor
@@ -1124,7 +1135,8 @@ extension RAGService {
                 "chunks": "\(record.contextChunkCount)",
                 "relay": "\(asksThroughRelay)", "background": "\(Self.appIsInBackground)",
             ])
-        pendingCloudConsent = nil
+        // Another request's sheet stays up (5.9.1). Cleared here, its question or picture waited for good.
+        if pendingCloudConsent?.id == record.id { pendingCloudConsent = nil }
         lastCloudTransmission = record
         TelemetryCenter.emit(
             .system,
@@ -1321,26 +1333,25 @@ extension RAGService {
     }
 
     func registerDeletedDocuments(_ docs: [Document]) {
-        let deletedDocsURL = AppSupportPaths.baseDir().appendingPathComponent("deleted_documents.json")
-        let fm = FileManager.default
-        var deletedDocIDs: [String] = []
-        if fm.fileExists(atPath: deletedDocsURL.path),
-            let data = try? Data(contentsOf: deletedDocsURL)
-        {
-            deletedDocIDs = (try? JSONDecoder().decode([String].self, from: data)) ?? []
+        Self.changeDeletions(at: AppSupportPaths.baseDir().appendingPathComponent("deleted_documents.json")) {
+            $0.formUnion(docs.map(\.id.uuidString))
         }
-        var changed = false
-        for doc in docs {
-            let idStr = doc.id.uuidString
-            if !deletedDocIDs.contains(idStr) {
-                deletedDocIDs.append(idStr)
-                changed = true
-            }
-        }
-        if changed {
-            if let data = try? JSONEncoder().encode(deletedDocIDs) {
-                try? data.write(to: deletedDocsURL, options: .atomic)
-            }
+    }
+
+    /// Changes one of the two lists of deleted documents as it is at that moment, a sync pass's changes included. One
+    /// that can't be read in full is kept aside first: read as empty through 5.9, it was written over, and what it named
+    /// came back or was deleted on other devices too (found 2026-12-24).
+    nonisolated private static func changeDeletions(at url: URL, _ change: (inout Set<String>) -> Void) {
+        var before = Set<String>()
+        do {
+            before = try WorkspaceSyncService.idsOnThisDevice(at: url)
+            var after = before
+            change(&after)
+            guard after != before else { return }
+            // Not announced: the deletion this is the first step of saves the list of documents last, and that is.
+            try WorkspaceSyncService.changeIds(at: url, inICloud: false, announced: false, change)
+        } catch {
+            Log.error("[RAGService] \(url.lastPathComponent) was left as it is: \(error.localizedDescription)", category: .ingestion)
         }
     }
 
@@ -1351,14 +1362,14 @@ extension RAGService {
     func keepDeletionsOnThisDevice(_ docs: [Document]) {
         let libraries = containerService.containers
         let url = AppSupportPaths.baseDir().appendingPathComponent(WorkspaceSyncService.localDeletionsFileName)
-        let known = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([String].self, from: $0) } ?? []
-        let kept = Self.deletionsKeptHere(
-            known: known, deleted: docs,
-            localOnly: Set(libraries.filter { $0.syncMode == .localOnly }.map(\.id)),
-            shared: Set(libraries.filter { $0.syncMode == .iCloudShared }.map(\.id)),
-            firstLibrary: libraries.first?.id)
-        guard Set(kept) != Set(known), let data = try? JSONEncoder().encode(kept) else { return }
-        try? data.write(to: url, options: .atomic)
+        let localOnly = Set(libraries.filter { $0.syncMode == .localOnly }.map(\.id))
+        let shared = Set(libraries.filter { $0.syncMode == .iCloudShared }.map(\.id))
+        let firstLibrary = libraries.first?.id
+        Self.changeDeletions(at: url) { known in
+            known = Set(
+                Self.deletionsKeptHere(
+                    known: Array(known), deleted: docs, localOnly: localOnly, shared: shared, firstLibrary: firstLibrary))
+        }
     }
 
     /// `known` with the deleted documents of a Local Only library added, and without those of a library in iCloud: such a

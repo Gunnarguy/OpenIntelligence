@@ -268,6 +268,26 @@ extension RAGService {
     }
     @MainActor static var rebuildsInHand: [UUID: RebuildInHand] = [:]
 
+    /// The libraries being rebuilt, each with its rebuild: from the moment the library leaves its waiting list until the
+    /// rebuild ends, however it ends. For every engine of the app, since they write the same files. Through 5.9 a rebuild
+    /// showed only once its rows were in the queue, so a library that had lost its index was rebuilt twice at the same
+    /// time (found 2026-12-25).
+    @MainActor private(set) static var librariesBeingRebuilt: [UUID: UUID] = [:]
+
+    @MainActor static func isBeingRebuilt(_ library: UUID) -> Bool { librariesBeingRebuilt[library] != nil }
+
+    /// Notes that a rebuild has a library. False while another one has it.
+    @MainActor static func beginRebuild(_ rebuild: UUID, of library: UUID) -> Bool {
+        if let other = librariesBeingRebuilt[library] { return other == rebuild }
+        librariesBeingRebuilt[library] = rebuild
+        return true
+    }
+
+    /// Notes that a rebuild is done with a library, or with every one it has. Another rebuild's are left.
+    @MainActor static func endRebuild(_ rebuild: UUID, of library: UUID? = nil) {
+        librariesBeingRebuilt = librariesBeingRebuilt.filter { $1 != rebuild || library != nil && $0 != library }
+    }
+
     /// What the row of a rebuild's document in hand says when the document goes on after Pause or Cancel.
     static let finishesDocumentFirstDetail = "Finishing this document first"
 
@@ -469,38 +489,15 @@ extension RAGService {
     /// Tickets-2.jsonl" (demo copy of 37330a9 in the iOS 27 Simulator, 2026-10-20). A copy that a stored document or a
     /// queued import still names stays, and so does that of a document deleted a moment ago that Undo can still bring
     /// back: through 5.9 it came back without its file (found 2026-12-24).
+    /// - Returns: the removal, for a caller that gives one of these names out again.
     @MainActor
-    func removeImportedCopies(of urls: [URL], after unwinding: Task<Void, Never>?) {
-        // A file in that folder, never the folder.
-        let copies = urls.filter { $0.deletingLastPathComponent().path.contains("ImportedDocuments") }
-        guard !copies.isEmpty else { return }
-        Task { @MainActor [weak self] in
+    @discardableResult
+    func removeImportedCopies(of urls: [URL], after unwinding: Task<Void, Never>?) -> Task<Void, Never>? {
+        let copies = urls.filter(AppSupportPaths.isImportedCopy)
+        guard !copies.isEmpty else { return nil }
+        return Task { @MainActor [weak self] in
             await unwinding?.value
-            guard let self else { return }
-            // Before the stored documents are read, `documents` cannot say which copy a document names (a stop
-            // tapped at launch, on a restored rebuild), so every copy stays.
-            guard hasAppliedLoadedDocuments else {
-                Log.info(
-                    "[RAGService] Kept \(copies.count) stopped import file(s): the documents are not loaded yet",
-                    category: .ingestion)
-                return
-            }
-            for url in copies {
-                let path = url.standardizedFileURL.path
-                let named =
-                    documents.contains { $0.fileURL.standardizedFileURL.path == path }
-                    || pendingRemovals.contains { $0.documents.contains { $0.fileURL.standardizedFileURL.path == path } }
-                    || ingestionItems.contains { !$0.stage.isTerminal && $0.url.standardizedFileURL.path == path }
-                guard !named, FileManager.default.fileExists(atPath: url.path) else { continue }
-                do {
-                    try FileManager.default.removeItem(at: url)
-                    Log.info("[RAGService] Removed the copy of \(url.lastPathComponent) left by a stopped import", category: .ingestion)
-                } catch {
-                    Log.warning(
-                        "[RAGService] Could not remove the copy of \(url.lastPathComponent): \(error.localizedDescription)",
-                        category: .ingestion)
-                }
-            }
+            self?.removeUnusedCopies(at: copies)
         }
     }
 
@@ -800,17 +797,26 @@ extension RAGService {
         guard pendingReembedTask == nil else { return }
         guard !pendingReembedContainerIds.isEmpty else { return }
 
-        let containerIds = Array(pendingReembedContainerIds)
+        // Noted before the task starts: until then a health check finds the library on no list and with no rows. One that
+        // another rebuild has comes last, when this one holds nothing that rebuild could be waiting for.
+        let rebuild = UUID()
+        var containerIds: [UUID] = []
+        for id in pendingReembedContainerIds {
+            containerIds.insert(id, at: Self.beginRebuild(rebuild, of: id) ? 0 : containerIds.count)
+        }
         pendingReembedContainerIds.removeAll()
 
         pendingReembedTask = Task(priority: .utility) { [weak self] in
+            defer { RAGService.endRebuild(rebuild) }  // Also when the engine is gone.
             guard let self else { return }
             for id in containerIds {
                 do {
-                    try await self.reembedDocuments(in: id)
+                    try await self.reembedDocuments(in: id, rebuild: rebuild)
                 } catch {
                     Log.error(
                         "[RAGService] Deferred re-embed failed for container \(id): \(error)", category: .embedding)
+                    // An import that holds the library's files stops it before it has a row, and nothing else offers it.
+                    if !(error is CancellationError) { self.librariesNeedingIndexRebuild.insert(id) }
                 }
             }
             await MainActor.run { [weak self] in
@@ -970,6 +976,8 @@ extension RAGService {
             metricsUpdate(&item.metrics)
         }
         ingestionItems[index] = item
+        // Before the queue is saved without it: until then a later launch still knows the import.
+        if stage == .complete, oldStage != .complete, !item.metrics.isRebuild { Self.importEnded?(item.url, nil) }
         // The queue file is in the workspace, which iCloud may be syncing, and it is written with
         // file coordination on the main actor. A caller that reports progress every few seconds
         // (the passages of a piece as they are embedded) leaves the file alone; what it reports
@@ -1024,9 +1032,14 @@ extension RAGService {
         }
     }
 
+    /// Told when an import ends: its file, and why when it failed. The app's screens set it, since what they keep for a
+    /// file until then is theirs (`ImportedFileStaging.importEnded`).
+    @MainActor static var importEnded: ((URL, (any Error)?) -> Void)?
+
     @MainActor
     private func markIngestionFailed(id: UUID, error: Error) {
         if let item = ingestionItems.first(where: { $0.id == id }) {
+            Self.importEnded?(item.url, error)
             updateIngestionItem(
                 id: id,
                 filename: item.filename,

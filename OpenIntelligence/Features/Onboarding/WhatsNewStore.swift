@@ -117,7 +117,7 @@ final class WhatsNewStore: ObservableObject {
         "5.9.1": WhatsNewRelease(
             version: "5.9.1",
             headline:
-                "5.9.1 is all bug fixes. If you added files right after opening 5.9, start with the first one, because those files need to be added again.",
+                "5.9.1 is mostly bug fixes. Files added right after you opened 5.9 need to be deleted and added again, and 14 Siri and Shortcuts actions now need your device unlocked.",
             items: [
                 .init(
                     symbol: "scissors",
@@ -130,6 +130,18 @@ final class WhatsNewStore: ObservableObject {
                     title: "Discard and Undo no longer lose a document",
                     detail:
                         "Discard could delete a finished document with the same contents as a waiting file, or the documents a paused rebuild hadn't reached yet. Undo could bring back a document deleted during a rebuild without its file."
+                ),
+                .init(
+                    symbol: "lock",
+                    title: "Siri and Shortcuts actions that need an unlock",
+                    detail:
+                        "Actions that show what's in your library or delete from it, like Ask My Documents and Export Conversation, now need your device unlocked. An automation that runs one while it's locked asks you first, so one that worked in 5.9 can stop there."
+                ),
+                .init(
+                    symbol: "character.magnify",
+                    title: "Keyword search in Japanese, Chinese and Thai",
+                    detail:
+                        "These are written without spaces, so 5.9 missed most of their words. The app updates your libraries' word index once, and you don't need to add anything again."
                 ),
                 .init(
                     symbol: "hourglass",

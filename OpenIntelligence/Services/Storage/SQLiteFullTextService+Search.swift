@@ -77,7 +77,9 @@ extension SQLiteFullTextService {
 
             let content = sqlite3_column_text(statement, 1).map { KeywordText.original(String(cString: $0)) } ?? ""
             let score = sqlite3_column_double(statement, 2)
-            let snippet = sqlite3_column_text(statement, 3).map { KeywordText.piece(String(cString: $0)) }
+            let snippet = sqlite3_column_text(statement, 3).map {
+                KeywordText.snippet(String(cString: $0), of: content, for: query, open: "<b>", close: "</b>")
+            }
 
             results.append(FTS5SearchResult(
                 documentId: docId,
@@ -145,7 +147,9 @@ extension SQLiteFullTextService {
 
             let content = sqlite3_column_text(statement, 1).map { KeywordText.original(String(cString: $0)) } ?? ""
             let score = sqlite3_column_double(statement, 2)
-            let snippet = sqlite3_column_text(statement, 3).map { KeywordText.piece(String(cString: $0)) }
+            let snippet = sqlite3_column_text(statement, 3).map {
+                KeywordText.snippet(String(cString: $0), of: content, for: query, open: "<b>", close: "</b>")
+            }
 
             results.append(FTS5SearchResult(
                 documentId: docId,
@@ -191,11 +195,10 @@ extension SQLiteFullTextService {
         }
 
         var results: [UUID: Int] = [:]
-        let lowercasedPattern = KeywordText.plainDigits(pattern.lowercased())
-        // "CO2" counts CO₂ as well (5.9.1).
-        let plain = { (text: String) in
-            KeywordText.canHaveSmallDigits(lowercasedPattern) ? KeywordText.plainDigits(text) : text
-        }
+        let lowercasedPattern = KeywordText.plainDigits(pattern).lowercased()
+        // "CO2" counts CO₂ as well, "10³" counts 10³ and not 103, and "2" counts no footnote's mark (5.9.1).
+        let hasFormula = KeywordText.hasDigit(lowercasedPattern) && !KeywordText.isNumber(lowercasedPattern)
+        let plain = { (text: String) in hasFormula ? KeywordText.plainDigits(text) : KeywordText.scripted(text) }
 
         while sqlite3_step(statement) == SQLITE_ROW {
             guard let docIdPtr = sqlite3_column_text(statement, 0),
@@ -204,7 +207,7 @@ extension SQLiteFullTextService {
                 continue
             }
 
-            let content = plain(KeywordText.original(String(cString: contentPtr)).lowercased())
+            let content = plain(KeywordText.original(String(cString: contentPtr))).lowercased()
 
             // Count exact occurrences (FTS5 MATCH may use stemming)
             var count = 0
@@ -288,11 +291,10 @@ extension SQLiteFullTextService {
         }
 
         var results: [(documentId: UUID, count: Int, context: String)] = []
-        let lowercasedPattern = KeywordText.plainDigits(pattern.lowercased())
-        // "CO2" counts CO₂ as well (5.9.1).
-        let plain = { (text: String) in
-            KeywordText.canHaveSmallDigits(lowercasedPattern) ? KeywordText.plainDigits(text) : text
-        }
+        let lowercasedPattern = KeywordText.plainDigits(pattern).lowercased()
+        // "CO2" counts CO₂ as well, "10³" counts 10³ and not 103, and "2" counts no footnote's mark (5.9.1).
+        let hasFormula = KeywordText.hasDigit(lowercasedPattern) && !KeywordText.isNumber(lowercasedPattern)
+        let plain = { (text: String) in hasFormula ? KeywordText.plainDigits(text) : KeywordText.scripted(text) }
 
         while sqlite3_step(statement) == SQLITE_ROW {
             guard let docIdPtr = sqlite3_column_text(statement, 0),
@@ -301,8 +303,11 @@ extension SQLiteFullTextService {
                 continue
             }
 
-            let content = plain(KeywordText.original(String(cString: contentPtr)).lowercased())
-            let snippet = sqlite3_column_text(statement, 2).map { KeywordText.piece(String(cString: $0)) } ?? ""
+            let stored = KeywordText.original(String(cString: contentPtr))
+            let content = plain(stored).lowercased()
+            let snippet = sqlite3_column_text(statement, 2).map {
+                KeywordText.snippet(String(cString: $0), of: stored, for: pattern, open: ">>>>", close: "<<<<")
+            } ?? ""
 
             // Count occurrences
             var count = 0
@@ -604,7 +609,7 @@ extension SQLiteFullTextService {
     /// Whether the index holds a word just as it is typed. One in a language without spaces is held as its letters, and
     /// one with digits can stand there with small ones (`keywordTerm`).
     nonisolated private static func isLookedUpAsTyped(_ term: String) -> Bool {
-        !KeywordText.isUnspaced(term) && !KeywordText.canHaveSmallDigits(term)
+        !KeywordText.isUnspaced(term) && !KeywordText.canHaveSmallDigits(term) && KeywordText.scripted(term) == term
     }
 
     private func termExists(_ term: String, inContainer containerId: UUID?, db: OpaquePointer) -> Bool {

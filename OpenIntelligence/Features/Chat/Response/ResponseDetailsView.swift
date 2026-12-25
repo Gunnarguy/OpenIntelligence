@@ -473,14 +473,15 @@ struct ChatResponseDetailsView: View {
                     HStack(spacing: 0) {
                         summaryStatItem(value: "\(structuredAnswer.claims.count)", label: "claims", icon: "text.quote", color: .indigo)
                         summaryStatItem(value: "\(structuredAnswer.evidence.count)", label: "evidence", icon: "doc.on.doc.fill", color: .blue)
-                        summaryStatItem(value: "\(structuredAnswer.gapsBesideFactCheck.count)", label: "gaps", icon: "questionmark.circle.fill", color: structuredAnswer.gapsBesideFactCheck.isEmpty ? .green : .orange)
+                        let gaps = Self.gapCount(structuredAnswer)
+                        summaryStatItem(value: "\(gaps)", label: "gaps", icon: "questionmark.circle.fill", color: gaps == 0 ? .green : .orange)
                     }
 
                     if !structuredAnswer.claims.isEmpty {
                         VStack(alignment: .leading, spacing: DSSpacing.sm) {
-                            ForEach(Array(structuredAnswer.claims.prefix(3).enumerated()), id: \.offset) { index, claim in
+                            ForEach(Self.listedClaims(structuredAnswer.claims), id: \.number) { number, claim in
                                 VStack(alignment: .leading, spacing: DSSpacing.xs) {
-                                    Text("Claim \(index + 1)")
+                                    Text("Claim \(number)")
                                         .scaledFont(size: 11, weight: .semibold)
                                         .foregroundStyle(DSColors.secondaryText)
                                     Text(GroundedAnswerView.inlineMarkdown(claim.claim))
@@ -749,6 +750,21 @@ struct ChatResponseDetailsView: View {
         let confidence = "Confidence: \(Int(claim.confidence * 100))%"
         guard claim.verificationVerdict != .unsupported else { return confidence }
         return "Evidence: \(claim.evidenceIds.count) • \(confidence)"
+    }
+
+    /// The claims shown, each with its place in the answer's list: three, or every claim with no support when there are
+    /// more, and those first (5.9.1). Information Gaps leaves out a claim this list names, so one cut off here was named
+    /// nowhere, under a green 0.
+    static func listedClaims(_ claims: [StructuredAnswer.Claim]) -> [(number: Int, claim: StructuredAnswer.Claim)] {
+        let numbered = claims.enumerated().map { (number: $0.offset + 1, claim: $0.element) }
+        let unsupported = numbered.filter { $0.claim.verificationVerdict == .unsupported }
+        let others = numbered.filter { $0.claim.verificationVerdict != .unsupported }
+        return unsupported + others.prefix(max(0, 3 - unsupported.count))
+    }
+
+    /// The gaps figure: what Information Gaps says and the claims with no support, which only the list above names.
+    static func gapCount(_ answer: StructuredAnswer) -> Int {
+        answer.gapsBesideFactCheck.count + answer.claims.filter { $0.verificationVerdict == .unsupported }.count
     }
 
     private func claimVerificationTitle(_ verdict: StructuredAnswer.Claim.VerificationVerdict) -> String {

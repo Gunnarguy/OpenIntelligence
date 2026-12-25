@@ -57,14 +57,15 @@ struct SearchPassagesIntent: AppIntent {
             let cap = Self.clampedLimit(self.limit)
             Log.info("[Shortcuts] Find Passages invoked (queryChars=\(wanted.count), limit=\(cap))", category: .pipeline)
 
-            let engine = await MainActor.run { IntentSupport.engine() }
-            let (documentCount, isAdding) = await MainActor.run { (engine.documents.count, engine.isAddingDocuments) }
+            let engine = await MainActor.run { IntentSupport.engineForOneAction() }
+            try await IntentSupport.waitForDocuments(of: engine)
+            let documentCount = await MainActor.run { engine.documents.count }
             guard documentCount > 0 else {
-                throw OIIntentError(
-                    isAdding
-                        ? "Your documents are still being added. Search again when that's done."
-                        : "There are no documents in the active library yet.")
+                let unfinished = await MainActor.run { engine.unfinishedImportReason(verb: "Search") }
+                throw OIIntentError(unfinished ?? "There are no documents in the active library yet.")
             }
+            // Through the first 5.9.1 builds this said "No passages matched." for an index that wasn't ready.
+            if let reason = await engine.reasonNotToSearch(again: "search") { throw OIIntentError(reason) }
 
             let chunks: [RetrievedChunk]
             do {

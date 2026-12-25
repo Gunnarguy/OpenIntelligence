@@ -472,3 +472,5 @@ enum QueryComplexity: String, Sendable { case trivial, standard, complex, agenti
 ## Corrections
 
 Statements this page used to make, with the notes that corrected them, word for word and newest first: [RAG_TECHNICAL_corrections_through_2026-12-24.md](../Archive/RAG_TECHNICAL_corrections_through_2026-12-24.md). They cover everything through 2026-12-24.
+
+- **2026-12-25, step 1.5c.** The terms come from the documents a person imports, not from a list prepared in advance (`GazetteerService.extractAndAddTerms`). Was: "Adds prepared domain terms. Deep Think's and Maximum's own search adds up to 5 of them."

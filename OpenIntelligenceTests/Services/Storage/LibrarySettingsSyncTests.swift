@@ -94,8 +94,7 @@ final class LibrarySettingsSyncTests: XCTestCase {
             try FileManager.default.createDirectory(at: conversations, withIntermediateDirectories: true)
             try Data("{}".utf8).write(to: conversations.appendingPathComponent("a.json"))
         }
-        try await service.cleanupSharedWorkspace(
-            sharedRoot: folder, syncedContainerIDs: [], deletedContainerIDs: [deleted], referencedRelativePaths: [])
+        await service.cleanupSharedWorkspace(sharedRoot: folder, deletedContainerIDs: [deleted])
         let left = try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("EvidenceThreads").path)
         XCTAssertEqual(left, [elsewhere.uuidString])
     }

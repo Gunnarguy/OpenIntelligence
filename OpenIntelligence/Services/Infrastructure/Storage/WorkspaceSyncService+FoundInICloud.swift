@@ -22,25 +22,31 @@ extension WorkspaceSyncService {
             guard let self else { return }
             defer { iCloudLook = nil }
             guard let container else { return }
-            let found = await librariesOnlyInICloud(
-                localRoot: OpenIntelligenceRuntimePaths.applicationSupportRoot(),
-                sharedRoot: sharedWorkspaceRootURL(for: container))
-            // Nil is no answer, as while the lists are still downloading, and leaves what an earlier look found.
+            let sharedRoot = sharedWorkspaceRootURL(for: container)
+            var found = await librariesOnlyInICloud(localRoot: localWorkspaceRoot, sharedRoot: sharedRoot)
+            // On a new device the first look can come before iCloud's list has. It's asked for again, five times in all.
+            for delay in [20, 60, 180, 600] where found == nil {
+                try? await Task.sleep(for: .seconds(delay))
+                found = await librariesOnlyInICloud(localRoot: localWorkspaceRoot, sharedRoot: sharedRoot)
+            }
+            // Nil is no answer, and leaves what an earlier look found.
             if let found, found != librariesFoundInICloud { librariesFoundInICloud = found }
         }
     }
 
-    /// The libraries iCloud lists that aren't on this device in any sync mode, weren't deleted on any, and weren't moved
-    /// off iCloud, the oldest first. Nil when iCloud's lists can't be read yet.
+    /// The libraries iCloud lists that aren't on this device in any sync mode and weren't deleted on any, the oldest
+    /// first. Nil when iCloud's lists can't be read yet, or its list of libraries isn't there: it can be on its way.
+    ///
+    /// One that was moved off iCloud and is still listed there is offered too: the move was cut short, or a device on 5.9
+    /// put it back. Adding it takes it off the list of the ones moved off.
     @concurrent nonisolated func librariesOnlyInICloud(localRoot: URL, sharedRoot: URL) async -> [ICloudLibrary]? {
-        let lists = ["containers.json", Self.deletedLibrariesFileName, Self.movedOffLibrariesFileName]
+        let lists = ["containers.json", Self.deletedLibrariesFileName]
         guard await ensureItemsAvailableLocally(lists.map(sharedRoot.appendingPathComponent), timeout: 30).isEmpty,
-            let there = try? Self.readJSONIfPresent([KnowledgeContainer].self, from: sharedRoot.appendingPathComponent(lists[0])) ?? [],
+            let there = try? Self.readJSONIfPresent([KnowledgeContainer].self, from: sharedRoot.appendingPathComponent(lists[0])),
             let here = try? Self.readJSONIfPresent([KnowledgeContainer].self, from: localRoot.appendingPathComponent(lists[0])) ?? [],
-            let deletedThere = try? deletedLibraries(in: sharedRoot),
-            let movedOff = try? await librariesMovedOffICloud(in: sharedRoot)
+            let deletedThere = try? deletedLibraries(in: sharedRoot)
         else { return nil }
-        let leftOut = Set(here.map(\.id)).union(movedOff)
+        let leftOut = Set(here.map(\.id))
             .union(deletedThere.compactMap(UUID.init(uuidString:)))
             .union(ContainerService.deletedContainerIds(defaults: defaults))
         return sortedContainers(there.filter { !leftOut.contains($0.id) && $0.vectorDBKind == .persistentJSON })
@@ -58,6 +64,24 @@ extension WorkspaceSyncService {
     var librariesToOffer: [ICloudLibrary] {
         let declined = savedIds(Self.declinedICloudLibraryIdsDefaultsKey)
         return librariesFoundInICloud.allSatisfy { declined.contains($0.id.uuidString) } ? [] : librariesFoundInICloud
+    }
+
+    nonisolated static let addingMessage = "Adding libraries from iCloud..."
+
+    nonisolated static func addedMessage(_ names: [String], stillDownloading: Bool, unsupported: [String]) -> String {
+        var lines: [String] = []
+        if !names.isEmpty {
+            let isOne = names.count == 1
+            lines.append(
+                stillDownloading
+                    ? "\(listed(names)) \(isOne ? "was added here and is" : "were added here and are") still downloading."
+                    : "\(listed(names)) \(isOne ? "was added here and stays" : "were added here and stay") in sync.")
+        }
+        if !unsupported.isEmpty {
+            lines.append(
+                "\(listed(unsupported)) \(unsupported.count == 1 ? "stays" : "stay") in iCloud, because only libraries with the Standard Vector Store can sync.")
+        }
+        return lines.isEmpty ? "There was no library to add from iCloud." : lines.joined(separator: " ")
     }
 
     nonisolated static func foundTitle(_ count: Int) -> String {

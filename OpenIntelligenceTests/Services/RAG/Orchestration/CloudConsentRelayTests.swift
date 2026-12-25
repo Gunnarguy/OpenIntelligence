@@ -52,12 +52,32 @@ final class CloudConsentRelayTests: XCTestCase {
         var abandonedSecond = 0
         relay.post(first, resolve: { _ in }, abandon: { abandonedFirst += 1 })
         XCTAssertTrue(relay.claim(first.id, for: UUID()))
-        relay.markShown(first.id)
+        let window = CloudConsentTurn()
+        window.opened(first.id)
 
         relay.post(Self.record(), resolve: { _ in }, abandon: { abandonedSecond += 1 })
         XCTAssertEqual(abandonedFirst, 0, "the person is answering the first one")
         XCTAssertEqual(abandonedSecond, 1, "the second goes on without Private Cloud Compute")
         XCTAssertEqual(relay.request?.id, first.id)
+        withExtendedLifetime(window) {}
+    }
+
+    /// Fails when a window that closed with its sheet up keeps the request, and the action with it, for good (5.9.1).
+    func testARequestIsGivenUpWhenItsWindowGoesAwayWithTheSheetUp() async throws {
+        let relay = CloudConsentRelay()
+        relay.deadline = .milliseconds(50)
+        var abandoned = 0
+        let record = Self.record()
+        relay.post(record, resolve: { _ in }, abandon: { abandoned += 1 })
+        var window: CloudConsentTurn? = CloudConsentTurn()
+        window?.opened(record.id)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(abandoned, 0, "a sheet on screen waits for the person")
+
+        window = nil
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(abandoned, 1)
+        XCTAssertNil(relay.request)
     }
 
     func testARequestNoWindowShowsIsGivenUpAfterTheDeadline() async throws {
@@ -85,13 +105,15 @@ final class CloudConsentRelayTests: XCTestCase {
         XCTAssertTrue(relay.claim(record.id, for: first))
         XCTAssertFalse(relay.claim(record.id, for: UUID()), "a second window would show it twice")
         XCTAssertTrue(relay.claim(record.id, for: first))
-        relay.markShown(record.id)
+        let window = CloudConsentTurn()
+        window.opened(record.id)
 
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(abandoned, 0, "a sheet on screen waits for the person")
         await relay.decide(record.id, .allowOnce)
         XCTAssertEqual(decided, .allowOnce)
         XCTAssertNil(relay.request)
+        withExtendedLifetime(window) {}
     }
 
     func testANewRequestGivesUpTheOneBeforeIt() {
@@ -128,7 +150,7 @@ final class CloudConsentRelayTests: XCTestCase {
         XCTAssertEqual(relay.request?.id, record.id, "the request did not reach the relay")
         await relay.decide(record.id, .allowOnce)
 
-        let decision = await asking.value
+        let decision = try await within { await asking.value }
         XCTAssertEqual(decision, .allowOnce)
         XCTAssertNil(engine.pendingCloudConsent)
         XCTAssertEqual(engine.cloudConsent[.applePCC] ?? .notDetermined, .notDetermined, "Allow Once is not remembered")
@@ -143,9 +165,61 @@ final class CloudConsentRelayTests: XCTestCase {
         }
         XCTAssertEqual(engine.pendingCloudConsent?.id, record.id, "the chat's sheet shows this")
         XCTAssertNotEqual(CloudConsentRelay.shared.request?.id, record.id, "and the relay does not, too")
-        await engine.resolveCloudConsent(decision: .allowOnce)
-        let decision = await asking.value
+        openConsentSheet(for: record)
+        await engine.resolveCloudConsent(record.id, decision: .allowOnce)
+        let decision = try await within { await asking.value }
         XCTAssertEqual(decision, .allowOnce)
+    }
+
+    /// Two taps on one sheet: the second arrives when the next request is already up. Through the first 5.9.1 builds it
+    /// answered that one, so its passages were allowed unseen, or Never was saved for it.
+    func testASecondTapOnASheetDoesNotAnswerTheNextRequest() async throws {
+        for tap in [CloudConsentDecision.allowOnce, .deny] {
+            let engine = try engineThatHasNotBeenAsked(throughRelay: false)
+            let first = Self.record()
+            let second = Self.record()
+            let askingFirst = Task { await engine.cloudConsentDecision(for: .applePCC, record: first) }
+            try await waitForSheet(first, on: engine)
+            await engine.resolveCloudConsent(first.id, decision: tap)
+            let answered = try await within { await askingFirst.value }
+            XCTAssertEqual(answered, tap)
+            // A Deny saves Never, which would refuse the next request without a sheet, so it is put back here.
+            engine.setCloudConsentState(.notDetermined, for: .applePCC)
+
+            let askingSecond = Task { await engine.cloudConsentDecision(for: .applePCC, record: second) }
+            try await waitForSheet(second, on: engine)
+            await engine.resolveCloudConsent(first.id, decision: tap)
+            XCTAssertEqual(engine.pendingCloudConsent?.id, second.id, "the second request was answered unseen")
+            XCTAssertNotNil(engine.pendingConsentContinuation)
+            XCTAssertEqual(engine.cloudConsent[.applePCC] ?? .notDetermined, .notDetermined, "a choice was saved")
+
+            engine.dropCloudConsentRequest(second.id)
+            _ = try await within { await askingSecond.value }
+        }
+    }
+
+    /// Another call that is already allowed is recorded while a sheet is up. Through the first 5.9.1 builds that took the
+    /// sheet away and left its request waiting for good.
+    func testRecordingAnotherCallLeavesTheSheetThatIsUp() async throws {
+        let engine = try engineThatHasNotBeenAsked(throughRelay: false)
+        let waiting = Self.record()
+        let asking = Task { await engine.cloudConsentDecision(for: .applePCC, record: waiting) }
+        try await waitForSheet(waiting, on: engine)
+        await engine.recordTransmission(Self.record(), grant: "session")
+        XCTAssertEqual(engine.pendingCloudConsent?.id, waiting.id, "its sheet was taken away")
+
+        await engine.resolveCloudConsent(waiting.id, decision: .allowOnce)
+        let decision = try await within { await asking.value }
+        XCTAssertEqual(decision, .allowOnce)
+        XCTAssertNil(engine.pendingCloudConsent)
+    }
+
+    private func waitForSheet(_ record: CloudTransmissionRecord, on engine: RAGService) async throws {
+        for _ in 0..<150 where engine.pendingCloudConsent?.id != record.id {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(engine.pendingCloudConsent?.id, record.id, "the request's sheet never came up")
+        openConsentSheet(for: record)
     }
 
     func testARequestGivenUpIsNotRememberedAsDontAllow() async throws {
@@ -157,7 +231,7 @@ final class CloudConsentRelayTests: XCTestCase {
         }
 
         engine.abandonCloudConsentRequest(record.id)
-        let decision = await asking.value
+        let decision = try await within { await asking.value }
         XCTAssertEqual(decision, .deny, "the question goes on without Private Cloud Compute")
         XCTAssertEqual(
             engine.cloudConsent[.applePCC] ?? .notDetermined, .notDetermined,

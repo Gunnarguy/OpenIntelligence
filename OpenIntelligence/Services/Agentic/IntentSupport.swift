@@ -62,10 +62,25 @@ extension OIIntentError: CustomAppIntentErrorConvertible {
 /// What the actions share: the engine to use and where an imported file is stored.
 @available(iOS 16.0, macOS 13.0, *)
 enum IntentSupport {
-    /// The engine the app's screens are using when the app is open, otherwise a new one.
+    /// The engine the app's screens are using when the app is open, otherwise a new one that takes its place: it reads
+    /// the saved imports back and runs them. For the actions that add a file. The rest use `engineForOneAction`.
     @MainActor
     static func engine() -> RAGService {
         RAGService.activePresentedInstance ?? RAGService()
+    }
+
+    /// The engine the app's screens are using when the app is open, otherwise one made for this action alone. Through
+    /// 5.9 List Documents, Find Passages and the other actions that add nothing made one that also took over the
+    /// background import runner and read the saved imports back, so asking for a list could start a rebuild (found
+    /// 2026-12-24). It is marked in the step that makes it, as `AskActionRunner.ask` marks its own, and it isn't its
+    /// model service's tool handler: the two would hold each other in memory until the app closed.
+    @MainActor
+    static func engineForOneAction() -> RAGService {
+        if let app = RAGService.activePresentedInstance { return app }
+        let made = RAGService()
+        made.asksThroughRelay = true
+        made._llmService.toolHandler = nil
+        return made
     }
 
     /// Every document, once the engine has read the saved list: at most three seconds for an engine made for the
@@ -73,14 +88,21 @@ enum IntentSupport {
     /// no documents (found 2026-12-24).
     @MainActor
     static func loadedDocuments() async throws -> [Document] {
-        let engine = engine()
+        let engine = engineForOneAction()
+        try await waitForDocuments(of: engine)
+        return engine.documents
+    }
+
+    /// Waits for an engine's list of documents, at most three seconds, and throws when it couldn't be read. An action that
+    /// reads the list before that says there are no documents, or that the one it was given is gone.
+    @MainActor
+    static func waitForDocuments(of engine: RAGService) async throws {
         for _ in 0..<30 where !engine.hasLoadedDocumentsFromDisk {
             try await Task.sleep(for: .milliseconds(100))
         }
         guard engine.hasLoadedDocumentsFromDisk || !engine.documents.isEmpty else {
             throw OIIntentError("Your documents couldn't be read just now. Try again in a moment.")
         }
-        return engine.documents
     }
 
     /// Throws the plan's document limit when it is already reached, before anything is stored or queued. The import
@@ -138,9 +160,14 @@ enum IntentSupport {
     /// Stores bytes as a new file in the imported-documents folder and returns where it went. The
     /// import queue reads from there, the same place the document picker copies into.
     nonisolated static func store(_ data: Data, preferredFileName: String) throws -> URL {
-        let destination = AppSupportPaths.nextAvailableImportedDocumentURL(preferredFileName: preferredFileName)
-        try data.write(to: destination, options: .atomic)
-        return destination
+        // Written elsewhere and copied in whole. A copy is refused when a file took the name meanwhile. An atomic write
+        // replaces that file, and so did `moveItem` in 991 of 1,500 tries at once (macOS 27.2, 2026-12-25).
+        let written = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: written) }
+        try data.write(to: written)
+        return try AppSupportPaths.storeImportedFile(
+            named: preferredFileName, digest: { AppSupportPaths.sha256(of: data) },
+            put: { try FileManager.default.copyItem(at: written, to: $0) })
     }
 
     /// Copies a file an action was handed into the imported-documents folder. The file an action
@@ -148,9 +175,9 @@ enum IntentSupport {
     nonisolated static func copyIntoImports(_ source: URL, preferredFileName: String? = nil) throws -> URL {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-        let destination = AppSupportPaths.nextAvailableImportedDocumentURL(
-            preferredFileName: preferredFileName ?? source.lastPathComponent)
-        try FileManager.default.copyItem(at: source, to: destination)
+        let destination = try AppSupportPaths.storeImportedFile(
+            named: preferredFileName ?? source.lastPathComponent, digest: { AppSupportPaths.sha256(of: source) },
+            put: { try AppSupportPaths.copyPickedFile(at: source, to: $0) })
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: destination.path)
         return destination
     }

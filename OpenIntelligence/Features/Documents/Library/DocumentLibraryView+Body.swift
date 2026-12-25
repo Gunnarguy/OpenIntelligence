@@ -496,8 +496,10 @@ extension DocumentLibraryView {
             }
             #endif
             .sheet(isPresented: $showingFilePicker) {
+                // The library that is open now: another can be by the time large files are copied.
+                let library = libraryForNewFiles
                 DocumentPicker { staged in
-                    takeStaged(staged)
+                    takeStaged(staged, into: library)
                 }
             }
             .sheet(isPresented: $showingContainerSettings) {

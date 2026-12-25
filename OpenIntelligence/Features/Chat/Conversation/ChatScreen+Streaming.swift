@@ -35,6 +35,20 @@ extension ChatScreen {
             && !streamingText.isEmpty
     }
 
+    /// Whether the answer's last word has arrived, drawn or not. The words are drawn a moment behind, and through the
+    /// first 5.9.1 builds a Stop in that moment saved a whole answer without its sources (`stopGeneration`).
+    var isAnswerTextComplete: Bool {
+        Self.isAnswerTextComplete(
+            isProcessing: isProcessing, isStreamFinished: isStreamFinished, drawn: streamingText,
+            waiting: streamingBuffer)
+    }
+
+    nonisolated static func isAnswerTextComplete(
+        isProcessing: Bool, isStreamFinished: Bool, drawn: String, waiting: String
+    ) -> Bool {
+        isProcessing && isStreamFinished && !(drawn.isEmpty && waiting.isEmpty)
+    }
+
     /// Connects the 5 Hz tick that drives the elapsed-time readout.
     func startProcessingClock() {
         processingClockConnection?.cancel()
@@ -52,7 +66,7 @@ extension ChatScreen {
     func keepAnswerStoppedByBackgroundExpiry() {
         guard isProcessing else { return }
         let containerId = currentQueryContainerId ?? ragService.containerService.activeContainerId
-        let textWasComplete = isCheckingFinishedAnswer
+        let textWasComplete = isAnswerTextComplete
         let reason = "iOS ended the app's background time before the answer finished. Ask again to finish it."
         flushStreamingBufferToVisibleText()
         let written = sanitizeFinalResponse(streamingText.trimmingCharacters(in: .whitespacesAndNewlines))

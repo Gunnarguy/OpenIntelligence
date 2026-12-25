@@ -10,109 +10,6 @@ import CryptoKit
 import os
 
 extension WorkspaceSyncService {
-    @concurrent nonisolated private func migrateCanonicalWorkspaceIfNeeded(from localRoot: URL, to sharedRoot: URL) async throws {
-        guard fileManager.fileExists(atPath: localRoot.path) else { return }
-
-        let mergedContainers = try mergeContainersIfNeeded(from: localRoot, to: sharedRoot)
-        let mergedDocuments = try await mergeDocumentMetadataIfNeeded(from: localRoot, to: sharedRoot)
-        try mergeIngestionQueueIfNeeded(from: localRoot, to: sharedRoot)
-
-        let localContents = try fileManager.contentsOfDirectory(
-            at: localRoot,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        )
-
-        for entry in localContents {
-            let name = entry.lastPathComponent
-            guard !Self.localOnlyEntryNames.contains(name) else { continue }
-            guard !Self.criticalMetadataFileNames.contains(name) else { continue }
-            guard name != Self.importedDocumentsFolderName else { continue }
-
-            let destination = sharedRoot.appendingPathComponent(name, isDirectory: entry.hasDirectoryPath)
-            if fileManager.fileExists(atPath: destination.path) {
-                continue
-            }
-
-            try await copyItem(at: entry, to: destination)
-        }
-
-        try await mergeVectorStoresIfNeeded(
-            from: localRoot,
-            to: sharedRoot,
-            containers: mergedContainers,
-            documents: mergedDocuments
-        )
-    }
-
-    nonisolated private func mergeContainersIfNeeded(from localRoot: URL, to sharedRoot: URL) throws -> [KnowledgeContainer] {
-        let localURL = localRoot.appendingPathComponent("containers.json")
-        let sharedURL = sharedRoot.appendingPathComponent("containers.json")
-        let localContainers = try Self.readJSONIfPresent([KnowledgeContainer].self, from: localURL) ?? []
-        let sharedContainers = try Self.readJSONIfPresent([KnowledgeContainer].self, from: sharedURL) ?? []
-
-        guard !localContainers.isEmpty || !sharedContainers.isEmpty else { return [] }
-
-        let mergedContainers = mergeContainers(shared: sharedContainers, local: localContainers).containers
-        try Self.writeJSON(mergedContainers, to: sharedURL)
-        return mergedContainers
-    }
-
-    @concurrent nonisolated private func mergeDocumentMetadataIfNeeded(from localRoot: URL, to sharedRoot: URL) async throws -> [Document] {
-        let localDocumentsURL = localRoot.appendingPathComponent("documents_metadata.json")
-        let sharedDocumentsURL = sharedRoot.appendingPathComponent("documents_metadata.json")
-        let localDocuments = try Self.readJSONIfPresent([Document].self, from: localDocumentsURL) ?? []
-        let sharedDocuments = try Self.readJSONIfPresent([Document].self, from: sharedDocumentsURL) ?? []
-
-        guard !localDocuments.isEmpty || !sharedDocuments.isEmpty else { return [] }
-
-        let mergedDocuments = try await mergeDocuments(
-            sharedDocuments.map { SourcedDocument(document: $0, sourceRoot: sharedRoot) }
-                + localDocuments.map { SourcedDocument(document: $0, sourceRoot: localRoot) },
-            into: sharedRoot
-        )
-
-        try Self.writeJSON(mergedDocuments, to: sharedDocumentsURL)
-        return mergedDocuments
-    }
-
-    nonisolated private func mergeIngestionQueueIfNeeded(from localRoot: URL, to sharedRoot: URL) throws {
-        // Stand down entirely while a benchmark holds the runtime directories.
-        //
-        // `localRoot` here resolves through `applicationSupportRoot()`, which does not consult the
-        // storage override, so every benchmark run merged its fixture documents into the owner's
-        // real ingestion queue. The visible symptom was a "Resume interrupted upload?" prompt
-        // listing fixture files on every launch, which survived being discarded because the next
-        // run wrote it again.
-        //
-        // Fixed here rather than in `applicationSupportRoot()` on purpose. That function is also
-        // resolved by four `coordinated*` iCloud primitives and by `BNNSVectorDatabase`, so making
-        // it honour the override would silently redirect live iCloud sync into a temporary
-        // directory. A caller that should not run during a benchmark asks; the path does not lie to
-        // everyone else.
-        //
-        // The pin is only ever engaged by `DebugRAGValidationHarness`, so this cannot fire in a
-        // shipping app.
-        guard !OpenIntelligenceRuntimePaths.areOverridesPinned else {
-            return
-        }
-
-        let localQueueURL = localRoot.appendingPathComponent("ingestion_queue.json")
-        let sharedQueueURL = sharedRoot.appendingPathComponent("ingestion_queue.json")
-        let localQueue = try Self.readJSONIfPresent(PersistedIngestionQueueStateRecord.self, from: localQueueURL)
-        let sharedQueue = try Self.readJSONIfPresent(PersistedIngestionQueueStateRecord.self, from: sharedQueueURL)
-
-        guard localQueue != nil || sharedQueue != nil else { return }
-
-        let mergedQueue = mergeIngestionQueue(shared: sharedQueue, local: localQueue)
-        guard !mergedQueue.isEmpty else {
-            try? Self.coordinatedRemoveItem(at: sharedQueueURL)
-            return
-        }
-
-        try Self.writeJSON(mergedQueue, to: sharedQueueURL)
-    }
-
     nonisolated func mergeContainers(shared: [KnowledgeContainer], local: [KnowledgeContainer]) -> ContainerMergeResult {
         var orderedCanonicalIDs: [UUID] = []
         var canonicalById: [UUID: KnowledgeContainer] = [:]
@@ -209,52 +106,67 @@ extension WorkspaceSyncService {
         return merged
     }
 
-    @concurrent nonisolated func mergeDocuments(_ sourcedDocuments: [SourcedDocument], into sharedRoot: URL) async throws -> [Document] {
-        try await mergeDocumentsWithAliases(sourcedDocuments, into: sharedRoot).documents
+    @concurrent nonisolated func mergeDocuments(
+        _ sourcedDocuments: [SourcedDocument], into root: URL, alsoNamed: [NamedFile] = []
+    ) async throws -> [Document] {
+        try await mergeDocumentsWithAliases(sourcedDocuments, into: root, alsoNamed: alsoNamed).documents
     }
 
-    @concurrent nonisolated func mergeDocumentsWithAliases(_ sourcedDocuments: [SourcedDocument], into sharedRoot: URL) async throws -> DocumentMergeResult {
+    /// Joins the records and puts each document's file in `root`. The record `root` had says where its file is there, so
+    /// one document can have two names, one here and one in iCloud. `alsoNamed` is what other records in `root` name.
+    @concurrent nonisolated func mergeDocumentsWithAliases(
+        _ sourcedDocuments: [SourcedDocument], into root: URL, alsoNamed: [NamedFile] = []
+    ) async throws -> DocumentMergeResult {
         var orderedIds: [UUID] = []
         var byId: [UUID: Document] = [:]
         var duplicateKeyToId: [String: UUID] = [:]
         var sourceToCanonical: [UUID: UUID] = [:]
 
-        for sourcedDocument in sourcedDocuments {
-            let existingDocument: Document?
-            if let current = byId[sourcedDocument.document.id] {
-                existingDocument = current
-            } else if let duplicateKey = documentDuplicateKey(for: sourcedDocument.document),
-                      let existingId = duplicateKeyToId[duplicateKey] {
-                existingDocument = byId[existingId]
-            } else {
-                existingDocument = nil
-            }
-
-            let materialized = try await materializeDocument(
-                sourcedDocument.document,
-                from: sourcedDocument.sourceRoot,
-                into: sharedRoot,
-                reusing: existingDocument
-            )
-
-            if let existingDocument {
-                let merged = mergeDocument(primary: existingDocument, secondary: materialized)
-                byId[existingDocument.id] = merged
-                if let duplicateKey = documentDuplicateKey(for: merged) {
-                    duplicateKeyToId[duplicateKey] = existingDocument.id
-                }
-                sourceToCanonical[sourcedDocument.document.id] = existingDocument.id
-            } else {
-                orderedIds.append(materialized.id)
-                byId[materialized.id] = materialized
-                if let duplicateKey = documentDuplicateKey(for: materialized) {
-                    duplicateKeyToId[duplicateKey] = materialized.id
-                }
-                sourceToCanonical[sourcedDocument.document.id] = materialized.id
+        var names = DocumentFileNames(alsoNamed)
+        for sourced in sourcedDocuments where sourced.sourceRoot.standardizedFileURL == root.standardizedFileURL {
+            if let path = sourced.document.storageRelativePath, names.path(of: sourced.document.id) == nil {
+                names.give(path, to: sourced.document.id, hash: sourced.document.fileHash)
             }
         }
 
-        let mergedDocuments = orderedIds.compactMap { byId[$0] }.sorted { lhs, rhs in
+        for sourcedDocument in sourcedDocuments {
+            let document = sourcedDocument.document
+            let duplicateKey = documentDuplicateKey(for: document)
+            let existing = byId[document.id] ?? duplicateKey.flatMap { duplicateKeyToId[$0] }.flatMap { byId[$0] }
+            let id = existing?.id ?? document.id
+
+            // Two records of one file become one: the name whose file is there stays.
+            if id != document.id, let kept = names.path(of: id), let other = names.path(of: document.id),
+                !ubiquitousItemExists(at: root.appendingPathComponent(kept)),
+                ubiquitousItemExists(at: root.appendingPathComponent(other)) {
+                names.give(other, to: id, hash: document.fileHash)
+            }
+            try await placeFile(of: document, as: id, from: sourcedDocument.sourceRoot, into: root, names: &names)
+
+            let merged = existing.map { mergeDocument(primary: $0, secondary: document) } ?? document
+            if existing == nil { orderedIds.append(id) }
+            byId[id] = merged
+            if let key = documentDuplicateKey(for: merged) { duplicateKeyToId[key] = id }
+            sourceToCanonical[document.id] = id
+        }
+
+        let placed = orderedIds.compactMap { byId[$0] }.map { document -> Document in
+            guard let path = names.path(of: document.id) else { return document }
+            return Document(
+                id: document.id,
+                filename: document.filename,
+                fileURL: root.appendingPathComponent(path),
+                storageRelativePath: path,
+                fileHash: document.fileHash,
+                contentType: document.contentType,
+                addedAt: document.addedAt,
+                totalChunks: document.totalChunks,
+                processingMetadata: document.processingMetadata,
+                containerId: document.containerId,
+                contentTags: document.contentTags
+            )
+        }
+        let mergedDocuments = placed.sorted { lhs, rhs in
             if lhs.addedAt != rhs.addedAt {
                 return lhs.addedAt < rhs.addedAt
             }
@@ -268,77 +180,108 @@ extension WorkspaceSyncService {
         return DocumentMergeResult(documents: mergedDocuments, sourceToCanonical: sourceToCanonical)
     }
 
-    @concurrent nonisolated private func mergeVectorStoresIfNeeded(
-        from localRoot: URL,
-        to sharedRoot: URL,
-        containers: [KnowledgeContainer],
-        documents: [Document]
+    /// Finds a document's file its name in `root` and copies it there when it's missing. Never writes over a file.
+    ///
+    /// Through 5.9 the name alone decided. Two devices that each added a different "Lease.pdf" gave both documents one
+    /// file: the second never reached iCloud, opened as the first, and deleting either removed the only copy of the
+    /// other (found 2026-12-24).
+    @concurrent nonisolated private func placeFile(
+        of document: Document, as id: UUID, from sourceRoot: URL, into root: URL, names: inout DocumentFileNames
     ) async throws {
-        let defaultContainerId = containers.first?.id
-        let documentIdsByContainer = Dictionary(grouping: documents, by: { $0.containerId ?? defaultContainerId })
-            .mapValues { Set($0.map(\.id)) }
+        let isOwnRecord = sourceRoot.standardizedFileURL == root.standardizedFileURL
+        let source = resolvedDocumentSourceURL(for: document, sourceRoot: sourceRoot)
 
-        // Instrumentation only, added 2026-08-18. No behaviour change.
-        //
-        // A device capture recorded 432 `[BNNS] Loaded` and 210 `[BNNS] Persisted` lines in a
-        // single boot, for three stores holding 26, 182 and 1451 chunks. Each pass of the loop
-        // below opens three databases (two in `loadVectorChunks`, one for the merge) and writes
-        // one, and `BNNSVectorDatabase.init` reads from disk. These constructions bypass
-        // `VectorStoreRouter`, which is the only thing that caches them, so nothing here is
-        // reused across passes.
-        //
-        // This file previously carried three log statements in total, so its absence from a log
-        // was not evidence it had not run. That is the reason the churn went unattributed, and
-        // it is the same silent-stage failure the rest of this pipeline keeps producing.
-        let mergeCandidates = containers.filter { $0.vectorDBKind == .persistentJSON }
-        var storeOpens = 0
-        var storeWrites = 0
+        if let path = names.path(of: id) {
+            guard !isOwnRecord, let source else { return }
+            let file = root.appendingPathComponent(path)
+            if names.isFree(path, for: id, hash: document.fileHash) {
+                if !ubiquitousItemExists(at: file) { try await copyItem(at: source, to: file, onlyIfAbsent: true) }
+                return
+            }
+            // 5.9 gave another document's file this name too. The one whose file isn't there gets a name of its own.
+            guard let hash = document.fileHash, await contentsHash(of: source) == hash else { return }
+            if ubiquitousItemExists(at: file) {
+                await ensureItemsAvailableLocally([file])
+                guard let there = await contentsHash(of: file), there != hash else { return }
+            }
+            try await placeUnderAFreeName(document, as: id, from: source, into: root, names: &names)
+            return
+        }
+
+        guard let wanted = document.storageRelativePath else {
+            if let source { try await placeUnderAFreeName(document, as: id, from: source, into: root, names: &names) }
+            return
+        }
+        let file = root.appendingPathComponent(wanted)
+        let isThere = ubiquitousItemExists(at: file)
+        let isFree = names.isFree(wanted, for: id, hash: document.fileHash)
+        if isFree, !isThere {
+            if let source { try await copyItem(at: source, to: file, onlyIfAbsent: true) }
+            names.give(wanted, to: id, hash: document.fileHash)
+        } else if isThere, await isTheFile(of: document, at: file, source: source, isFree: isFree) {
+            names.give(wanted, to: id, hash: document.fileHash)
+        } else {
+            try await placeUnderAFreeName(document, as: id, from: source, into: root, names: &names)
+        }
+    }
+
+    /// Whether the file under the name a document wants is the document's own.
+    @concurrent nonisolated private func isTheFile(of document: Document, at file: URL, source: URL?, isFree: Bool) async -> Bool {
+        await ensureItemsAvailableLocally([file])
+        if let source {
+            guard let here = sizeAndDate(of: source), let there = sizeAndDate(of: file), here.0 == there.0 else { return false }
+            return fileManager.contentsEqual(atPath: source.path, andPath: file.path)
+        }
+        // Nothing to compare it with but the record's hash. Without that, only a name no other record has is taken.
+        guard let hash = document.fileHash, let there = await contentsHash(of: file) else { return isFree }
+        return there == hash
+    }
+
+    @concurrent nonisolated private func placeUnderAFreeName(
+        _ document: Document, as id: UUID, from source: URL?, into root: URL, names: inout DocumentFileNames
+    ) async throws {
+        let name = document.storageRelativePath.map { ($0 as NSString).lastPathComponent } ?? document.filename
+        let file = nextAvailableImportedDocumentURL(in: root, preferredFileName: name, taken: names.taken)
+        guard let path = relativePath(from: root, to: file) else { return }
+        if let source { try await copyItem(at: source, to: file, onlyIfAbsent: true) }
+        names.give(path, to: id, hash: document.fileHash)
         Log.info(
-            "[WorkspaceSyncService] Vector merge pass starting: \(mergeCandidates.count) candidate container(s)",
-            category: .vectorDB
-        )
-        defer {
-            Log.info(
-                "[WorkspaceSyncService] Vector merge pass complete: \(storeOpens) store open(s), \(storeWrites) write(s)",
-                category: .vectorDB
-            )
+            "[WorkspaceSync] \(document.id) is \(path) in \(root.lastPathComponent): another file has the name it wants",
+            category: .ingestion)
+    }
+
+    /// The files a folder's other documents name, and those of its imports whose contents are known.
+    nonisolated func otherNamedFiles(in root: URL, documents: [Document], except placed: Set<UUID>) -> [NamedFile] {
+        let queue = root.appendingPathComponent("ingestion_queue.json")
+        let imports = (try? Self.readJSONIfPresent(PersistedIngestionQueueStateRecord.self, from: queue))?.items ?? []
+        let others = documents.filter { !placed.contains($0.id) }.compactMap { document in
+            document.storageRelativePath.map { NamedFile(path: $0, hash: document.fileHash) }
         }
-
-        for container in containers where container.vectorDBKind == .persistentJSON {
-            let localVectorURL = vectorStoreBaseURL(for: container.id, in: localRoot)
-            let sharedVectorURL = vectorStoreBaseURL(for: container.id, in: sharedRoot)
-
-            guard vectorStoreExists(for: container.id, in: localRoot),
-                  vectorStoreExists(for: container.id, in: sharedRoot)
-            else {
-                continue
+        return others
+            + imports.compactMap { item in
+                guard let path = item.storageRelativePath, let hash = item.documentHash else { return nil }
+                return NamedFile(path: path, hash: hash)
             }
+    }
 
-            await ensureItemsAvailableLocally(vectorStoreArtifactURLs(for: container.id, in: sharedRoot))
+    private typealias KnownHash = (size: Int64, modified: Date, hash: String)
+    nonisolated private static let knownHashes = OSAllocatedUnfairLock(initialState: [String: KnownHash]())
 
-            let canonicalDocumentIds = documentIdsByContainer[container.id] ?? []
-            guard !canonicalDocumentIds.isEmpty else { continue }
-
-            storeOpens += 2
-            let localChunks = try await loadVectorChunks(from: localVectorURL, dimension: container.embeddingDim)
-            let sharedChunks = try await loadVectorChunks(from: sharedVectorURL, dimension: container.embeddingDim)
-            let mergedChunks = Self.mergeVectorChunks(
-                shared: sharedChunks,
-                local: localChunks,
-                allowedDocumentIds: canonicalDocumentIds
-            )
-
-            storeOpens += 1
-            if !mergedChunks.isEmpty {
-                storeWrites += 1
-            }
-            try await persistVectorChunksIntoICloud(mergedChunks, dimension: container.embeddingDim, to: sharedVectorURL)
+    /// A file's SHA-256, read again only when its size or date changed: a pair of documents 5.9 gave one name can stay
+    /// that way for as long as one file is on no device, and each pass asks.
+    @concurrent nonisolated private func contentsHash(of url: URL) async -> String? {
+        guard let (size, modified) = sizeAndDate(of: url) else { return nil }
+        if let known = Self.knownHashes.withLock({ $0[url.path] }), known.size == size, known.modified == modified {
+            return known.hash
         }
+        guard let hash = try? await RAGService.computeDocumentHash(for: url) else { return nil }
+        Self.knownHashes.withLock { $0[url.path] = (size, modified, hash) }
+        return hash
     }
 
     @concurrent nonisolated func loadVectorChunks(from storageURL: URL, dimension: Int) async throws -> [DocumentChunk] {
         // Instrumentation only. Every call constructs a database, and construction reads from
-        // disk; see the note in `mergeVectorStoresIfNeeded`.
+        // disk: `VectorStoreRouter`, which caches stores, is not used here.
         Log.debug(
             "[WorkspaceSyncService] loadVectorChunks opening \(storageURL.lastPathComponent)",
             category: .vectorDB
@@ -347,9 +290,12 @@ extension WorkspaceSyncService {
             BNNSVectorDatabase(dimension: dimension, storageURL: storageURL)
         }
         let storedChunks = try await database.allChunks()
+        // Files that arrived at different times load as an empty store, and what this device had was then written over
+        // the rest (found 2026-12-24).
+        if storedChunks.isEmpty, listsPassages(at: storageURL) { throw WorkspaceSyncError.searchIndexIncomplete }
         let embeddings = await database.getEmbeddings(forIndices: Array(storedChunks.indices))
 
-        return zip(storedChunks, embeddings).compactMap { chunk, embedding in
+        let chunks = zip(storedChunks, embeddings).compactMap { chunk, embedding -> DocumentChunk? in
             guard embedding.count == dimension else { return nil }
             return DocumentChunk(
                 id: chunk.id,
@@ -361,6 +307,19 @@ extension WorkspaceSyncService {
                 metadata: chunk.metadata
             )
         }
+        guard chunks.count == storedChunks.count else { throw WorkspaceSyncError.searchIndexIncomplete }
+        return chunks
+    }
+
+    /// Whether a store's files say it holds passages, whatever it loaded.
+    nonisolated func listsPassages(at storageURL: URL) -> Bool {
+        let files = BNNSVectorDatabase.binaryFileURLs(from: storageURL)
+        guard fileManager.fileExists(atPath: files[0].path) else {
+            // Vectors with no list yet, or the one file of the oldest versions.
+            return (sizeAndDate(of: files[1])?.0 ?? 0) > 0 || (sizeAndDate(of: storageURL)?.0 ?? 0) > 4
+        }
+        guard let list = try? Data(contentsOf: files[0], options: .alwaysMapped) else { return true }
+        return PassageFileIndex.scan(list).map { !$0.isEmpty } ?? true
     }
 
     nonisolated static func mergeVectorChunks(
@@ -462,60 +421,11 @@ extension WorkspaceSyncService {
         }
     }
 
-    @concurrent nonisolated private func materializeDocument(
-        _ document: Document,
-        from sourceRoot: URL,
-        into sharedRoot: URL,
-        reusing existingDocument: Document?
-    ) async throws -> Document {
-        let sourceURL = resolvedDocumentSourceURL(for: document, sourceRoot: sourceRoot)
-
-        let destinationURL: URL
-        if let existingRelativePath = existingDocument?.storageRelativePath {
-            destinationURL = sharedRoot.appendingPathComponent(existingRelativePath)
-        } else if let relativePath = document.storageRelativePath {
-            destinationURL = sharedRoot.appendingPathComponent(relativePath)
-        } else if sourceURL != nil {
-            destinationURL = nextAvailableImportedDocumentURL(in: sharedRoot, preferredFileName: document.filename)
-        } else {
-            return document
-        }
-
-        if let sourceURL,
-           sourceURL.standardizedFileURL != destinationURL.standardizedFileURL,
-           !fileManager.fileExists(atPath: destinationURL.path) {
-            try await copyItem(at: sourceURL, to: destinationURL)
-        }
-
-        return Document(
-            id: existingDocument?.id ?? document.id,
-            filename: document.filename,
-            fileURL: destinationURL,
-            storageRelativePath: relativePath(from: sharedRoot, to: destinationURL),
-            fileHash: document.fileHash ?? existingDocument?.fileHash,
-            contentType: document.contentType,
-            addedAt: document.addedAt,
-            totalChunks: document.totalChunks,
-            processingMetadata: document.processingMetadata,
-            containerId: document.containerId ?? existingDocument?.containerId,
-            contentTags: document.contentTags
-        )
-    }
-
+    /// A document's file in one folder. A record with a path means that file and no other: this device's file of the same
+    /// name can be another document's.
     nonisolated func resolvedDocumentSourceURL(for document: Document, sourceRoot: URL) -> URL? {
-        if let relativePath = document.storageRelativePath {
-            let rootRelativeURL = sourceRoot.appendingPathComponent(relativePath)
-            if fileManager.fileExists(atPath: rootRelativeURL.path) {
-                return rootRelativeURL
-            }
-        }
-
-        let resolvedURL = document.fileURL
-        if fileManager.fileExists(atPath: resolvedURL.path) {
-            return resolvedURL
-        }
-
-        return nil
+        let url = document.storageRelativePath.map { sourceRoot.appendingPathComponent($0) } ?? document.fileURL
+        return fileManager.fileExists(atPath: url.path) ? url : nil
     }
 
     nonisolated func mergeDocument(primary: Document, secondary: Document) -> Document {
@@ -558,10 +468,7 @@ extension WorkspaceSyncService {
             return "hash:\(document.containerId?.uuidString ?? "global"):\(fileHash)"
         }
 
-        if let relativePath = document.storageRelativePath {
-            return "path:\(relativePath)"
-        }
-
+        // Not by its path: two different documents can have one (`placeFile`), and joined they were one document less.
         return nil
     }
 
@@ -630,7 +537,7 @@ extension WorkspaceSyncService {
         syncedContainerIDs: Set<UUID>,
         containerAliases: [UUID: UUID],
         strategy: SyncResolutionStrategy,
-        leftToOtherDevices: Set<UUID> = []
+        deletedLibraries: Set<UUID> = []
     ) throws {
         let localQueueURL = localRoot.appendingPathComponent("ingestion_queue.json")
         let sharedQueueURL = sharedRoot.appendingPathComponent("ingestion_queue.json")
@@ -671,17 +578,20 @@ extension WorkspaceSyncService {
             try Self.writeJSON(finalLocalQueue, to: localQueueURL)
         }
 
-        // Imports waiting in a library deleted here that other devices still sync stay in iCloud's queue.
+        // Imports waiting in a library this device doesn't sync stay in iCloud's queue, unless it was deleted.
         var publishedQueue = mergedSyncedQueue
-        if let theirs = filterIngestionQueue(sharedQueue, mode: .including(leftToOtherDevices)) {
+        if let theirs = filterIngestionQueue(sharedQueue, mode: .excluding(syncedContainerIDs.union(deletedLibraries))) {
             publishedQueue = mergeIngestionQueue(shared: theirs, local: mergedSyncedQueue)
         }
         if let publishedQueue {
             if !Self.ingestionQueueStatesHoldTheSameWork(publishedQueue, sharedQueueOnDisk) {
                 try Self.writeJSON(publishedQueue, to: sharedQueueURL)
             }
-        } else {
-            try? Self.coordinatedRemoveItem(at: sharedQueueURL)
+        } else if let sharedQueueOnDisk, !sharedQueueOnDisk.isEmpty {
+            // Emptied, not removed: every row in it is done, discarded, or of a deleted library.
+            try Self.writeJSON(
+                PersistedIngestionQueueStateRecord(items: [], contexts: [], tombstones: [], updatedAt: sharedQueueOnDisk.updatedAt),
+                to: sharedQueueURL)
         }
     }
 

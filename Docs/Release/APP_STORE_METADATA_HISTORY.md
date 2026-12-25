@@ -186,6 +186,178 @@ Private Cloud Compute is on. Questions too big for the on-device model can be wr
 
 ## Versions, newest first
 
+### 5.9.1
+
+- **Platforms:** iOS, macOS
+- **Live:** not yet.  Nothing is uploaded to App Store Connect, there is no 5.9.1 record there, and the owner hasn't read this text.
+- **Final release notes commit:** none yet.  The text below is the working copy of 2026-12-25.
+- **Notes:** the iCloud Sync and Spotlight work of 2026-12-24 and 25 isn't in the text yet.  About 700 characters are left for it on each platform.
+- **Where the two differ:** the Mac's text has the Export Conversation line, and the one for iPhone and iPad has the VoiceOver line.  The unlock, recording, Illustrate and two-windows lines name the platform's own devices.
+- **Figures:** the actions that need an unlock, and the keyword search results in Japanese, Chinese and Thai, are in `Docs/ai/CLAIMS.json`.  The search results are 20 questions a language against one license text, with the keyword index alone, from a small program on a Mac.  The entries for 5.9's release notes left the register, because their text left the copy.
+- **Promotional text:** unchanged from 5.9 on both platforms.
+- **Languages:** the drafts in `fastlane/metadata-locales-draft/` still have 5.9's release notes and description.
+- **Description, 2026-12-25, both platforms:** three lines changed, because 5.9's said more than the app does.  With Always Allow on, the app sends without asking, and it can't promise to notice every question the files don't answer.  3,998 characters.
+
+**Description lines that changed, as they read now:**
+
+```text
+- When your files don't contain the answer, it's built to say so instead of guessing.
+
+- For longer, evidence-heavy questions on iOS, iPadOS or macOS 27, you can allow Apple Private Cloud Compute to do the writing. It asks first and says how much would be sent and why, unless you turn that off. Apple says its servers keep nothing afterwards.
+
+Every plan runs the same model: Apple Intelligence on your device, Deep Think, and Private Cloud Compute if you allow it.
+```
+
+**The same lines in 5.9:**
+
+```text
+- When your files don't contain the answer, it says so instead of guessing.
+
+- For longer, evidence-heavy questions on iOS, iPadOS or macOS 27, you can allow Apple Private Cloud Compute to do the writing. The app shows you how much would be sent and why, and asks you first. Apple says its servers keep nothing afterwards.
+
+Every plan runs the same model: Apple Intelligence on your device, Deep Think, and Private Cloud Compute after you approve what is sent.
+```
+
+**Release notes (`fastlane/metadata/`, the macOS copy):**
+
+```text
+5.9.1 is mostly bug fixes, and keyword search in Japanese, Chinese and Thai is new.  In 5.9, Discard and Undo during an import or a rebuild could lose a document, and turning on iCloud Sync could remove a library, so get this one if you use any of them.
+
+
+THE SHORT VERSION
+
+• Files added right after you open the app no longer get passages cut in two.  The text is all there, but the ones 5.9 cut stay that way until you delete the document and add its file again.  Rebuild doesn't fix them.
+
+• Discard only takes out files that are still waiting.  It could delete a finished document with the same contents, or the documents a paused rebuild hadn't reached yet.
+
+• Undo brings a document back with its file.  If you'd deleted it during a library rebuild and closed the import panel first, only the entry in the list came back.
+
+• 14 Siri and Shortcuts actions need your Mac unlocked now, like Ask My Documents, Find Passages and Export Conversation.  An automation that runs one while it's locked asks you for the unlock, so one that worked in 5.9 can stop there.
+
+
+YOUR DOCUMENTS
+
+• A file you opened from another app is offered again if the app closed before you answered.
+
+• If your Mac isn't set to English, recordings in your language are transcribed in it.  5.9 took them for English.
+
+• A scanned PDF page turned sideways is read whole, PowerPoint slides come in the order you see them, and a Word table with merged cells keeps its columns.  Documents you already imported keep the old reading until you delete them and add the files again.
+
+
+ANSWERS
+
+• Keyword search finds words in Japanese, Chinese and Thai.  I asked 20 questions in each about a license text, with keyword search alone, on a Mac.  The right passage came first for 18, 17 and 17 of them, where 5.9 got 0, 0 and 3.
+
+• Standard says so when your documents have nothing on a question.  It answered from what the model knows, and only a No Sources label told you.
+
+• A range is given whole.  Where the document says "30-35 psi", Deep Think or Maximum could answer "35 psi".
+
+• Answers in Chinese, Japanese, Korean and Russian keep all their sentences, and the end of an answer isn't cut off.
+
+
+PRIVATE CLOUD COMPUTE
+
+• On-Device covers every question.  Go Deeper, Siri, Shortcuts and questions about an image could still use Private Cloud Compute if you'd allowed it.
+
+• Illustrate asks first on macOS 27, where Apple makes the picture on its servers.  5.9 didn't ask.
+
+
+CHAT
+
+• A message like "#1 question" no longer freezes the app.
+
+• With two windows open, Stop or New Chat in one no longer ends the Deep Think or Maximum answer the other is writing.
+
+• A long conversation keeps all its messages.  The oldest ones were dropped once it got long.
+
+
+ICLOUD SYNC
+
+• Turning on iCloud Sync no longer removes a library or its documents.  If another device had deleted the library from iCloud, turning on sync for the Local Only copy on this one deleted that too.
+
+• Deleting a document in a Local Only library deletes it on this device only.
+
+
+ALSO
+
+• You can save an exported conversation.  The Save panel didn't open, and nothing told you.
+
+• A Maximum run that fails or that you stop isn't counted.  Go Deeper uses one now when Maximum is selected.
+
+
+Everything still runs on your device, unless you approve Apple's Private Cloud Compute.
+```
+
+**Release notes (`fastlane/metadata-ios/`):**
+
+```text
+5.9.1 is mostly bug fixes, and keyword search in Japanese, Chinese and Thai is new.  In 5.9, Discard and Undo during an import or a rebuild could lose a document, and turning on iCloud Sync could remove a library, so get this one if you use any of them.
+
+
+THE SHORT VERSION
+
+• Files added right after you open the app no longer get passages cut in two.  The text is all there, but the ones 5.9 cut stay that way until you delete the document and add its file again.  Rebuild doesn't fix them.
+
+• Discard only takes out files that are still waiting.  It could delete a finished document with the same contents, or the documents a paused rebuild hadn't reached yet.
+
+• Undo brings a document back with its file.  If you'd deleted it during a library rebuild and closed the import panel first, only the entry in the list came back.
+
+• 14 Siri and Shortcuts actions need your iPhone or iPad unlocked now, like Ask My Documents, Find Passages and Export Conversation.  An automation that runs one while it's locked asks you for the unlock, so one that worked in 5.9 can stop there.
+
+
+YOUR DOCUMENTS
+
+• A file you opened from another app is offered again if the app closed before you answered.
+
+• If your iPhone or iPad isn't set to English, recordings in your language are transcribed in it.  5.9 took them for English.
+
+• A scanned PDF page turned sideways is read whole, PowerPoint slides come in the order you see them, and a Word table with merged cells keeps its columns.  Documents you already imported keep the old reading until you delete them and add the files again.
+
+
+ANSWERS
+
+• Keyword search finds words in Japanese, Chinese and Thai.  I asked 20 questions in each about a license text, with keyword search alone, on a Mac.  The right passage came first for 18, 17 and 17 of them, where 5.9 got 0, 0 and 3.
+
+• Standard says so when your documents have nothing on a question.  It answered from what the model knows, and only a No Sources label told you.
+
+• A range is given whole.  Where the document says "30-35 psi", Deep Think or Maximum could answer "35 psi".
+
+• Answers in Chinese, Japanese, Korean and Russian keep all their sentences, and the end of an answer isn't cut off.
+
+
+PRIVATE CLOUD COMPUTE
+
+• On-Device covers every question.  Go Deeper, Siri, Shortcuts and questions about an image could still use Private Cloud Compute if you'd allowed it.
+
+• Illustrate asks first on iOS and iPadOS 27, where Apple makes the picture on its servers.  5.9 didn't ask.
+
+
+CHAT
+
+• A message like "#1 question" no longer freezes the app.
+
+• With two windows open on an iPad, Stop or New Chat in one no longer ends the Deep Think or Maximum answer the other is writing.
+
+• A long conversation keeps all its messages.  The oldest ones were dropped once it got long.
+
+
+ICLOUD SYNC
+
+• Turning on iCloud Sync no longer removes a library or its documents.  If another device had deleted the library from iCloud, turning on sync for the Local Only copy on this one deleted that too.
+
+• Deleting a document in a Local Only library deletes it on this device only.
+
+
+ALSO
+
+• A Maximum run that fails or that you stop isn't counted.  Go Deeper uses one now when Maximum is selected.
+
+• VoiceOver says Send, Stop and Remove.
+
+
+Everything still runs on your device, unless you approve Apple's Private Cloud Compute.
+```
+
 ### 5.9
 
 - **Platforms:** iOS, macOS

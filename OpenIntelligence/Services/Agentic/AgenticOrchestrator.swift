@@ -33,6 +33,9 @@ final class AgenticOrchestrator: Sendable {
         "according", "evidence", "results", "effects", "impact", "review", "analysis",
     ]
 
+    /// Set by tests in place of the wider search, which on a small library finds what the searches before it do.
+    var widerSearchStandIn: ((String) -> [RetrievedChunk])?
+
     init(ragService: RAGService, config: AgenticConfig = .defaultConfig, qualityMode: RAGQualityMode = .deepThink) {
         self.ragService = ragService
         self.config = config
@@ -229,13 +232,18 @@ final class AgenticOrchestrator: Sendable {
         if initialChunks.isEmpty {
             await detailedForwarder?(.retrieval, "Fallback search", "Nothing yet, so it looks through more passages")
             let started = Date()
-            let widerChunks = try await ragService.executeFullRetrievalPipeline(
-                query: query,
-                topK: 20,
-                minSimilarity: 0.05,
-                qualityMode: qualityMode,
-                onDetailedEvent: detailedForwarder
-            )
+            let widerChunks: [RetrievedChunk]
+            if let widerSearchStandIn {
+                widerChunks = widerSearchStandIn(query)
+            } else {
+                widerChunks = try await ragService.executeFullRetrievalPipeline(
+                    query: query,
+                    topK: 20,
+                    minSimilarity: 0.05,
+                    qualityMode: qualityMode,
+                    onDetailedEvent: detailedForwarder
+                )
+            }
             if !widerChunks.isEmpty {
                 Log.info("[Agentic] The wider search found \(widerChunks.count) chunk(s)", category: .retrieval)
                 multiQueryStep = ThinkingStep(

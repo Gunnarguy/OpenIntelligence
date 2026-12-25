@@ -75,6 +75,12 @@ nonisolated struct TextStreamingIngestionState: Codable, Equatable, Sendable {
         return .startOver
     }
 
+    /// Whether what `committed` counts is still there: every passage in the vector store, and the text kept beside the
+    /// checkpoint, which becomes the document's own text. `keptTextBytes` is nil when there is no such file.
+    static func isStillStored(_ committed: Progress, vectorChunks: Int, keptTextBytes: Int?) -> Bool {
+        vectorChunks == committed.totalChunks && (keptTextBytes ?? 0) >= committed.keptTextBytes
+    }
+
     static func read(at url: URL) -> TextStreamingIngestionState? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(TextStreamingIngestionState.self, from: data)
@@ -278,6 +284,26 @@ extension RAGService {
                 }
                 try saved.write(to: stateURL)
             }
+            // The parts before the saved position are skipped without a look, so through 5.9 a file whose passages had
+            // gone since (a cleared or replaced index) came in without them and said it was complete (2026-12-24).
+            let vectorChunks = try await db.chunkCount(forDocument: saved.documentId)
+            let keptTextBytes = (try? FileManager.default.attributesOfItem(atPath: keptTextURL.path)[.size] as? NSNumber)?.intValue
+            if !TextStreamingIngestionState.isStillStored(
+                saved.committed, vectorChunks: vectorChunks, keptTextBytes: keptTextBytes)
+            {
+                Log.warning(
+                    "[RAGService] \(filename): \(saved.committed.totalChunks) passage(s) of its first \(saved.committed.completedPieces) "
+                        + "part(s) were stored and this library holds \(vectorChunks), with \(keptTextBytes ?? 0) of "
+                        + "\(saved.committed.keptTextBytes) bytes of their text; starting from the first part",
+                    category: .ingestion)
+                // A stopped rebuild's position names the listed document, whose passages stay, as in `isStillStored`.
+                if !documents.contains(where: { $0.id == saved.documentId }) {
+                    try await removeStreamedTextChunks(documentId: saved.documentId, from: db)
+                }
+                saved = try await Self.newTextStreamingState(
+                    reader: reader, holdsRecords: holdsRecords, containerId: activeContainerId, documentId: requestedDocumentId)
+                try saved.write(to: stateURL)
+            }
             state = saved
             state.containerId = state.containerId ?? activeContainerId
             Log.info(
@@ -323,7 +349,9 @@ extension RAGService {
         updateIngestionItem(
             id: trackingId, filename: filename, stage: .storing, detail: "Saving the document's text", progress: 0.97)
         let fullText = try await Self.readKeptText(at: keptTextURL)
-        await SQLiteFullTextService.shared.store(text: fullText, for: state.documentId, containerId: activeContainerId)
+        if await !SQLiteFullTextService.shared.store(text: fullText, for: state.documentId, containerId: activeContainerId) {
+            Self.oweKeywordRows(of: state.documentId)
+        }
 
         let document = Document(
             id: state.documentId,

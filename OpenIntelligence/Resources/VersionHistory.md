@@ -6,7 +6,7 @@ What changed for people using OpenIntelligence in each version, newest first, th
 
 ## v5.9.1 - unreleased
 
-5.9.1 is all bug fixes.  In 5.9, Discard and Undo could lose a document and turning on iCloud Sync could remove a library.  Documents comes first, because files added right after you open the app need a step from you.
+5.9.1 is mostly bug fixes, and two things are new.  Keyword search finds words in Japanese, Chinese and Thai, and a file you opened from another app and never answered for is offered again.  In 5.9, Discard and Undo could lose a document and turning on iCloud Sync could remove a library.  Two things need you: files added right after you opened 5.9 need to be deleted and added again, and 14 Siri and Shortcuts actions now need your device unlocked, which can stop an automation you've set up.
 
 ### Documents
 
@@ -20,6 +20,24 @@ What changed for people using OpenIntelligence in each version, newest first, th
 - **Pause, Cancel and the close button work on a library rebuild.**  The panel showed them and the rebuild ignored them.
 - **A new passage size or translation language no longer empties the library first.**  Each document keeps its passages until its turn comes, and one whose file is gone keeps them for good.
 - **Deleting a library removes more of what the app kept about it.**  The words learned from its documents, which can include names and phone numbers, its Atlas file and whatever its unfinished imports had stored all stayed on your device in 5.9.  The words and Atlas files left from libraries you deleted before are removed too.
+- **A file you opened from another app is offered again if you never answered.**  When the app closed before you tapped Add to Library or Don't Add, its copy of the file stayed in storage and nothing showed it.  Now the app asks you the next time you open it, and keeps its copy until the document is in your library.
+- **A different file with the same name gets added.**  If a document came from iCloud and its own file hadn't arrived yet, the app said "Already imported" about another file with that name and didn't add it.
+- **A large PDF or text file gets its overview and tags.**  A PDF over 10 MB came in without them.  Files already in your library get them while the app is open and not busy, and you don't need to add them again.
+
+### Privacy, Siri and Shortcuts
+
+- **14 Siri and Shortcuts actions need your device unlocked.**  They're Ask My Documents, Ask About a Document, Ask a Library, Ask About an Image, Search with a Photo, Summarize a Document, Compare Two Documents, Check a Claim, Find Passages, List Documents, List Conversations, Check Import Status, Export Conversation and Delete Documents.  In 5.9 none of them asked for that.  An automation that runs one while your iPhone or iPad is locked now asks you for the unlock, and can't finish without it.  Actions that only add something or open the app don't ask.
+- **Shortcuts can't take a document's file from a locked iPhone or iPad.**  Find Documents and Find Conversations can still show names while it's locked.
+- **On-Device covers every question.**  It only covered the ones you sent in Chat.  Go Deeper, questions from Siri and Shortcuts and questions about an image could still have their answer written in Private Cloud Compute, if you'd allowed it.
+- **Illustrate asks before your answer's text leaves your device.**  On iOS, iPadOS and macOS 27, Apple makes the picture in Private Cloud Compute from the start of the answer, and 5.9 didn't ask.  It uses the same permission as an answer now, so On-Device and Never stop it.  Not Now is only about that one picture.  You pick from Apple's own styles, which are Animation, Illustration and Sketch.
+- **Translate runs on your device.**  It opened Apple's Translate sheet, and Apple says text can be sent to them from there unless both languages are downloaded.  The app has its own sheet now, and it asks before a language is downloaded.  Check numbers against the original answer, because a translation can get one wrong.
+- **A double tap on the permission sheet only answers that sheet.**  The second tap could answer the next request before you'd seen it.
+
+### Search
+
+- **Keyword search finds words in Japanese, Chinese and Thai.**  They're written without spaces, so the app took a whole clause for one word.  I asked 20 questions in each language about one license text, with keyword search alone, on a Mac.  The right passage came first for 18 in Japanese, 17 in Chinese and 17 in Thai, where 5.9 got 0, 0 and 3.  The models that search by meaning are still made for English.  The app updates its index by itself, so you don't need to add anything again.
+- **A search index the app can't read isn't treated as empty.**  Reading it can fail for a moment, when your device is short of memory for example, and 5.9 could then rebuild the whole library.  Now the app tries again, and if it still can't read the index, the library offers Rebuild.
+- **Deleting a document finishes even when its search index can't be read.**  It went from the list, but its text and file could stay on your device.
 
 ### Reading Files
 
@@ -34,6 +52,7 @@ What changed for people using OpenIntelligence in each version, newest first, th
 - **A large Apple Health export keeps its workout distances, sleep, Exercise and Stand.**  A night's sleep counted as 0, and distances didn't follow the unit in the file.
 - **AAC, AIF and WAVE recordings import.**  The app offered them and then refused them.
 - **Chinese and Japanese text is cut into passages at the end of a sentence.**  A passage could stop in the middle of one.
+- **If your device isn't set to English, recordings in your language are transcribed in it.**  5.9 took them for English unless the file name said another language.  The app now tries a short sample in up to two of your languages and in English, and goes with the one it's surest of.  On those devices a silent stretch could also fail a whole long recording.
 - **Documents you already imported keep the old reading.**  To get the fixes in this list for one of them, delete it and add the file again.
 
 ### Answers
@@ -47,6 +66,9 @@ What changed for people using OpenIntelligence in each version, newest first, th
 - **Source numbers in Deep Think and Maximum open the passage that was used.**  One number could stand for two passages.
 - **Names with accents and web addresses reach Apple's model as your documents write them.**
 - **Fact Check lists the claims of an answer in Russian, Greek, Arabic, Hindi, Japanese, Chinese, Korean or Thai.**  They showed as not checked, or as one claim.
+- **The app says so when it has no documents to answer from.**  With an empty library, or when a search found nothing, Standard answered from what the model knows, and only the No Sources label told you.  Now it tells you whether your documents are still being added, the library needs a rebuild, or nothing matched.  Saying hello or asking what the app can do still gets a reply.
+- **Fact Check in Standard lists the claims your documents don't support.**  It left them out, so an answer could read Verified with an unsupported sentence in it.  If none of its claims has support, the answer reads Unverified.
+- **Deep Think and Maximum search once more before they say your documents don't have it.**
 
 ### Chat
 
@@ -58,6 +80,7 @@ What changed for people using OpenIntelligence in each version, newest first, th
 - **Photos arrive in the order you picked them.**  The chat says when one couldn't be added.  Attached files keep their own names in the library.
 - **A link that hides its address asks before it opens.**
 - **Dictation listens for your device's language.**  It always listened for English.
+- **A new chat doesn't start with the last answer of the old one.**  If you tapped New Chat right after an answer, the next question could still be read as a follow-up to it.
 
 ### iCloud Sync
 
@@ -72,6 +95,7 @@ What changed for people using OpenIntelligence in each version, newest first, th
 - **Menus, notifications and Siri act in the window in front.**  With two windows open, they acted in all of them or in the one opened last.  Two windows on an iPad work the same way now.
 - **Closing the last window waits for an answer.**  The app already waited for an import, and now it stays open while an answer is being written too, for 15 minutes at most.
 - **The Mac stays awake until an import ends.**  It could go to sleep partway through.
+- **You can save an exported conversation where you want it.**  The Save panel didn't open, because the app only had permission to read the files you pick, and nothing told you.  If a save fails now, the app says so.
 
 ### Atlas and X-Ray
 
@@ -79,11 +103,19 @@ What changed for people using OpenIntelligence in each version, newest first, th
 - **The Atlas updates when you replace a document.**  It only noticed when the number of documents changed.
 - **The X-Ray's CPU figure counts work that's still running.**  It stayed near 0% during an import and jumped when the work ended.  On an iPhone the Neural Engine and GPU now say busy or idle, as they do on an iPad, because no app can measure them as a percentage.
 
+### Plans
+
+- **The plans screen says first what your device can't do.**  On a device that can't run Apple Intelligence, no plan adds written answers, Deep Think or Maximum, and the screen didn't say so.
+- **A Maximum run that fails or that you stop isn't counted.**  The free plan has three a day, and one was used as soon as you sent the question.  Go Deeper uses one now when Maximum is selected, which it didn't before.  Prices and limits are the same.
+- **The limit messages say conversations.**  They said threads, and suggested merging libraries, which the app can't do.
+
 ### Accessibility and Settings
 
 - **VoiceOver says Send, Stop and Remove.**  It read those buttons as pictures.  The library colors, the Atlas buttons and the actions on an answer have names too.
 - **Lines of code no longer overlap at large text sizes.**  With Reduce Motion on, the full-screen Atlas starts still.
 - **Settings says what the app does.**  I checked its text against the code and corrected the lines that were wrong or out of date.
+- **Settings shows which Apple Intelligence features can't run on your device, and why.**  They read as always on.
+- **About lists every model and library inside the app with its license.**  It has the Terms too.
 
 ## v5.9 - December 17, 2026
 

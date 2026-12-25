@@ -114,7 +114,8 @@ extension SQLiteFullTextService {
     )
 
     /// - Returns: false when the passages could not all be written, and then none of them were: the index holds what
-    ///   it held before. Through 5.9 a failed write was passed over and logged as stored (2026-12-24).
+    ///   it held before. Through 5.9 a failed write was passed over and logged as stored (2026-12-24). False too when the
+    ///   document's text could not be written before them (`store(text:)`).
     @discardableResult
     func storeChunks(
         documentId: UUID,
@@ -131,6 +132,8 @@ extension SQLiteFullTextService {
         // Delete any existing chunks for this document first
         guard append || deleteChunkRows(for: documentId, using: db),
             insertChunkRows(chunks, documentId: documentId, containerId: containerId, using: db),
+            !hasTextForm || !textsNotStored.contains(documentId)
+                || setTextForm(Self.partOfTheText, of: documentId.uuidString),
             execute(sql: "COMMIT")
         else {
             Log.error(
@@ -141,7 +144,8 @@ extension SQLiteFullTextService {
         }
         checkpoint()
         Log.info("[SQLiteFTS5] Stored \(chunks.count) chunks for document \(documentId)", category: .vectorDB)
-        return true
+        // The passages are in and the text is not, so the document's rows are written again.
+        return !textsNotStored.contains(documentId)
     }
 
     /// Writes the rows of a document's passages and their tables. The caller holds the transaction.
@@ -558,13 +562,14 @@ extension SQLiteFullTextService {
             "much", "many", "kind", "type", "listed", "light", "lights", "indicator", "indicators", "led"
         ]
 
-        return KeywordText.plainDigits(query.lowercased())
+        let inJapanese = KeywordText.isJapanese(query)
+        return KeywordText.plainDigits(query).lowercased()
             .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
             .flatMap { stretch -> [String] in
                 let word = String(stretch).trimmingCharacters(in: .punctuationCharacters)
                 // A stretch of Chinese, Japanese or Thai is several words (5.9.1).
                 guard KeywordText.isUnspaced(word) else { return [word] }
-                return KeywordText.words(in: word).filter { !KeywordText.isGrammar($0) }
+                return KeywordText.words(in: word).filter { !KeywordText.isGrammar($0, inJapanese: inJapanese) }
             }
             .filter { $0.count >= 2 && !stopWords.contains($0) }
     }
@@ -635,10 +640,8 @@ extension SQLiteFullTextService {
 
             guard extractionQuality >= 0.26 else { continue }
 
-            let titleLower = KeywordText.plainDigits(tableTitle.lowercased())
-            let searchLower = KeywordText.plainDigits(searchText.lowercased())
-            let titleHits = terms.filter { titleLower.contains($0) }.count
-            let searchHits = terms.filter { searchLower.contains($0) }.count
+            let titleHits = terms.filter(KeywordText.SearchedText(tableTitle).contains).count
+            let searchHits = terms.filter(KeywordText.SearchedText(searchText).contains).count
             let minRequired = min(2, terms.count)
             guard searchHits >= minRequired || titleHits > 0 else { continue }
 
@@ -738,9 +741,9 @@ extension SQLiteFullTextService {
             guard !isLowQuality else { continue }
             guard rowQuality >= 0.38 else { continue }
 
-            let titleLower = KeywordText.plainDigits(tableTitle.lowercased())
-            let headerLower = KeywordText.plainDigits(headersJSON.lowercased())
-            let rowLower = KeywordText.plainDigits(rowText.lowercased())
+            let titleLower = KeywordText.SearchedText(tableTitle)
+            let headerLower = KeywordText.SearchedText(headersJSON)
+            let rowLower = KeywordText.SearchedText(rowText)
 
             var uniqueHits = Set<String>()
             let titleHits = terms.filter { term in

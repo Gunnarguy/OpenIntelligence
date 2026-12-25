@@ -367,6 +367,10 @@ final class RoundTwoSyncPassTests: XCTestCase {
                 try manager.setAttributes(
                     [.modificationDate: Date(timeIntervalSinceNow: -days * 86_400)], ofItemAtPath: file.path)
             }
+            // The days counted so far, last looked at two hours ago (5.9.1).
+            let looked = Date(timeIntervalSinceNow: -7_200).timeIntervalSinceReferenceDate
+            try Data(#"{"looked": \#(looked), "seconds": {"old": 3456000, "recent": 172800}}"#.utf8)
+                .write(to: folder.appendingPathComponent(".waited.json"))
         }
         let deletedHere = UUID()
         let deletedElsewhere = UUID()
@@ -387,8 +391,12 @@ final class RoundTwoSyncPassTests: XCTestCase {
         XCTAssertFalse(manager.fileExists(atPath: conversations(deletedHere).path))
         XCTAssertFalse(manager.fileExists(atPath: conversations(deletedElsewhere).path))
         XCTAssertTrue(manager.fileExists(atPath: conversations(keptAsLocalOnly).path))
-        for folder in [snapshots, held] {
-            XCTAssertEqual(try manager.contentsOfDirectory(atPath: folder.path), ["recent"])
+        func contents(_ folder: URL) throws -> [String] {
+            try manager.contentsOfDirectory(atPath: folder.path).filter { !$0.hasPrefix(".") }.sorted()
         }
+        XCTAssertEqual(try contents(snapshots), ["recent"])
+        XCTAssertEqual(
+            try contents(held), ["Conversations-\(deletedElsewhere.uuidString)", "recent"],
+            "another device deleted that library, and what was said here can be the only copy")
     }
 }

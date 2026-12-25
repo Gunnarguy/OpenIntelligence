@@ -25,6 +25,8 @@ nonisolated enum RerankerModelLocation {
     static let appGroup = "group.Gunndamental.OpenIntelligence"
     private static let completeSuffix = ".complete"
     private static let stagingPrefix = ".staging-"
+    /// Held while a finished copy is put in place. Two loads of one model can run at once (5.9.1).
+    private static let placing = NSLock()
     /// Files up to this size are hashed whole; larger ones (the weights) by name and size, which change with them.
     private static let hashWholeUnderBytes = 1_048_576
 
@@ -37,14 +39,15 @@ nonisolated enum RerankerModelLocation {
         // install and Core ML compiled again, 36 to 90 s each time, with nothing clearing its cache. Whether the group
         // folder's address survives an install is being measured on his iPhone (`reranker.load` after two installs).
         #if OPENINTELLIGENCE_ENGINE_SDK
-            // The group is the app's own, and another app on a Mac can't write in it.
-            let group: URL? = nil
+            // The engine's own storage folder. The group is the app's, and a `Models` folder in Application Support can
+            // be the other app's.
+            let root: URL? = OpenIntelligenceRuntimePaths.serviceFolder("OpenIntelligence")
         #else
             let group = fileManager.containerURL(forSecurityApplicationGroupIdentifier: appGroup)?
                 .appendingPathComponent("Library/Application Support", isDirectory: true)
+            let root = group ?? fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
         #endif
-        guard ["mlmodelc", "mlpackage"].contains(bundled.pathExtension),
-            let root = group ?? fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first,
+        guard ["mlmodelc", "mlpackage"].contains(bundled.pathExtension), let root,
             let copy = stableCopy(of: bundled, under: root, fileManager: fileManager)
         else { return (bundled, false) }
         return (copy, true)
@@ -59,26 +62,38 @@ nonisolated enum RerankerModelLocation {
         let target = folder.appendingPathComponent(name, isDirectory: true)
         // A marker beside the copy, written last, so a copy cut short by the app ending is never loaded.
         let marker = folder.appendingPathComponent(name + completeSuffix)
-        if fileManager.fileExists(atPath: marker.path), fileManager.fileExists(atPath: target.path) { return target }
+        func isMade() -> Bool {
+            fileManager.fileExists(atPath: marker.path) && fileManager.fileExists(atPath: target.path)
+        }
+        if isMade() { return target }
         do {
             try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
             var excluded = URLResourceValues()
             excluded.isExcludedFromBackup = true
             var folderURL = folder
             try? folderURL.setResourceValues(excluded)
-            let staging = folder.appendingPathComponent(stagingPrefix + UUID().uuidString, isDirectory: true)
+            let staging = folder.appendingPathComponent(
+                "\(stagingPrefix)\(base)-\(UUID().uuidString)", isDirectory: true)
+            defer { try? fileManager.removeItem(at: staging) }
             if bundled.pathExtension == "mlpackage" {
-                try fileManager.moveItem(at: MLModel.compileModel(at: bundled), to: staging)
+                let compiled = try MLModel.compileModel(at: bundled)
+                // It's in the temporary folder, and stayed there when the move failed, as on a full disk.
+                defer { try? fileManager.removeItem(at: compiled) }
+                try fileManager.moveItem(at: compiled, to: staging)
             } else {
                 try fileManager.copyItem(at: bundled, to: staging)
             }
+            placing.lock()
+            defer { placing.unlock() }
+            // Another load can have finished meanwhile, and its copy may be loading now.
+            if isMade() { return target }
             if fileManager.fileExists(atPath: target.path) { try fileManager.removeItem(at: target) }
             try fileManager.moveItem(at: staging, to: target)
             guard fileManager.createFile(atPath: marker.path, contents: Data()) else { return nil }
             removeOtherCopies(of: base, keeping: name, in: folder, fileManager: fileManager)
             return target
         } catch {
-            return nil
+            return isMade() ? target : nil
         }
     }
 
@@ -110,13 +125,16 @@ nonisolated enum RerankerModelLocation {
         return hasher.finalize().prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Removes earlier copies of the same model, their markers, and staging folders left by an import cut short.
+    /// Removes earlier copies of the same model, their markers, and its staging folders left by a load cut short, with
+    /// those of 5.8 and 5.9, whose names don't say the model.
     private static func removeOtherCopies(
         of base: String, keeping name: String, in folder: URL, fileManager: FileManager
     ) {
         guard let items = try? fileManager.contentsOfDirectory(atPath: folder.path) else { return }
         for item in items where item != name && item != name + completeSuffix {
-            if item.hasPrefix(base + "-") || item.hasPrefix(stagingPrefix) {
+            if item.hasPrefix(base + "-") || item.hasPrefix(stagingPrefix + base + "-")
+                || (item.hasPrefix(stagingPrefix) && UUID(uuidString: String(item.dropFirst(stagingPrefix.count))) != nil)
+            {
                 try? fileManager.removeItem(at: folder.appendingPathComponent(item))
             }
         }

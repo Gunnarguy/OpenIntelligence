@@ -26,6 +26,7 @@ extension WorkspaceSyncService {
         guard !syncing.isEmpty else { return [] }
         let ids = Set(syncing.map(\.id))
         changeSavedIds(Self.pausedLibraryIdsDefaultsKey) { $0.formUnion(ids.map(\.uuidString)) }
+        noteModeSetBySync(.localOnly, for: ids)
         try setSyncMode(.localOnly, of: ids, localRoot: localRoot)
         // A conversation deleted meanwhile isn't deleted from the other devices when sync is back, as a document isn't.
         // Every library is Local Only now, and one left out here would lose what was noted of it.
@@ -35,8 +36,8 @@ extension WorkspaceSyncService {
 
     /// Sets the libraries a lapse paused back to iCloud Sync in this device's saved list, and returns the ones it set.
     ///
-    /// An id is kept until a whole pass has synced its library and a later one starts with it still in sync. The app's
-    /// own copy of the list, saved from memory while a pass runs, can put Local Only back until it is reloaded.
+    /// An id is kept until a whole pass has synced its library, the app's own list says iCloud Sync too, and a later pass
+    /// starts with it still in sync. That list, saved from memory while an import runs, puts Local Only back until then.
     nonisolated func resumePausedLibraries(
         _ libraries: [KnowledgeContainer], localRoot: URL
     ) throws -> [KnowledgeContainer] {
@@ -44,9 +45,10 @@ extension WorkspaceSyncService {
         guard !paused.isEmpty else { return [] }
         let synced = savedIds(Self.syncedLibraryIdsDefaultsKey)
         let guide = defaults.string(forKey: ContainerService.guideLibraryIdKey)
+        let notTakenYet = modesSetBySync()
         let done = libraries.filter {
             let id = $0.id.uuidString
-            return id == guide || ($0.syncMode == .iCloudShared && synced.contains(id))
+            return id == guide || ($0.syncMode == .iCloudShared && synced.contains(id) && notTakenYet[id] == nil)
         }
         changeSavedIds(Self.pausedLibraryIdsDefaultsKey) { $0.subtract(done.map(\.id.uuidString)) }
 
@@ -54,8 +56,85 @@ extension WorkspaceSyncService {
             $0.syncMode == .localOnly && paused.contains($0.id.uuidString) && $0.id.uuidString != guide
         }
         guard !returning.isEmpty else { return [] }
+        noteModeSetBySync(.iCloudShared, for: Set(returning.map(\.id)))
         try setSyncMode(.iCloudShared, of: Set(returning.map(\.id)), localRoot: localRoot)
         return returning
+    }
+
+    // MARK: - A sync mode a pass set, and the app's own list
+
+    nonisolated func modesSetBySync() -> [String: String] {
+        defaults.dictionary(forKey: Self.modesSetBySyncDefaultsKey) as? [String: String] ?? [:]
+    }
+
+    nonisolated func noteModeSetBySync(_ mode: LibrarySyncMode, for libraries: Set<UUID>) {
+        guard !libraries.isEmpty else { return }
+        var modes = modesSetBySync()
+        for library in libraries { modes[library.uuidString] = mode.rawValue }
+        defaults.set(modes, forKey: Self.modesSetBySyncDefaultsKey)
+    }
+
+    /// Puts the sync modes a pass set in the app's own list of libraries. The list isn't read again while an import runs,
+    /// and the import saves all of it, so the mode a pass had changed on disk was changed back (found 2026-12-24).
+    func takeModesSetBySync(into service: ContainerService) {
+        let modes = modesSetBySync()
+        guard !modes.isEmpty else { return }
+        let list = localWorkspaceRoot.appendingPathComponent("containers.json")
+        let saved = (try? Self.readJSONIfPresent([KnowledgeContainer].self, from: list)) ?? []
+        for library in service.containers {
+            guard let mode = modes[library.id.uuidString].flatMap(LibrarySyncMode.init(rawValue:)) else { continue }
+            let savedMode = saved.first { $0.id == library.id }?.syncMode ?? mode
+            guard library.syncMode != mode || savedMode != mode else { continue }
+            var now = library
+            now.syncMode = mode
+            service.updateContainer(now)
+        }
+        defaults.removeObject(forKey: Self.modesSetBySyncDefaultsKey)
+    }
+
+    // MARK: - Has the plan ended?
+
+    /// What the App Store's answers so far say of a plan it doesn't show.
+    nonisolated enum PlanEnd: String, Sendable {
+        /// It has a purchase of this account's that ran out or was refunded.
+        case ended
+        /// It showed none in two launches.
+        case notShownTwice
+        /// It showed none once. That happens to people whose plan goes on, so nothing is paused for it.
+        case unconfirmed
+    }
+
+    nonisolated private static let planEndDefaultsKey = "openIntelligence.workspaceSync.planEnd"
+    nonisolated private static let planNotShownInLaunchDefaultsKey = "openIntelligence.workspaceSync.planNotShownInLaunch"
+    nonisolated private static let thisLaunch = UUID().uuidString
+
+    nonisolated static func planEnd(defaults: UserDefaults) -> PlanEnd {
+        defaults.string(forKey: planEndDefaultsKey).flatMap(PlanEnd.init(rawValue:)) ?? .unconfirmed
+    }
+
+    /// Notes an answer of the App Store's (`EntitlementStore`). Only iCloud Sync goes by it: the plan, its limits and its
+    /// features are what they were. Returns whether the paused libraries have to be looked at again.
+    @discardableResult
+    nonisolated static func notePlanAnswer(
+        hasPlan: Bool, endIsProven: Bool = false, launch: String? = nil, defaults: UserDefaults
+    ) -> Bool {
+        let launch = launch ?? thisLaunch
+        guard !hasPlan else {
+            defaults.removeObject(forKey: planEndDefaultsKey)
+            defaults.removeObject(forKey: planNotShownInLaunchDefaultsKey)
+            return false
+        }
+        let before = planEnd(defaults: defaults)
+        if endIsProven {
+            defaults.set(PlanEnd.ended.rawValue, forKey: planEndDefaultsKey)
+        } else if let first = defaults.string(forKey: planNotShownInLaunchDefaultsKey) {
+            if first != launch, before == .unconfirmed {
+                defaults.set(PlanEnd.notShownTwice.rawValue, forKey: planEndDefaultsKey)
+            }
+        } else {
+            defaults.set(launch, forKey: planNotShownInLaunchDefaultsKey)
+        }
+        return planEnd(defaults: defaults) != before
     }
 
     // MARK: - What a person reads
@@ -74,8 +153,25 @@ extension WorkspaceSyncService {
             : "Your plan ended, so \(listed(names)) stopped syncing. They're still on this device, and sync again when the plan is back."
     }
 
+    nonisolated static func pausedNoPlanShownMessage(_ names: [String]) -> String {
+        names.count == 1
+            ? "The App Store shows no plan on this device right now, so \(listed(names)) stays on this device. It syncs again when the plan is back."
+            : "The App Store shows no plan on this device right now, so \(listed(names)) stay on this device. They sync again when the plan is back."
+    }
+
+    /// Why these libraries are paused, for the settings screens.
+    func pausedExplanation(_ libraries: [KnowledgeContainer]) -> String {
+        let names = libraries.map(\.name)
+        return Self.planEnd(defaults: defaults) == .ended ? Self.pausedMessage(names) : Self.pausedNoPlanShownMessage(names)
+    }
+
     nonisolated static func resumedMessage(_ names: [String]) -> String {
         "Your plan is back, so \(listed(names)) \(names.count == 1 ? "syncs" : "sync") with iCloud again."
+    }
+
+    nonisolated static func waitingIndexMessage(_ names: [String]) -> String? {
+        guard !names.isEmpty else { return nil }
+        return "The search \(names.count == 1 ? "index" : "indexes") of \(listed(names)) couldn't be synced yet. It will try again."
     }
 
     nonisolated static func movedOffElsewhereMessage(_ names: [String]) -> String {
@@ -88,22 +184,132 @@ extension WorkspaceSyncService {
         "Your plan has no room on this device for \(listed(names)), which \(names.count == 1 ? "is" : "are") still in iCloud."
     }
 
-    /// Says what the last pass found. The libraries left in iCloud are named once, and again when others join them.
+    /// The lines not answered yet, as one text.
+    var syncNotice: String? {
+        let lines = SyncNotice.Kind.allCases.flatMap { kind in syncNotices.filter { $0.kind == kind } }.map { (notice: SyncNotice) -> String in
+            let names = notice.libraries.map(\.name)
+            return switch notice.kind {
+            case .moved: notice.text ?? ""
+            case .movedOffElsewhere: Self.movedOffElsewhereMessage(names)
+            case .pausedNoPlanShown: Self.pausedNoPlanShownMessage(names)
+            case .paused: Self.pausedMessage(names)
+            case .resumed: Self.resumedMessage(names)
+            case .leftInICloud: Self.leftInICloudMessage(names)
+            }
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: " ")
+    }
+
+    nonisolated static func named(_ libraries: [KnowledgeContainer]) -> [ICloudLibrary] {
+        libraries.map { ICloudLibrary(id: $0.id, name: $0.name) }
+    }
+
+    /// Says something of these libraries, in place of what was said of them before. The same thing isn't said twice in a
+    /// row, but for the outcome of a move: a pass can find it again while an import holds the app's own list back.
+    func noteSync(_ kind: SyncNotice.Kind, _ libraries: [ICloudLibrary], text: String? = nil) {
+        var last = defaults.dictionary(forKey: Self.lastNoticeDefaultsKey) as? [String: String] ?? [:]
+        let new = libraries.filter { kind == .moved || last[$0.id.uuidString] != kind.rawValue }
+        guard !new.isEmpty else { return }
+        for library in new { last[library.id.uuidString] = kind.rawValue }
+        defaults.set(last, forKey: Self.lastNoticeDefaultsKey)
+
+        var notices = Self.notices(syncNotices, without: Set(new.map(\.id)))
+        if text == nil, let index = notices.firstIndex(where: { $0.kind == kind }) {
+            notices[index].libraries += new
+        } else {
+            notices.append(SyncNotice(kind: kind, libraries: new, text: text))
+        }
+        setSyncNotices(notices)
+    }
+
+    nonisolated private static func notices(_ notices: [SyncNotice], without libraries: Set<UUID>) -> [SyncNotice] {
+        notices.compactMap { notice in
+            var rest = notice
+            rest.libraries.removeAll { libraries.contains($0.id) }
+            return rest.libraries.isEmpty ? nil : rest
+        }
+    }
+
+    /// A person chose a sync mode for this library, so nothing said of it before counts.
+    func forgetNotices(of library: UUID) {
+        setSyncNotices(Self.notices(syncNotices, without: [library]))
+        forgetLastNotice(of: [library])
+    }
+
+    private func forgetLastNotice(of libraries: Set<UUID>) {
+        var last = defaults.dictionary(forKey: Self.lastNoticeDefaultsKey) as? [String: String] ?? [:]
+        let count = last.count
+        for library in libraries { last[library.uuidString] = nil }
+        if last.count != count { defaults.set(last, forKey: Self.lastNoticeDefaultsKey) }
+    }
+
+    /// Their plan is back, so the card no longer says they're paused. One whose line wasn't read yet is said again if the
+    /// plan ends again before the return was said.
+    func withdrawPausedNotices(of libraries: Set<UUID>) {
+        let unread = Set(
+            syncNotices.filter { $0.kind == .paused || $0.kind == .pausedNoPlanShown }.flatMap(\.libraries).map(\.id)
+        ).intersection(libraries)
+        guard !unread.isEmpty else { return }
+        setSyncNotices(Self.notices(syncNotices, without: unread))
+        forgetLastNotice(of: unread)
+    }
+
+    /// Brings the lines in step with the libraries as they are now: a new name, or no line for one that is gone.
+    func refreshNotices(with libraries: [KnowledgeContainer]) {
+        let names = Dictionary(libraries.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        setSyncNotices(
+            syncNotices.compactMap { notice in
+                var now = notice
+                switch notice.kind {
+                case .leftInICloud: now.libraries.removeAll { names[$0.id] != nil }
+                // Its text has the name in it.
+                case .moved: now.libraries.removeAll { names[$0.id] != $0.name }
+                default:
+                    now.libraries = notice.libraries.compactMap { library in
+                        names[library.id].map { ICloudLibrary(id: library.id, name: $0) }
+                    }
+                }
+                return now.libraries.isEmpty ? nil : now
+            })
+    }
+
+    /// Said after a pass that synced them, and only of libraries still set to iCloud Sync.
+    func noteReturnedLibraries() {
+        let paused = savedIds(Self.pausedLibraryIdsDefaultsKey)
+        guard !paused.isEmpty else { return }
+        let synced = savedIds(Self.syncedLibraryIdsDefaultsKey)
+        let list = localWorkspaceRoot.appendingPathComponent("containers.json")
+        let saved = (try? Self.readJSONIfPresent([KnowledgeContainer].self, from: list)) ?? []
+        noteSync(
+            .resumed,
+            Self.named(
+                saved.filter {
+                    let id = $0.id.uuidString
+                    return $0.syncMode == .iCloudShared && paused.contains(id) && synced.contains(id)
+                }))
+    }
+
+    /// Says what the last pass found. A library left in iCloud is named once, and again after it was gone from there.
     func notePassFindings() {
         let findings = passFindings.withLock { findings in
             defer { findings = SyncPassFindings() }
             return findings
         }
         if !findings.movedOffElsewhere.isEmpty {
-            noteSync(Self.movedOffElsewhereMessage(findings.movedOffElsewhere))
+            noteSync(.movedOffElsewhere, findings.movedOffElsewhere)
             // The list on screen is read again, or its next save puts iCloud Sync back.
             observedWorkspaceChangeCount += 1
         }
         guard let left = findings.leftInICloud else { return }
-        let ids = Set(left.map(\.id.uuidString))
-        if !ids.isSubset(of: savedIds(Self.namedAsLeftInICloudDefaultsKey)) {
-            noteSync(Self.leftInICloudMessage(left.map(\.name)))
+        let ids = Set(left.map(\.id))
+        let last = defaults.dictionary(forKey: Self.lastNoticeDefaultsKey) as? [String: String] ?? [:]
+        let gone = Set(
+            last.filter { $0.value == SyncNotice.Kind.leftInICloud.rawValue }.keys.compactMap(UUID.init(uuidString:))
+        ).subtracting(ids)
+        if !gone.isEmpty {
+            setSyncNotices(Self.notices(syncNotices, without: gone))
+            forgetLastNotice(of: gone)
         }
-        changeSavedIds(Self.namedAsLeftInICloudDefaultsKey) { $0 = ids }
+        noteSync(.leftInICloud, left)
     }
 }

@@ -137,11 +137,18 @@ final class RoundTwoStorageReviewTests: XCTestCase {
         let second = turn("Another", "Its answer", in: -30)
         let id = engine.persistChatHistory(first + second, for: library)
         engine.persistChatHistory(first, for: library, threadId: id)
-        XCTAssertFalse(try engine.threadStore.getThread(id: id, containerId: library).metadata.isEmpty)
+        XCTAssertNotNil(
+            try engine.threadStore.getThread(id: id, containerId: library)
+                .metadata[ConversationJoin.removedMessagesKey])
 
         engine.persistChatHistory(first + second, for: library, threadId: id)
 
-        XCTAssertTrue(try engine.threadStore.getThread(id: id, containerId: library).metadata.isEmpty)
+        // Since 5.9.1 the file also says what was put back, for a device that already took the removal in.
+        let metadata = try engine.threadStore.getThread(id: id, containerId: library).metadata
+        XCTAssertNil(metadata[ConversationJoin.removedMessagesKey])
+        XCTAssertEqual(
+            Set(ConversationJoin.ids(metadata[ConversationJoin.restoredMessagesKey])),
+            Set(second.map(\.id.uuidString)))
         XCTAssertEqual(try saved(id, in: library).count, 4)
     }
 

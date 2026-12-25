@@ -98,6 +98,8 @@ struct DocumentLibraryView: View {
     @State var openedFilesLibraryId: UUID?
     @State var isRefreshingSharedWorkspace = false
     @State var sharedWorkspaceRefreshMessage: String?
+    /// The library `sharedWorkspaceRefreshMessage` says is Local Only now, so it isn't said once it syncs again.
+    @State var libraryMovedOffICloud: UUID?
     @State var showingSharedSyncReviewDialog = false
 
     static let sharedWorkspaceRelativeFormatter: RelativeDateTimeFormatter = {

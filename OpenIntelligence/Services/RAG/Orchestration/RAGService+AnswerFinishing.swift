@@ -418,7 +418,7 @@ extension RAGService {
             let refused = ConversationContextRules.isRefusal(
                 structuredAnswer: finalResponse.structuredAnswer,
                 gatingDecision: finalResponse.metadata.gatingDecision)
-            let clearCount = ConversationMemoryService.shared.clearCount(for: containerId)
+            let clearCount = ConversationMemoryService.clearCountsWhenAsked.map { $0[containerId, default: 0] }
             // Detached task prevents blocking the response return
             Task.detached(priority: .utility) {
                 await ConversationMemoryService.shared.addTurn(
@@ -999,8 +999,9 @@ extension RAGService {
             "what", "whats", "what's", "how", "why", "when", "where",
             "i", "you", "we", "they", "it", "my", "your", "our", "their",
         ]
+        // CO₂ and CO_2 are asked for as co2, and the passages it is looked for in are read the same way (5.9.1).
         return
-            question
+            KeywordText.plainDigits(question)
             .lowercased()
             .split { !$0.isLetter && !$0.isNumber }
             .map { String($0) }
@@ -1012,7 +1013,7 @@ extension RAGService {
         if maxChars <= 0 { return "" }
         if !queryTerms.isEmpty {
             for term in queryTerms {
-                if let range = text.range(of: term, options: [.caseInsensitive, .diacriticInsensitive]) {
+                if let range = KeywordText.place(of: term, in: text) {
                     let half = maxChars / 2
                     let start =
                         text.index(range.lowerBound, offsetBy: -half, limitedBy: text.startIndex) ?? text.startIndex

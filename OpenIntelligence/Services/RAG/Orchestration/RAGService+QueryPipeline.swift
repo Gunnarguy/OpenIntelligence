@@ -57,6 +57,7 @@ extension RAGService {
         resetThinkingTimeline()
         finishAnswerNowRequested = false
         let stayedOnDeviceWhenAsked = SavedAnswerRoute.staysOnDevice(store: settingsStore)
+        let clearCountsWhenAsked = ConversationMemoryService.shared.clearCounts
         // A model that became ready after launch is connected before the question runs (5.8).
         let modelBecameReady = await reconnectAppleModelIfNowAvailable(startWaitingOverviews: false)
         // Set before `answerEnded` below, so it runs after it.
@@ -69,7 +70,7 @@ extension RAGService {
                 .planning, title: "Waiting for search to be ready",
                 detail: "Getting search ready on this device, once after each update. Your question starts when it is done.")
             let waitStart = Date()
-            await RAGEngine.shared.prepareReranker()
+            await RerankerSetupStatus.shared.waitUntilReady()
             let waited = Date().timeIntervalSince(waitStart)
             VerificationJournal.record("answer.waitedForSetup", durationMs: waited * 1000)
             emitThinkingEvent(.planning, title: "Search is ready", detail: "Starting your question")
@@ -87,6 +88,7 @@ extension RAGService {
         // its metadata by `finalizeResponse`.
         return try await AnswerModelPriority.$isAnswerPath.withValue(true) {
           try await AnswerUsageTally.$current.withValue(AnswerUsageTally()) {
+           try await ConversationMemoryService.$clearCountsWhenAsked.withValue(clearCountsWhenAsked) {
             try await LLMStreamingContext.$handler.withValue(streamHandler) {
                 try await self.queryInternal(
                     question,
@@ -98,6 +100,7 @@ extension RAGService {
                     trace: trace
                 )
             }
+           }
           }
         }
     }
@@ -187,7 +190,9 @@ extension RAGService {
         // and agentic routing decisions to the dedicated coordinator.
         let isAppleFMService = _llmService is AppleFoundationLLMService
         let initialCloudConsentState: CloudConsentState = await MainActor.run {
-            cloudConsent[.applePCC] ?? .notDetermined
+            // A sheet no window showed (`giveUpConsentUnlessShown`) ended the asking for that question, not for this one.
+            if Self.unseenConsentEngine === self { Self.unseenConsentEngine = nil }
+            return cloudConsent[.applePCC] ?? .notDetermined
         }
         let forceAgentic = await MainActor.run {
             let forced = self.forceAgenticOnNextQuery
@@ -203,13 +208,26 @@ extension RAGService {
             return self.queryRuntimeCoordinator!
         }
 
+        // Resolve embedding context first (needed for both agentic and standard paths)
+        let embeddingContext = await resolveEmbeddingContext(preferredContainerId: containerId)
+        let embeddingProviderId = embeddingContext.providerId
+        let queryEmbeddingService = embeddingContext.service
+        let selectedId = embeddingContext.containerId
+        let selectedName = embeddingContext.containerName
+        let selectedDim = embeddingContext.dimension
+
+        // The passages are counted before the question is planned (5.9.1), so a library that holds none answers at once
+        // in every mode. A count that failed says nothing, and the question goes on.
+        let passageCount = try? await dbFor(selectedId).count()
+
         let runtimeContext = await coordinator.resolveContext(
             question: question,
             qualityModeOverride: qualityModeOverride,
             isAppleFMService: isAppleFMService,
             cloudConsent: initialCloudConsentState,
             forceAgentic: forceAgentic,
-            inferenceConfig: config ?? InferenceConfig()
+            inferenceConfig: config ?? InferenceConfig(),
+            hasNothingToSearch: passageCount == 0 && (externalEvidence ?? []).isEmpty
         )
 
         let __unpackRuntimeContextResult = await unpackRuntimeContext(runtimeContext: runtimeContext, question: question)
@@ -228,14 +246,6 @@ extension RAGService {
         let initialQueryPlan = __unpackRuntimeContextResult.initialQueryPlan
         let networkAvailable = __unpackRuntimeContextResult.networkAvailable
 
-        // Resolve embedding context first (needed for both agentic and standard paths)
-        let embeddingContext = await resolveEmbeddingContext(preferredContainerId: containerId)
-        let embeddingProviderId = embeddingContext.providerId
-        let queryEmbeddingService = embeddingContext.service
-        let selectedId = embeddingContext.containerId
-        let selectedName = embeddingContext.containerName
-        let selectedDim = embeddingContext.dimension
-
         // AGENTIC MODE: Use multi-session orchestrator for Deep Think mode
         // Triggered by user selecting Deep Think mode, or via "Go Deeper" re-query
         if useAgentic {
@@ -251,8 +261,8 @@ extension RAGService {
                 self.transientConsentGrants.removeAll()
             }
             // With no passages there is nothing to search, so a library that holds none is answered as Standard answers
-            // it, before any model call (5.9.1). A count that failed says nothing, and the run goes on.
-            if let passages = try? await dbFor(selectedId).count(), passages == 0 {
+            // it, and the run doesn't start (5.9.1).
+            if passageCount == 0 {
                 let library = await resolveQueryContainer(
                     reliabilityModeEnabled: reliabilityModeEnabled, selectedId: selectedId)
                 defer { Task { await MainActor.run { self.currentQueryContainerId = nil } } }

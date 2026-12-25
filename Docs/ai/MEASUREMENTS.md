@@ -63,7 +63,7 @@ Costs are from runs on this Mac (M3 Pro, iOS 27.0 Simulator, Apple's model on th
 | # | Question | Status | Now | What settles it | Route, time |
 |---|---|---|---|---|---|
 | L1 | Is every shipped model cleared for commercial use? | Settled | Both models are IBM Granite, Apache 2.0, MS MARCO left out by IBM's model cards (which also name "select proprietary data"); MiniLM is gone from the app since 2859d9a5 (its Core AI folder holds a README) | | |
-| L2 | Is every library and asset cleared for commercial use? | Settled | License audit 2026-11-12: swift-tokenizers and the vendored swift-transformers Apache 2.0; about 158 Rust crates MIT, Apache 2.0 or other permissive licenses, uniffi MPL-2.0 (allowed, needs its notice); no fonts. `THIRD_PARTY_NOTICES.md` updated; the one asset with no license (`LogicBoard_A18Pro`, unused) removed. Open: the crates' copyright notices are not shown in the app | An acknowledgements screen | Future Backlog |
+| L2 | Is every library and asset cleared for commercial use? | Settled | License audit 2026-11-12: swift-tokenizers and the vendored swift-transformers Apache 2.0; about 158 Rust crates MIT, Apache 2.0 or other permissive licenses, uniffi MPL-2.0 (allowed, needs its notice); no fonts. `THIRD_PARTY_NOTICES.md` updated; the one asset with no license (`LogicBoard_A18Pro`, unused) removed. The app didn't show the crates' copyright notices through 5.9. From 5.9.1 Settings, About, Acknowledgements lists 77 items with their licenses (2026-12-24, `AcknowledgementsView.swift`) | One look at the screen in a 5.9.1 build | 5.9.1 |
 
 ## Order
 

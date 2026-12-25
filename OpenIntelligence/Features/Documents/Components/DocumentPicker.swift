@@ -86,16 +86,22 @@ nonisolated enum ImportedFileStaging {
         !file.deletingLastPathComponent().lastPathComponent.hasPrefix(thisRun)
     }
 
-    /// Whether a file opened in this run is still being copied, shown, or waiting to be queued. What an earlier run left
-    /// is offered after it, so that the two aren't answered as one.
+    /// Whether a file opened in this run is still being copied, or shown with neither button tapped. What an earlier run
+    /// left is offered after it, so that the two aren't answered as one.
     @concurrent static func holdsFilesOfThisRun(in folder: URL = viewingFolder()) async -> Bool {
-        ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).contains { $0.hasPrefix(thisRun) }
+        let manager = FileManager.default
+        let holders = (try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        return holders.contains {
+            $0.lastPathComponent.hasPrefix(thisRun)
+                && !manager.fileExists(atPath: $0.appendingPathComponent(addedAsName).path)
+        }
     }
 
     /// A viewing copy's name until it is whole. A copy the app's end cut short keeps it, so half a file is never offered.
     static let unfinishedCopyName = ".unfinished-copy"
 
-    /// The files opened in an earlier run and neither added nor refused before the app closed, the oldest first.
+    /// The files opened in an earlier run whose copies are still here, the oldest first: neither added nor refused before
+    /// the app closed, or added and not imported (`undecided` leaves out those the queue still has).
     /// Through 5.9 they stayed in the app's storage with nothing listing them (2026-12-24). A copy that run didn't finish
     /// is removed: the file it was made from is still where the system put it.
     @concurrent static func leftFromAnEarlierRun(in folder: URL = viewingFolder()) async -> [URL] {
@@ -128,7 +134,7 @@ nonisolated enum ImportedFileStaging {
             do {
                 try FileManager.default.createDirectory(at: holder, withIntermediateDirectories: true)
                 let unfinished = holder.appendingPathComponent(unfinishedCopyName)
-                try FileManager.default.copyItem(at: url, to: unfinished)
+                try AppSupportPaths.copyPickedFile(at: url, to: unfinished)
                 try FileManager.default.moveItem(at: unfinished, to: destination)
                 copied.append(destination)
             } catch {
@@ -152,31 +158,107 @@ nonisolated enum ImportedFileStaging {
         }
     }
 
-    /// Copies viewed files into the workspace, as `stageOffMainActor`, and remembers which viewing copy each came from.
-    /// The viewing copies stay until their own files are queued (`viewingCopies(behind:)`): one can be the only copy on
-    /// the device, and the app can close, the review can be cancelled or the plan can fill up before then.
-    @MainActor static func stageOpened(_ copies: [URL]) async -> Staged {
+    // MARK: Opened files that are being added
+
+    /// Beside a viewing copy once Add is tapped: which workspace file was made from it, as the number its disk gave that
+    /// file and its path in the workspace. On disk, because the import can end in a later run of the app.
+    static let addedAsName = ".added-as"
+
+    /// Beside a viewing copy whose import failed: the reason.
+    static let failureName = ".not-imported"
+
+    /// Copies viewed files into the workspace, as `stageOffMainActor`, and notes beside each which file was made from it.
+    /// The viewing copies stay until their own files are in a library (`importEnded`): one can be the only copy on the
+    /// device, and before then the app can close, the review can be cancelled, the plan can fill up or the import fail.
+    @concurrent static func stageOpened(_ copies: [URL]) async -> Staged {
         var staged = Staged()
         for copy in copies {
-            let one = await stageOffMainActor([copy])
+            let one = copyIntoWorkspace([copy])
             staged.files += one.files
             staged.failures += one.failures
-            if let file = one.files.first, let number = fileNumber(of: file) { viewed[file] = (copy, number) }
+            let holder = copy.deletingLastPathComponent()
+            try? FileManager.default.removeItem(at: holder.appendingPathComponent(failureName))
+            if let file = one.files.first, let number = fileNumber(of: file) {
+                try? Data("\(number)\n\(place(of: file))".utf8).write(
+                    to: holder.appendingPathComponent(addedAsName), options: .atomic)
+            }
         }
         return staged
     }
 
-    /// The viewing copies these workspace files were made from, each given once. Asked as the files are queued.
-    @MainActor static func viewingCopies(behind files: [URL]) -> [URL] {
-        files.compactMap { file in
-            // A cancelled import's name can be given to another file, so the name alone doesn't say which copy is behind it.
-            guard let known = viewed.removeValue(forKey: file), known.number == fileNumber(of: file) else { return nil }
-            return known.copy
+    /// The workspace file made from a viewing copy, if it's still there. A cancelled import's name can be given to another
+    /// file, so the name alone doesn't say.
+    static func workspaceFile(madeFrom copy: URL) -> URL? {
+        let note = copy.deletingLastPathComponent().appendingPathComponent(addedAsName)
+        guard let text = try? String(contentsOf: note, encoding: .utf8) else { return nil }
+        let parts = text.split(separator: "\n", maxSplits: 1)
+        guard parts.count == 2, let number = Int(parts[0]) else { return nil }
+        let file = AppSupportPaths.documentURL(forRelativePath: String(parts[1]))
+        return fileNumber(of: file) == number ? file : nil
+    }
+
+    /// The viewing copies these workspace files were made from.
+    static func viewingCopies(behind files: [URL]) -> [URL] {
+        let places = Set(files.map(place))
+        let holders =
+            (try? FileManager.default.contentsOfDirectory(at: viewingFolder(), includingPropertiesForKeys: nil)) ?? []
+        return holders.compactMap { holder in
+            let held = try? FileManager.default.contentsOfDirectory(
+                at: holder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+            guard let copy = held?.first, let file = workspaceFile(madeFrom: copy), places.contains(place(of: file)) else {
+                return nil
+            }
+            return copy
         }
     }
 
-    /// Each workspace file made from a viewing copy, with the number its disk gave it.
-    @MainActor private static var viewed: [URL: (copy: URL, number: Int)] = [:]
+    /// The same, for files that aren't imported after all: their viewing copies wait for an answer again.
+    @discardableResult
+    static func takeBack(_ files: [URL]) -> [URL] {
+        let copies = viewingCopies(behind: files)
+        for copy in copies {
+            try? FileManager.default.removeItem(
+                at: copy.deletingLastPathComponent().appendingPathComponent(addedAsName))
+        }
+        return copies
+    }
+
+    /// When an import ends (`RAGService.importEnded`). One in the library no longer needs its viewing copy. One that
+    /// failed keeps it, with the reason, and it's shown again at the next launch. A full plan is no fault of the file's.
+    static func importEnded(of file: URL, error: (any Error)?) {
+        let copies = viewingCopies(behind: [file])
+        guard let error else { return discardViewingCopies(copies) }
+        guard !(error is DocumentQuotaError) else { return }
+        for copy in copies {
+            try? Data(error.localizedDescription.utf8).write(
+                to: copy.deletingLastPathComponent().appendingPathComponent(failureName), options: .atomic)
+        }
+    }
+
+    /// Why a viewing copy's import failed, if one did.
+    static func failure(of copy: URL) -> String? {
+        try? String(contentsOf: copy.deletingLastPathComponent().appendingPathComponent(failureName), encoding: .utf8)
+    }
+
+    /// Of the files an earlier run left, those to ask about. One whose import is still waiting in the queue isn't: the
+    /// import decides. One whose file is a document's is in the library, and its copy goes: the app closed between the
+    /// two.
+    static func undecided(_ left: [URL], documents: [URL], importing: [URL]) -> [URL] {
+        let imported = Set(documents.map(place))
+        let queued = Set(importing.map(place))
+        return left.filter { copy in
+            guard let file = workspaceFile(madeFrom: copy) else { return true }
+            if queued.contains(place(of: file)) { return false }
+            guard imported.contains(place(of: file)) else { return true }
+            discardViewingCopies([copy])
+            return false
+        }
+    }
+
+    /// A file's path in the workspace, which stays the same when the app's folder gets another one.
+    private static func place(of file: URL) -> String {
+        AppSupportPaths.relativePath(for: file) ?? file.standardizedFileURL.path
+    }
 
     private static func fileNumber(of file: URL) -> Int? {
         (try? FileManager.default.attributesOfItem(atPath: file.path))?[.systemFileNumber] as? Int
@@ -227,7 +309,8 @@ nonisolated enum ImportedFileStaging {
                 folders.append(url)
             }
         }
-        var staged = copyIntoWorkspace(files)
+        let listed = AppSupportPaths.ImportedFileList.saved()
+        var staged = copyIntoWorkspace(files, listed: listed)
         staged.failures += packages.map {
             "\($0.lastPathComponent): This kind of file can't be imported. Export it as a PDF and add that instead."
         }
@@ -244,7 +327,7 @@ nonisolated enum ImportedFileStaging {
                 let top = folder.standardizedFileURL.path
                 nested += inside.filter { $0.deletingLastPathComponent().standardizedFileURL.path != top }.count
             }
-            let copied = copyIntoWorkspace(inside)
+            let copied = copyIntoWorkspace(inside, listed: listed)
             staged.files += copied.files
             staged.failures += copied.failures
             if scoped { folder.stopAccessingSecurityScopedResource() }
@@ -304,10 +387,13 @@ nonisolated enum ImportedFileStaging {
     /// A failure is logged per file and skipped rather than aborting the batch,
     /// because dropping nine readable files because the tenth was unreadable is
     /// the worse outcome.
-    static func copyIntoWorkspace(_ urls: [URL]) -> Staged {
+    ///
+    /// The saved list is read once for all of them, and a file only when a listed document has its name: a drop on an
+    /// iPhone or iPad is copied on the main thread.
+    static func copyIntoWorkspace(_ urls: [URL], listed: AppSupportPaths.ImportedFileList? = nil) -> Staged {
         guard !urls.isEmpty else { return Staged() }
 
-        let fileManager = FileManager.default
+        let listed = listed ?? .saved()
         var staged = Staged()
 
         for url in urls {
@@ -318,11 +404,10 @@ nonisolated enum ImportedFileStaging {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
 
-            let destinationURL = AppSupportPaths.nextAvailableImportedDocumentURL(
-                preferredFileName: url.lastPathComponent
-            )
             do {
-                try fileManager.copyItem(at: url, to: destinationURL)
+                let destinationURL = try AppSupportPaths.storeImportedFile(
+                    named: url.lastPathComponent, digest: { AppSupportPaths.sha256(of: url) }, listed: listed,
+                    put: { try AppSupportPaths.copyPickedFile(at: url, to: $0) })
                 // Refresh the modification date so the workspace sync sweep does
                 // not treat a just-imported file as stale.
                 hold([destinationURL])
@@ -373,7 +458,10 @@ struct DocumentPicker: UIViewControllerRepresentable {
             Log.debug("📚 Processing \(urls.count) selected file(s)...", category: .ingestion)
 
             guard !urls.isEmpty else { return }
-            parent.onDocumentsPicked(ImportedFileStaging.copyIntoWorkspace(urls))
+            // Off the main thread, which stood still while large files were copied. The picker's own copies stay until
+            // the app ends.
+            let onDocumentsPicked = parent.onDocumentsPicked
+            Task { @MainActor in onDocumentsPicked(await ImportedFileStaging.stageOffMainActor(urls)) }
         }
 
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {}

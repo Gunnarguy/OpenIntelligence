@@ -433,7 +433,9 @@ extension RAGService {
         defaults.set(entries, forKey: deferredEnrichmentKey)
     }
 
-    /// Documents read in pieces whose waiting work is done on this device.
+    /// Documents read in pieces whose waiting work is done on this device. Another device can have written an overview of
+    /// the same iCloud document before either has the other's: every overview has the same place in its document, and a
+    /// sync keeps the newest passage of a place (`PassageGenerations`).
     nonisolated static let enrichedFromSampleKey = "documentsEnrichedFromSample"
 
     /// Puts files read in pieces that never got an overview or tags on the waiting list. Through 5.9 none did, and
@@ -568,6 +570,8 @@ extension RAGService {
             // Of those, the ones the model worked on. A phone in Low Power Mode does only so many.
             var workedOn = 0
             while let item = Self.deferredEnrichments().first(where: { !tried.contains($0.document) }) {
+                // Its model calls wait for an answer by themselves. Reading its passages would still slow one down.
+                await AnswerModelPriority.waitWhileAnswering(job: "waitingWork")
                 guard !Self.appIsInBackground, !isProcessing, !rebuildIsInHand else { return }
                 if let allowed = Self.waitingWorkAllowedNow, workedOn >= allowed {
                     resumeWaitingWorkWhenAllowed()

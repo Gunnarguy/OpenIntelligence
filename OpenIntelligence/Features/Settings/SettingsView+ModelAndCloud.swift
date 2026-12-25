@@ -441,7 +441,7 @@ extension SettingsView {
 
             let paused = workspaceSyncService.pausedLibraries(in: containerService.containers)
             if !hasICloudSyncAccess, !paused.isEmpty {
-                Text(WorkspaceSyncService.pausedMessage(paused.map(\.name)))
+                Text(workspaceSyncService.pausedExplanation(paused))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -585,7 +585,13 @@ extension SettingsView {
                     syncDetailRow(label: "Last synced", value: syncActivitySummary)
                 }
 
-                if let sharedWorkspaceRefreshMessage {
+                if workspaceSyncService.isAddingLibraries {
+                    Divider().padding(.leading, DSSpacing.md)
+                    syncDetailRow(label: "Last action", value: WorkspaceSyncService.addingMessage)
+                } else if let moving = workspaceSyncService.libraryMovingOffICloud {
+                    Divider().padding(.leading, DSSpacing.md)
+                    syncDetailRow(label: "Last action", value: WorkspaceSyncService.movingMessage(moving.name))
+                } else if let sharedWorkspaceRefreshMessage {
                     Divider().padding(.leading, DSSpacing.md)
                     syncDetailRow(label: "Last action", value: sharedWorkspaceRefreshMessage)
                 }
@@ -653,7 +659,7 @@ extension SettingsView {
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isRefreshingSharedWorkspace)
+                .disabled(isRefreshingSharedWorkspace || workspaceSyncService.isAddingLibraries)
             }
         }
         .padding(DSSpacing.md)
@@ -672,12 +678,9 @@ extension SettingsView {
         sharedWorkspaceRefreshMessage = nil
         Task { @MainActor in
             defer { isRefreshingSharedWorkspace = false }
-            _ = await workspaceSyncService.connectExistingICloudLibraries()
-            containerService.reloadFromDisk()
-            ragService.reloadWorkspaceData()
-            sharedWorkspaceRefreshMessage = workspaceSyncService.isUsingSharedWorkspace
-                ? "Libraries from iCloud were added here, and they stay in sync."
-                : workspaceSyncService.lastErrorMessage ?? workspaceSyncService.statusMessage
+            let outcome = await workspaceSyncService.connectExistingICloudLibraries()
+            workspaceSyncService.reload(containerService, ragService)
+            sharedWorkspaceRefreshMessage = outcome
         }
     }
 

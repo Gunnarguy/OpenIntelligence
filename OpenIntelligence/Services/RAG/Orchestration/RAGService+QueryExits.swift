@@ -739,13 +739,22 @@ extension RAGService {
         )
     }
 
-    /// Why a library whose index holds no passages can't answer (5.9.1).
+    /// Why a library can't answer: its index holds no passages, or another model made it (5.9.1).
     enum LibraryWithoutPassages {
-        /// An import into it is queued, paused or running, here or on another of the person's devices.
+        /// An import into it is running or next in line, here or on another of the person's devices.
         case addingDocuments
+        /// An import into it was paused or cut short, and nothing goes on with it until the person does.
+        case importWaits
         /// Its index is being rebuilt, or waits its turn.
         case rebuildingIndex
-        /// Its documents are listed and its index is empty, with no rebuild under way.
+        /// A rebuild of its index was cut short, and goes on when the app opens. Only an action with the app closed finds
+        /// this.
+        case rebuildWaits
+        /// Its index is empty or another model made it, and the app makes it again as soon as the library is opened there.
+        /// Only an action finds this.
+        case indexWaitsForTheApp
+        /// The same, and the app leaves it to the person: they stopped its repairs, or one failed. The library shows its
+        /// Rebuild button then.
         case indexNeedsRebuild
         case noDocuments
     }
@@ -757,52 +766,190 @@ extension RAGService {
         return [self, app]
     }
 
-    /// The unfinished rows of the saved import queue, for an action's engine while the app isn't open. That engine doesn't
-    /// restore the queue, so without them a library whose first import was cut short had "no documents yet". Read only.
-    private var importsLeftInTheSavedQueue: [IngestionItem] {
-        guard asksThroughRelay, Self.activePresentedInstance == nil,
-            let data = try? Data(contentsOf: AppSupportPaths.ingestionQueueURL()),
-            let saved = try? JSONDecoder().decode(PersistedIngestionQueueState.self, from: data)
+    /// A row of the saved import queue that isn't finished.
+    struct UnfinishedSavedImport {
+        let item: IngestionItem
+        /// Another of the person's devices is at work on it, so it goes on without this app.
+        let isOnAnotherDevice: Bool
+        /// The listed document a rebuild row is for.
+        var rebuiltDocument: (library: UUID, id: UUID)?
+    }
+
+    /// The unfinished rows of the saved import queue, for an action's engine while the app isn't open: that engine doesn't
+    /// restore the queue, so without them a library whose first import was cut short had "no documents yet". Nothing is
+    /// started and the queue isn't changed. The rows the app drops when it next opens are left out by the same rules
+    /// (`restorePersistedIngestionQueueIfNeeded`): a file that is imported already or gone, and a library that isn't
+    /// listed. A queue iCloud has taken off this device counts as empty, since reading it would wait for a download.
+    func unfinishedSavedImports() -> [UnfinishedSavedImport] {
+        let url = AppSupportPaths.ingestionQueueURL()
+        guard asksThroughRelay, Self.activePresentedInstance == nil else { return [] }
+        let values = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey])
+        guard values?.ubiquitousItemDownloadingStatus != .notDownloaded,
+            let data = try? Data(contentsOf: url),
+            // Reads around an entry this version can't read, which failed the whole queue here at first.
+            let saved = try? Self.savedIngestionQueue(in: data, of: url)
         else { return [] }
+
+        let device = WorkspaceSyncService.currentDeviceID()
+        let now = Date()
         let discarded = Set(saved.tombstones.map(\.id))
-        return saved.items.filter { !$0.stage.isTerminal && !discarded.contains($0.id) }
+        let devicesAtWork = Self.otherDevicesAtWork(in: saved.items, device: device, now: now)
+        let libraries = containerService.containers
+        var unfinished: [UnfinishedSavedImport] = []
+        for item in saved.items where !item.stage.isTerminal && !discarded.contains(item.id) {
+            guard let library = libraries.first(where: { $0.id == item.containerId ?? libraries.first?.id }) else { continue }
+            let isOnAnotherDevice =
+                Self.deviceAtWork(
+                    onWaiting: item, among: devicesAtWork, libraryIsShared: library.syncMode == .iCloudShared) != nil
+                || Self.isAnotherDevicesItem(item, device: device) && item.hasActiveLease(at: now)
+            let listed = existingImportedDocument(
+                in: library.id, storageRelativePath: item.storageRelativePath, fileHash: item.documentHash)
+            // A rebuild keeps its document listed, so a listed one says nothing about whether its rebuild finished.
+            if listed == nil || !item.metrics.isRebuild {
+                if let listed, listed.totalChunks > 0 { continue }
+                let isHere = !item.url.isFileURL || (try? item.url.checkResourceIsReachable()) == true
+                guard isHere || isOnAnotherDevice else { continue }
+            }
+            unfinished.append(
+                UnfinishedSavedImport(
+                    item: item, isOnAnotherDevice: isOnAnotherDevice,
+                    rebuiltDocument: item.metrics.isRebuild ? listed.map { (library: library.id, id: $0.id) } : nil))
+        }
+        return unfinished
     }
 
-    /// Whether an import into any library is queued, paused or running. An action asks it before it says there are no
-    /// documents at all.
-    var isAddingDocuments: Bool {
-        enginesThatImport.contains { engine in
-            engine.ingestionItems.contains { !$0.stage.isTerminal && !$0.metrics.isRebuild }
-        } || importsLeftInTheSavedQueue.contains { !$0.metrics.isRebuild }
+    /// `unfinishedSavedImports` without the rebuilds that are over: a row can stay in the queue after its document has its
+    /// passages, and the app drops it when it opens. An index that can't be read says neither, so its rows stay.
+    func savedImportsStillToFinish() async -> [UnfinishedSavedImport] {
+        let saved = unfinishedSavedImports()
+        var indexed: Set<UUID> = []
+        for library in Set(saved.compactMap { $0.rebuiltDocument?.library }) {
+            guard let records = try? await dbFor(library).passageRecords() else { continue }
+            indexed.formUnion(records.map(\.documentId))
+        }
+        return saved.filter { row in
+            guard !row.isOnAnotherDevice, let document = row.rebuiltDocument else { return true }
+            return !indexed.contains(document.id)
+        }
     }
 
-    /// Which of the four a library is in. Read only when its index holds no passages.
+    /// What the imports into a library, or into any when none is named, are doing: `addingDocuments`, `importWaits`, or
+    /// nil when none is unfinished.
+    private func importsUnderWay(into library: UUID?, saved: [UnfinishedSavedImport]) -> LibraryWithoutPassages? {
+        let firstLibrary = containerService.containers.first?.id
+        func isAnImportHere(_ item: IngestionItem) -> Bool {
+            !item.stage.isTerminal && !item.metrics.isRebuild
+                && (library == nil || (item.containerId ?? firstLibrary) == library)
+        }
+        let rows = enginesThatImport.flatMap { $0.ingestionItems }.filter { isAnImportHere($0) }
+        let left = saved.filter { isAnImportHere($0.item) }
+        // One stopped when its background time ran out goes on by itself in the app, and an action can be asked before that.
+        let runs = rows.contains {
+            Self.isAnotherDevicesItem($0)
+                || $0.stage != .paused && !(asksThroughRelay && $0.detail == IngestionItem.queuedForResumeDetail)
+        }
+        if runs || left.contains(where: { $0.isOnAnotherDevice }) { return .addingDocuments }
+        if let library, enginesThatImport.contains(where: { $0.isAnotherDeviceImporting(into: library) }) {
+            return .addingDocuments
+        }
+        return rows.isEmpty && left.isEmpty ? nil : .importWaits
+    }
+
+    /// What an action says when there are no documents at all and an import isn't finished. Nil when none is unfinished.
+    /// `verb` is what the person does afterwards: Ask or Search.
+    func unfinishedImportReason(verb: String) -> String? {
+        switch importsUnderWay(into: nil, saved: unfinishedSavedImports()) {
+        case .addingDocuments:
+            return "Your documents are still being added. \(verb) again when that's done."
+        case .importWaits:
+            return "Adding your documents isn't finished. Open OpenIntelligence, tap Continue if it's paused, and "
+                + "\(verb.lowercased()) again when that's done."
+        default:
+            return nil
+        }
+    }
+
+    /// Which of these a library is in. Read only when its index holds no passages.
     func stateWithoutPassages(of containerId: UUID) -> LibraryWithoutPassages {
         let firstLibrary = containerService.containers.first?.id
-        let saved = importsLeftInTheSavedQueue.filter { ($0.containerId ?? firstLibrary) == containerId }
-        if saved.contains(where: { !$0.metrics.isRebuild }) { return .addingDocuments }
-        let adding = enginesThatImport.contains { engine in
-            engine.isAnotherDeviceImporting(into: containerId)
-                || engine.ingestionItems.contains {
-                    !$0.stage.isTerminal && !$0.metrics.isRebuild && ($0.containerId ?? firstLibrary) == containerId
-                }
-        }
-        if adding { return .addingDocuments }
+        let saved = unfinishedSavedImports().filter { ($0.item.containerId ?? firstLibrary) == containerId }
+        if let imports = importsUnderWay(into: containerId, saved: saved) { return imports }
         guard !documentsForContainer(containerId).isEmpty else { return .noDocuments }
-        let rebuilding = enginesThatImport.contains { engine in
-            engine.libraryRebuildProgress?.libraryId == containerId
-                || engine.librariesWaitingForRebuild.contains(containerId)
-                || engine.pendingReembedContainerIds.contains(containerId)
-                || engine.ingestionItems.contains {
-                    $0.containerId == containerId && !$0.stage.isTerminal && $0.metrics.isRebuild
-                }
+        // What is left of `saved` here are rebuilds.
+        if isRebuildUnderWay(in: containerId) || saved.contains(where: { $0.isOnAnotherDevice }) { return .rebuildingIndex }
+        guard saved.isEmpty else { return .rebuildWaits }
+        let appIsClosed = asksThroughRelay && Self.activePresentedInstance == nil
+        return appIsClosed && !isSelfHealingSuppressed(for: containerId) ? .indexWaitsForTheApp : .indexNeedsRebuild
+    }
+
+    private func isRebuildUnderWay(in containerId: UUID) -> Bool {
+        Self.isBeingRebuilt(containerId)
+            || enginesThatImport.contains { engine in
+                engine.libraryRebuildProgress?.libraryId == containerId
+                    || engine.librariesWaitingForRebuild.contains(containerId)
+                    || engine.pendingReembedContainerIds.contains(containerId)
+                    || engine.ingestionItems.contains {
+                        $0.containerId == containerId && !$0.stage.isTerminal && $0.metrics.isRebuild
+                    }
+            }
+    }
+
+    /// The sentence an action stops with when another model made a library's index, or nil when it can be searched. The
+    /// question's vector says nothing about those passages, so a search hands over some at random, and there is no search
+    /// by words alone: every one starts from the question's vector. Through the first 5.9.1 builds an action answered
+    /// from them. The open app is asked to make the index again, as a question in the chat has it do.
+    /// - Parameters:
+    ///   - containerId: the library the action names, or nil for the open one.
+    ///   - verb: what the person does again afterwards: ask, search or check.
+    func outdatedIndexReason(for containerId: UUID? = nil, again verb: String) async -> String? {
+        let index = await resolveEmbeddingContext(preferredContainerId: containerId)
+        let library = index.containerId
+        // One that holds nothing is `noPassagesReason`'s, and one that can't be read says so itself.
+        guard let passages = try? await dbFor(library).count(), passages > 0 else { return nil }
+        var isCutShort = false
+        if !index.vectorsAreAnotherModels {
+            isCutShort = await someVectorsAreAnotherModels(in: library, service: index.service)
+            guard isCutShort else { return nil }
         }
-        return rebuilding || !saved.isEmpty ? .rebuildingIndex : .indexNeedsRebuild
+        let app = Self.activePresentedInstance
+        if let app {
+            _ = await app.resolveEmbeddingContext(preferredContainerId: library)
+            await app.evaluateSemanticIndexHealth(for: library)
+        }
+        let saved = unfinishedSavedImports().filter { $0.rebuiltDocument?.library == library }
+        let state: LibraryWithoutPassages
+        if isRebuildUnderWay(in: library) || saved.contains(where: { $0.isOnAnotherDevice }) {
+            state = .rebuildingIndex
+        } else if !saved.isEmpty {
+            state = .rebuildWaits
+        } else if let app {
+            state = app.librariesNeedingIndexRebuild.contains(library) ? .indexNeedsRebuild : .indexWaitsForTheApp
+        } else {
+            // A new model's rebuild starts whatever was stopped before. The rest of one waits for the person when repairs
+            // were stopped, or when the one repair this model gets was made (`StoredVectorModelCheck.repairAction`).
+            let wasRepaired =
+                UserDefaults.standard.string(forKey: "storedVectorModelCheck.\(library.uuidString)")
+                == "attempted|\(index.service.modelRevision)"
+            state =
+                isCutShort && (wasRepaired || isSelfHealingSuppressed(for: library))
+                ? .indexNeedsRebuild : .indexWaitsForTheApp
+        }
+        Log.info("[Shortcuts] Library \(library) isn't searched: another model made its index (\(state))", category: .pipeline)
+        return Self.reason(for: state, guideLibrary: nil, asksForAnAction: true, again: verb)
+    }
+
+    /// `outdatedIndexReason`, or what a library with no passages says. Nil when an action can search it, and when its
+    /// passages couldn't be counted, since the search then says what is wrong.
+    func reasonNotToSearch(_ containerId: UUID? = nil, again verb: String) async -> String? {
+        if let outdated = await outdatedIndexReason(for: containerId, again: verb) { return outdated }
+        let library = await resolveEmbeddingContext(preferredContainerId: containerId).containerId
+        guard let passages = try? await dbFor(library).count(), passages == 0 else { return nil }
+        return await noPassagesReason(in: library, asksForAnAction: true, again: verb)
     }
 
     /// What a question to a library with no passages is told. Through the first 5.9.1 builds that was "no documents yet"
     /// for a library still importing, and for one whose index was empty with its documents listed.
-    private func noPassagesReason(in containerId: UUID, asksForAnAction: Bool) async -> String {
+    private func noPassagesReason(in containerId: UUID, asksForAnAction: Bool, again verb: String = "ask") async -> String {
         var state = stateWithoutPassages(of: containerId)
         if state == .indexNeedsRebuild {
             // The check that flags an empty index and starts its rebuild, which Deep Think's empty search already ran. An
@@ -811,7 +958,8 @@ extension RAGService {
             state = stateWithoutPassages(of: containerId)
         }
         return Self.reason(
-            for: state, guideLibrary: asksForAnAction ? nil : guideLibraryToChoose(from: containerId))
+            for: state, guideLibrary: asksForAnAction ? nil : guideLibraryToChoose(from: containerId),
+            asksForAnAction: asksForAnAction, again: verb)
     }
 
     /// The guide library's name when a question about the app has its answer there: it isn't the library asked, and it
@@ -823,17 +971,32 @@ extension RAGService {
         return ContainerService.guideLibraryName
     }
 
-    nonisolated static func reason(for state: LibraryWithoutPassages, guideLibrary: String?) -> String {
+    /// `verb` is what the person does again afterwards: ask, search or check.
+    nonisolated static func reason(
+        for state: LibraryWithoutPassages, guideLibrary: String?, asksForAnAction: Bool = false, again verb: String = "ask"
+    ) -> String {
         switch state {
         case .addingDocuments:
-            return "This library's documents are still being added. Ask again when that's done."
+            return "This library's documents are still being added. \(verb.capitalized) again when that's done."
+        case .importWaits:
+            return asksForAnAction
+                ? "Adding this library's documents isn't finished. Open OpenIntelligence, tap Continue if it's paused, and "
+                    + "\(verb) again when that's done."
+                : "Adding this library's documents is paused. Tap Continue in the import queue, then \(verb) again when "
+                    + "that's done."
         case .rebuildingIndex:
-            return "This library's search index is being rebuilt. Ask again when that's done."
+            return "This library's search index is being rebuilt. \(verb.capitalized) again when that's done."
+        case .rebuildWaits:
+            return "This library's search index isn't finished. Open OpenIntelligence to finish it, then \(verb) again when "
+                + "that's done."
+        case .indexWaitsForTheApp:
+            return "This library's search index isn't up to date, so it can't be searched yet. Open the library in "
+                + "OpenIntelligence, which brings it up to date, then \(verb) again when that's done."
         case .indexNeedsRebuild:
             return "This library's search index needs a rebuild before it can answer. Open the library in Documents and "
-                + "tap Rebuild, then ask again."
+                + "tap Rebuild, then \(verb) again when that's done."
         case .noDocuments:
-            return "This library has no documents yet. Add one or choose another library, then ask again."
+            return "This library has no documents yet. Add one or choose another library, then \(verb) again."
                 + (guideLibrary.map { " For questions about the app, choose the \($0) library." } ?? "")
         }
     }

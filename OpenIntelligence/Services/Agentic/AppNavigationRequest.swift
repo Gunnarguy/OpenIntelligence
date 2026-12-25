@@ -215,8 +215,8 @@ nonisolated enum AppActivity {
 
     /// Whether what the person opens may be offered to Spotlight and Siri's suggestions: the
     /// Settings switch "Spotlight Indexing" (System-wide search integration), on unless turned off.
-    /// The document activity's title names the file, so it follows the switch as the Spotlight
-    /// entries do (5.7).
+    /// The library a person uses is suggested only while it is on (`SiriDonations`). The activities
+    /// here are never offered, on or off (5.9.1).
     static var mayShareWithSystemSearch: Bool {
         UserDefaults.standard.object(forKey: "enableSpotlightIndexing") as? Bool ?? true
     }

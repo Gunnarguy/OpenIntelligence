@@ -132,27 +132,35 @@ final class SpeechAnalyzerService: ObservableObject {
         return [duration / 3, duration * 2 / 3].map { ($0 - seconds / 2, seconds) }
     }
 
-    /// The first language, unless every sample is clearly surer of the same other one. One sample alone can be a quoted
-    /// clip, and the rest of the recording would then be read in the clip's language and lost. The next sample is heard
-    /// only when the one before it points to another language.
+    /// The first language, unless the samples with speech in them are clearly surer of the same other one. One of them
+    /// alone can be a quoted clip, and the rest of the recording would then be read in the clip's language and lost. The
+    /// next sample is heard only when the ones before it don't settle it.
+    ///
+    /// A sample with no speech says nothing of the language, and neither does one that couldn't be taken (`hear` gives
+    /// nil). With no speech in any, it is `unheard`. An empty answer is another matter: two languages can't be compared
+    /// here, and the first stays.
     static func agreedLanguage(
-        first: String, samples: Int, hear: (Int) async throws -> [(language: String, confidence: Float)]
+        first: String, unheard: String, samples: Int,
+        hear: (Int) async throws -> [(language: String, confidence: Float)]?
     ) async rethrows -> String {
-        var chosen = first
+        var chosen: String?
         for sample in 0..<samples {
-            guard let surer = surerLanguage(try await hear(sample)), surer != first, sample == 0 || surer == chosen
-            else { return first }
+            guard let heard = try await hear(sample) else { continue }
+            if !heard.isEmpty, heard.allSatisfy({ $0.confidence == 0 }) { continue }
+            guard let surer = surerLanguage(heard), surer != first, chosen == nil || surer == chosen else { return first }
             chosen = surer
         }
-        return chosen
+        return chosen ?? unheard
     }
 
     /// Which of these languages a recording is most likely in, by transcribing short samples of it in each and comparing
     /// how sure the transcriber is. The first is the answer unless the samples agree on another (`agreedLanguage`), and
-    /// also when only one can be tried here. Nothing is downloaded and nothing leaves the device.
+    /// also when only one can be tried here. With no speech in the samples it is English, as through 5.9. Music is such a
+    /// sample: the English model heard no speech in 12 of 12 ringtones without singing (a Mac, macOS 27.2, 2026-12-24).
+    /// Nothing is downloaded and nothing leaves the device.
     ///
-    /// An unmarked recording was read in the device's language, so an English lecture on a German iPhone came out as
-    /// German words nobody said (2026-12-24).
+    /// Through 5.9 an unmarked recording was read in English on every device. Reading it in the device's language instead,
+    /// tried on 2026-12-24 and never released, turned an English lecture on a German iPhone into German words nobody said.
     func likeliestLanguage(of url: URL, among languages: [String]) async throws -> String? {
         guard let first = languages.first, languages.count > 1 else { return languages.first }
         // Asked here as the older recognizer asks: without permission neither transcriber reads the sample.
@@ -163,7 +171,8 @@ final class SpeechAnalyzerService: ObservableObject {
             duration <= Double(maxDurationSeconds)
         else { return first }
         let spans = Self.languageSamples(of: duration)
-        let chosen = try await Self.agreedLanguage(first: first, samples: spans.count) { index in
+        let unheard = languages.first { $0.hasPrefix("en") } ?? first
+        let chosen = try await Self.agreedLanguage(first: first, unheard: unheard, samples: spans.count) { index in
             let span = spans[index]
             var sample = url
             if span.seconds < duration {
@@ -175,7 +184,7 @@ final class SpeechAnalyzerService: ObservableObject {
                     Log.warning(
                         "[SpeechAnalyzer] No sample could be taken of \(url.lastPathComponent): "
                             + error.localizedDescription, category: .retrieval)
-                    return []
+                    return nil
                 }
             }
             defer { if sample != url { try? FileManager.default.removeItem(at: sample) } }

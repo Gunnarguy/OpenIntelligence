@@ -105,15 +105,20 @@ actor RAGEngine {
     /// instead of the cross-encoder, silently. Now the next search, or the warm-up, waits for one more load.
     private func retryRerankerIfItFailed() async {
         #if canImport(CoreML)
-            guard rerankerModels.count < 2, rerankerLoadAttempts < 3,
-                OpenIntelligenceResourceBundle.url(forResource: "ReRankerModel", withExtension: "mlmodelc") != nil
-            else { return }
+            guard rerankerModels.count < 2, rerankerLoadAttempts < 3, Self.bundledReranker != nil else { return }
             rerankerLoadAttempts += 1
             isSetupComplete = false
             VerificationJournal.record("reranker.retry", .info, ["attempt": "\(rerankerLoadAttempts)"])
             setupTask = Task { [weak self] in await self?.setupReRanker() }
             await setupTask?.value
         #endif
+    }
+
+    /// The reranker as it ships: compiled by Xcode in the app, and the `.mlpackage` itself in the Swift package, where
+    /// through 5.9 a failed first load was never tried again.
+    nonisolated static var bundledReranker: URL? {
+        OpenIntelligenceResourceBundle.url(forResource: "ReRankerModel", withExtension: "mlmodelc")
+            ?? OpenIntelligenceResourceBundle.url(forResource: "ReRankerModel", withExtension: "mlpackage")
     }
 
     private func setupReRanker() async {
@@ -125,7 +130,6 @@ actor RAGEngine {
             // Load the reranker's two functions (Xcode compiles the .mlpackage to .mlmodelc). The Neural Engine,
             // not `.all`: on the M3 Pro it ran this model faster than the GPU at both lengths (10.4 against 20.8 ms
             // at 256 tokens, 31.6 against 38.8 at 512, 2026-11-09), and it leaves the GPU to the vector search.
-            let modelName = "ReRankerModel"
             // Say "Preparing search" once the load has run a few seconds. Search now starts on the CPU form, which
             // loads in about a second, so this shows only if that load stalls.
             let loadStart = Date()
@@ -138,9 +142,7 @@ actor RAGEngine {
                 announce.cancel()
                 Task { @MainActor in RerankerSetupStatus.shared.setPreparing(false) }
             }
-            if let bundledURL = OpenIntelligenceResourceBundle.url(forResource: modelName, withExtension: "mlmodelc")
-                ?? OpenIntelligenceResourceBundle.url(forResource: modelName, withExtension: "mlpackage")
-            {
+            if let bundledURL = Self.bundledReranker {
                 // Loaded from one fixed path, so Core ML finds the form it compiled for the Neural Engine on the
                 // next launch (`RerankerModelLocation`, 5.8).
                 let location = RerankerModelLocation.loadURL(for: bundledURL)
@@ -1319,7 +1321,7 @@ actor RAGEngine {
     /// `bm25Scores()` produces identical term distributions.
     /// "running" → "run", "configurations" → "configuration"
     private func tokenize(_ text: String) -> [String] {
-        let normalized = text.lowercased()
+        let normalized = KeywordText.plainDigits(text, footnotes: false).lowercased()
         cachedTokenizer.string = normalized
         cachedLemmaTagger.string = normalized
         return cachedTokenizer.tokens(for: normalized.startIndex..<normalized.endIndex).compactMap { range in
@@ -1336,8 +1338,9 @@ actor RAGEngine {
     }
 
     private func calculateKeywordMatch(query: String, content: String) -> Float {
-        let queryTerms = Set(query.lowercased().split(separator: " ").map { String($0) }.filter { $0.count > 2 })
-        let contentTerms = Set(content.lowercased().split(separator: " ").map { String($0) })
+        let queryTerms = Set(
+            KeywordText.plainDigits(query).lowercased().split(separator: " ").map { String($0) }.filter { $0.count > 2 })
+        let contentTerms = Set(KeywordText.plainDigits(content).lowercased().split(separator: " ").map { String($0) })
         let matches = queryTerms.intersection(contentTerms)
         return Float(matches.count) / Float(max(queryTerms.count, 1))
     }
@@ -1345,8 +1348,9 @@ actor RAGEngine {
     /// Calculate minimum span distance across ALL query terms, not just the first two.
     /// For a 5-term query, finds the smallest window containing all matched terms.
     private func calculateTermProximity(query: String, content: String) -> Float {
-        let queryTerms = query.lowercased().split(separator: " ").map { String($0) }.filter { $0.count > 2 }
-        let contentWords = content.lowercased().split(separator: " ").map { String($0) }
+        let queryTerms = KeywordText.plainDigits(query).lowercased().split(separator: " ").map { String($0) }
+            .filter { $0.count > 2 }
+        let contentWords = KeywordText.plainDigits(content).lowercased().split(separator: " ").map { String($0) }
         guard queryTerms.count > 1 else { return 0 }
 
         var positions: [[Int]] = []
@@ -1409,7 +1413,7 @@ actor RAGEngine {
             boost += 0.04
         }
 
-        if let sectionTitle = metadata.sectionTitle?.lowercased() {
+        if let sectionTitle = metadata.sectionTitle.map({ KeywordText.plainDigits($0).lowercased() }) {
             if queryTerms.contains(where: { sectionTitle.contains($0) }) {
                 boost += 0.04
             }

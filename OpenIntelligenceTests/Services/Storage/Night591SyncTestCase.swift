@@ -5,6 +5,7 @@
 //  Devices that sync through one folder, for the 5.9.1 sync tests. A device is a temporary folder with settings of its
 //  own, and another temporary folder stands for iCloud. A pass reads both sides' lists from disk, as the app does.
 //  Not covered: iCloud itself, so nothing here is ever still downloading or uploading.
+//  A device's service has only its own two folders, so none of this opens the app's, which on a Mac is a person's.
 //
 
 import XCTest
@@ -17,11 +18,23 @@ class Night591SyncTestCase: XCTestCase {
         let root: URL
         let defaults: UserDefaults
         let suite: String
-        @MainActor var service: WorkspaceSyncService { WorkspaceSyncService(defaults: defaults) }
+        let iCloud: URL
+        @MainActor var service: WorkspaceSyncService {
+            let service = WorkspaceSyncService(defaults: defaults)
+            service.foldersForTesting = (local: root, shared: iCloud)
+            return service
+        }
     }
 
     private(set) var root: URL!
     private var suites: [(UserDefaults, String)] = []
+    /// Two devices that sync two libraries, once `makeSyncedDevices` made them.
+    private(set) var phone: Device!
+    private(set) var mac: Device!
+    private(set) var papers: KnowledgeContainer!
+    private(set) var other: KnowledgeContainer!
+    private(set) var paper: Document!
+    private(set) var chat: UUID!
     var iCloud: URL { root.appendingPathComponent("icloud") }
 
     override func setUpWithError() throws {
@@ -47,7 +60,46 @@ class Night591SyncTestCase: XCTestCase {
         suites.append((defaults, suite))
         let folder = root.appendingPathComponent(name)
         try makeFolders(in: folder)
-        return Device(root: folder, defaults: defaults, suite: suite)
+        return Device(root: folder, defaults: defaults, suite: suite, iCloud: iCloud)
+    }
+
+    /// For a test that needs the app's own engine or list of libraries, which open the app's folder.
+    func skipOnAMac() throws {
+        #if os(macOS)
+            throw XCTSkip("The app's folder is a person's own library on a Mac")
+        #endif
+    }
+
+    /// Two libraries that sync, made on the phone and synced to the Mac. No file is new enough to pass for one arriving.
+    func makeSyncedDevices() async throws {
+        phone = try device("phone")
+        mac = try device("mac")
+        papers = KnowledgeContainer(name: "Papers", createdAt: Date(timeIntervalSince1970: 1_000), syncMode: .iCloudShared)
+        other = KnowledgeContainer(name: "Other", createdAt: Date(timeIntervalSince1970: 2_000), syncMode: .iCloudShared)
+        try write([papers, other], "containers.json", to: phone.root)
+        paper = try await add("paper.txt", to: papers, on: phone.root)
+        try await add("other.txt", to: other, on: phone.root)
+        chat = UUID()
+        try save(
+            EvidenceThread(
+                id: chat, containerId: papers.id, title: "Asked",
+                messages: [ChatMessage(role: .user, content: "Asked on the phone", timestamp: Date(timeIntervalSince1970: 9_000))]),
+            on: phone.root)
+        try await sync(phone)
+        try await sync(mac)
+        XCTAssertEqual(names(on: mac.root), ["Other", "Papers"])
+        XCTAssertEqual(filenames(on: mac.root), ["other.txt", "paper.txt"])
+        for side in [iCloud, mac.root] { try ageFiles(on: side) }
+    }
+
+    /// The library "Papers" with everything `makeSyncedDevices` put in it.
+    func assertComplete(on side: URL, _ message: String = "", line: UInt = #line) async throws {
+        XCTAssertNotNil(library("Papers", on: side), "\(message): the library", line: line)
+        XCTAssertTrue(filenames(on: side).contains("paper.txt"), "\(message): its document", line: line)
+        XCTAssertTrue(exists("ImportedDocuments/paper.txt", on: side), "\(message): the file", line: line)
+        let count = try await passageCount(of: papers.id, on: side)
+        XCTAssertEqual(count, 1, "\(message): its passage", line: line)
+        XCTAssertNotNil(thread(chat, in: papers.id, on: side), "\(message): its conversation", line: line)
     }
 
     // MARK: - Files
@@ -68,6 +120,36 @@ class Night591SyncTestCase: XCTestCase {
     func age(_ url: URL, by seconds: TimeInterval = 3_600) throws {
         try FileManager.default.setAttributes(
             [.modificationDate: Date(timeIntervalSinceNow: -seconds)], ofItemAtPath: url.path)
+    }
+
+    /// Every original on a side.
+    func ageFiles(on side: URL) throws {
+        let folder = side.appendingPathComponent("ImportedDocuments")
+        for name in originals(on: side) { try age(folder.appendingPathComponent(name)) }
+    }
+
+    func originals(on side: URL) -> [String] {
+        let folder = side.appendingPathComponent("ImportedDocuments").path
+        return ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).filter { !$0.hasPrefix(".") }.sorted()
+    }
+
+    func remove(_ path: String, from side: URL) throws {
+        try FileManager.default.removeItem(at: side.appendingPathComponent(path))
+    }
+
+    /// Every file on a side with what it holds.
+    func contents(of side: URL) throws -> [String: Data] {
+        var contents: [String: Data] = [:]
+        for path in try FileManager.default.subpathsOfDirectory(atPath: side.path) {
+            contents[path] = try? Data(contentsOf: side.appendingPathComponent(path))
+        }
+        return contents
+    }
+
+    /// What a document's own record on a side opens there.
+    func text(of document: UUID, on side: URL) -> String? {
+        documents(on: side).first { $0.id == document }?.storageRelativePath
+            .flatMap { try? String(contentsOf: side.appendingPathComponent($0), encoding: .utf8) }
     }
 
     func libraries(on side: URL) -> [KnowledgeContainer] {
@@ -93,22 +175,44 @@ class Night591SyncTestCase: XCTestCase {
     // MARK: - What a library holds
 
     func passages(of library: UUID, on side: URL) -> BNNSVectorDatabase {
-        BNNSVectorDatabase(dimension: 384, storageURL: side.appendingPathComponent("vector_database_\(library.uuidString).json"))
+        BNNSVectorDatabase(dimension: 384, storageURL: indexURL(of: library, on: side))
+    }
+
+    /// The files of a library's search index: the list of passages, their vectors, the norms.
+    func indexFiles(of library: UUID, on side: URL) -> [URL] {
+        Array(BNNSVectorDatabase.binaryFileURLs(from: indexURL(of: library, on: side)).prefix(3))
+    }
+
+    func indexURL(of library: UUID, on side: URL) -> URL {
+        side.appendingPathComponent("vector_database_\(library.uuidString).json")
+    }
+
+    /// Half of the vectors, as when the list of passages arrived first.
+    func cutVectorsShort(of library: UUID, on side: URL) throws {
+        let vectors = indexFiles(of: library, on: side)[1]
+        let whole = try Data(contentsOf: vectors)
+        XCTAssertGreaterThan(whole.count, 0)
+        try Data(whole.prefix(whole.count / 2)).write(to: vectors)
     }
 
     func passageCount(of library: UUID, on side: URL) async throws -> Int {
         try await passages(of: library, on: side).allChunks().count
     }
 
-    /// Adds a document to a library on a device: its file, its line in the list, and one passage.
+    /// Adds a document to a library on a device: its file, its line in the list, and one passage. `hashed` gives it the
+    /// file's hash, as an import does.
     @discardableResult
-    func add(_ name: String, to library: KnowledgeContainer, on side: URL) async throws -> Document {
+    func add(
+        _ name: String, text: String? = nil, hashed: Bool = false, to library: KnowledgeContainer, on side: URL
+    ) async throws -> Document {
         let path = "ImportedDocuments/\(name)"
         let file = side.appendingPathComponent(path)
-        try Data("The text of \(name)".utf8).write(to: file)
+        try Data((text ?? "The text of \(name)").utf8).write(to: file)
         try age(file)
+        var hash: String?
+        if hashed { hash = try await RAGService.computeDocumentHash(for: file) }
         let document = Document(
-            filename: name, fileURL: file, storageRelativePath: path, contentType: .text, totalChunks: 1,
+            filename: name, fileURL: file, storageRelativePath: path, fileHash: hash, contentType: .text, totalChunks: 1,
             containerId: library.id)
         try write(documents(on: side) + [document], "documents_metadata.json", to: side)
         let store = passages(of: library.id, on: side)

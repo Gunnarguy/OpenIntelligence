@@ -655,7 +655,12 @@ final class ConversationMemoryService {
 
     /// Counts the clears of each library's memory (5.8). A background summary started before a clear finds the count
     /// moved and is dropped instead of writing the cleared conversation back.
-    private var clearCounts: [UUID: Int] = [:]
+    private(set) var clearCounts: [UUID: Int] = [:]
+
+    /// `clearCounts` as they were when the question being answered was asked (5.9.1), set by `RAGService.query`. A turn is
+    /// added after its answer, so through 5.9 a new conversation started before then, in another window or right after
+    /// the answer, began with a turn of the one before it (measured 2026-12-24).
+    @TaskLocal static var clearCountsWhenAsked: [UUID: Int]?
 
     /// Libraries deleted since launch (5.8, `removeMemory`): nothing is saved for them again.
     private var removedLibraries: Set<UUID> = []
@@ -760,8 +765,8 @@ final class ConversationMemoryService {
     /// - Importance scoring for intelligent summarization prioritization
     /// `refused` (5.8): the answer was a refusal (`ConversationContextRules.isRefusal`). The turn is kept on record and
     /// adds nothing to the key topics; it is never given to the model again.
-    /// `clearCount` (5.9.1): the library's `clearCount(for:)` when the answer was finished. A turn from before a clear is
-    /// left out.
+    /// `clearCount` (5.9.1): how many times the library had been cleared when the question was asked. A turn from before a
+    /// clear is left out.
     func addTurn(
         userQuery: String,
         assistantResponse: String,
@@ -771,7 +776,7 @@ final class ConversationMemoryService {
     ) async {
         // A turn still on its way for a deleted library would write its file back (5.8, `removeMemory`).
         guard !removedLibraries.contains(containerId) else { return }
-        if let clearCount, clearCount != self.clearCount(for: containerId) { return }
+        if let clearCount, clearCount != clearCounts[containerId, default: 0] { return }
         var memory = memory(for: containerId)
 
         // Create the new turn
@@ -1003,10 +1008,6 @@ final class ConversationMemoryService {
         return context
     }
 
-    /// How many times a library's memory has been cleared since launch. An answer is given back before its turn is added,
-    /// so through 5.9 a new conversation started in between began with that turn (measured 2026-12-24).
-    func clearCount(for containerId: UUID) -> Int { clearCounts[containerId, default: 0] }
-
     /// Clear memory for a container
     ///
     /// Saves an empty memory instead of deleting the file (5.8): with iCloud on, the library's shared copy is merged
@@ -1023,8 +1024,8 @@ final class ConversationMemoryService {
 
     /// Removes a deleted library's memory and its file (5.8, 2026-11-16). Through 5.8's first builds a deleted
     /// library's conversation memory stayed on the device, holding its questions and answers. Its iCloud copy goes with
-    /// the shared library (`WorkspaceSyncService.cleanupSharedWorkspace`, which removes every file of a library no
-    /// longer synced). A save waiting for its debounce is dropped, a summary still being written is discarded, nothing
+    /// the shared library: the sync pass removes what the deleted-libraries record names (`WorkspaceSyncService+Deletions`)
+    /// and nothing for being absent from a list. A save waiting for its debounce is dropped, a summary still being written is discarded, nothing
     /// is saved for the library again, and the removal is queued behind every write already queued, so none of them
     /// writes the file back.
     func removeMemory(for containerId: UUID) {

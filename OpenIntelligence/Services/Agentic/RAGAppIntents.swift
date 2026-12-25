@@ -13,12 +13,87 @@ import Combine
 import Foundation
 import SwiftUI
 
-private struct DocumentImportStatusSnapshot: Sendable {
+/// What "Check Import Status" says and shows.
+struct DocumentImportStatusSnapshot: Sendable {
+    let title: String
     let activeCount: Int
     let currentFilename: String
     let currentStage: String
     let queuedFilenames: [String]
     let spokenResponse: String
+
+    /// Nil when nothing is unfinished. With the app closed the saved queue is read and nothing in it is started (5.9.1):
+    /// through 5.9 asking for the status read the imports back and could start a rebuild.
+    @MainActor
+    static func now(in engine: RAGService) async -> DocumentImportStatusSnapshot? {
+        guard engine.asksThroughRelay else {
+            await engine.restoreIngestionQueueIfNeeded()
+            return underWay(engine.currentImportItems)
+        }
+        // The rows of files that are imported already are told by the documents, so those are waited for.
+        for _ in 0..<30 where !engine.hasLoadedDocumentsFromDisk {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return leftUnfinished(await engine.savedImportsStillToFinish())
+    }
+
+    /// What the app is working on. A rebuild is named as one: through 5.9 it was called a document import.
+    @MainActor
+    static func underWay(_ items: [IngestionItem]) -> DocumentImportStatusSnapshot? {
+        let pending = items.filter { !$0.stage.isTerminal }
+        guard let current = ImportProgress.current(in: items) else { return nil }
+        let isRebuild = ImportProgress.isRebuild(items)
+        let stage = current.stage.displayName.lowercased()
+        // The same share the background task and the Live Activity show (`ImportProgress`).
+        let done = "\(ImportProgress.percent(of: items))% of the \(isRebuild ? "rebuild" : "import") is done."
+        let spoken: String
+        if isRebuild {
+            let left = pending.count == 1 ? "One document is" : "\(pending.count) documents are"
+            spoken = "\(left) left in a library rebuild. Current stage: \(stage) for \(current.filename). \(done)"
+        } else if pending.count == 1 {
+            spoken = "One document import is \(stage): \(current.filename). \(done)"
+        } else {
+            spoken =
+                "\(pending.count) document imports are pending. Current stage: \(stage) for \(current.filename). \(done)"
+        }
+        return DocumentImportStatusSnapshot(
+            title: isRebuild ? rebuildTitle : importTitle, activeCount: pending.count,
+            currentFilename: current.filename, currentStage: current.stage.displayName,
+            queuedFilenames: pending.map { $0.filename }, spokenResponse: spoken)
+    }
+
+    /// What the app left when it closed. Nothing here goes on until it opens: an import waits for Continue, and a rebuild
+    /// goes on by itself. What another of the person's devices is working on is said only when nothing waits here.
+    @MainActor
+    static func leftUnfinished(_ saved: [RAGService.UnfinishedSavedImport]) -> DocumentImportStatusSnapshot? {
+        let here = saved.filter { !$0.isOnAnotherDevice }.map { $0.item }
+        let imports = here.filter { !$0.metrics.isRebuild }
+        var shown = imports
+        if shown.isEmpty { shown = here }
+        if shown.isEmpty { shown = saved.map { $0.item } }
+        guard let first = shown.first else { return nil }
+        let isRebuild = ImportProgress.isRebuild(shown)
+        let documents = shown.count == 1 ? "One document is" : "\(shown.count) documents are"
+        let name = shown.count == 1 ? ": \(first.filename)" : ""
+        let spoken: String
+        if here.isEmpty {
+            spoken = "\(documents) being \(isRebuild ? "rebuilt" : "imported") on another device\(name)."
+        } else if isRebuild {
+            spoken = "\(documents) left in a library rebuild\(name). Open OpenIntelligence to finish it."
+        } else if shown.count == 1 {
+            spoken = "One document import isn't finished\(name). Open OpenIntelligence and tap Continue to finish it."
+        } else {
+            spoken =
+                "\(shown.count) document imports aren't finished. Open OpenIntelligence and tap Continue to finish them."
+        }
+        return DocumentImportStatusSnapshot(
+            title: isRebuild ? rebuildTitle : importTitle, activeCount: shown.count, currentFilename: first.filename,
+            currentStage: here.isEmpty ? "On another device" : "Not finished",
+            queuedFilenames: shown.map { $0.filename }, spokenResponse: spoken)
+    }
+
+    @MainActor private static let importTitle = "Document Import"
+    @MainActor private static let rebuildTitle = "Library Rebuild"
 }
 
 // MARK: - What the ask actions share
@@ -49,13 +124,14 @@ enum ShortcutsPlanGate {
 
     /// Counts an answer that has come back, when Maximum wrote it. Through 5.9 every answer to a Maximum question
     /// counted, including one Standard finished and one copied from a document with no model to run.
-    /// `store` and `metered` are set only by tests.
+    /// It counts on the day the question was asked, as the chat's does. `store` and `metered` are set only by tests.
     @MainActor
     static func countMaximumAnswer(
-        _ answer: ResponseMetadata, store: MaximumModeQuotaStore? = nil, metered: Bool? = nil
+        _ answer: ResponseMetadata, askedAt: Date, store: MaximumModeQuotaStore? = nil, metered: Bool? = nil
     ) {
         guard metered ?? isMetered, QuotaPolicy.countsAsMaximumRun(answer) else { return }
-        _ = (store ?? MaximumModeQuotaStore()).consumeIfAllowed(limit: QuotaPolicy.freeMaximumModeDailyLimit)
+        _ = (store ?? MaximumModeQuotaStore()).consumeIfAllowed(
+            limit: QuotaPolicy.freeMaximumModeDailyLimit, askedAt: askedAt)
     }
 }
 
@@ -112,7 +188,8 @@ nonisolated final class AskControl: @unchecked Sendable {
     }
 
     /// Says what the action is doing. The system's card for a running action shows it: through 5.9 the card read
-    /// "5% completed" and nothing else, so a tap that had started a summary looked like an import. Called inside the
+    /// "5% completed" and nothing else. An action a tap in Spotlight had started is the likeliest reading of the
+    /// "background import" the owner saw on 2026-12-24, and that hasn't been seen on the phone. Called inside the
     /// long-running task, where Apple's own example sets it (`LongRunningIntent`, read 2026-12-24).
     func begin(_ doing: String) {
         lock.withLock { self.doing = doing }
@@ -238,14 +315,13 @@ enum AskActionRunner {
         defer { Task { @MainActor in engine._llmService.toolHandler = nil } }
         let bringForward = control?.bringForward
         await MainActor.run { engine.bringAppForwardForConsent = bringForward }
-        let (documents, defaultLibraryId, isAdding) = await MainActor.run {
-            (engine.documents, engine.containerService.containers.first?.id, engine.isAddingDocuments)
+        try await IntentSupport.waitForDocuments(of: engine)
+        let (documents, defaultLibraryId) = await MainActor.run {
+            (engine.documents, engine.containerService.containers.first?.id)
         }
         guard !documents.isEmpty else {
-            throw OIIntentError(
-                isAdding
-                    ? "Your documents are still being added. Ask again when that's done."
-                    : "There are no documents yet. Add one first.")
+            let unfinished = await MainActor.run { engine.unfinishedImportReason(verb: "Ask") }
+            throw OIIntentError(unfinished ?? "There are no documents yet. Add one first.")
         }
 
         var container = libraryId
@@ -267,11 +343,20 @@ enum AskActionRunner {
         if effectiveMode == .maximum {
             try await MainActor.run { try ShortcutsPlanGate.checkMaximumAvailable() }
         }
+        let askedAt = Date()
 
         // The question runs in a task of its own, so a stop from the system can cancel it, and the
         // engine's status and a two-second tick are its progress.
         let queryTask = Task { () async throws -> RAGResponse in
-            try await RAGQueryScope.$documentIds.withValue(documentIds) {
+            // In here because it can compare a passage or two of each document, and the system ends an action that shows no
+            // progress. A whole library with no passages is answered with its reason by the engine. A question that names
+            // documents would be told nothing in them matched.
+            let notReady =
+                documentIds == nil
+                ? await engine.outdatedIndexReason(for: container, again: "ask")
+                : await engine.reasonNotToSearch(container, again: "ask")
+            if let notReady { throw OIIntentError(notReady) }
+            return try await RAGQueryScope.$documentIds.withValue(documentIds) {
                 try await engine.query(
                     wanted, topK: min(max(topK, 1), 12), containerId: container,
                     qualityModeOverride: effectiveMode.qualityMode)
@@ -309,6 +394,7 @@ enum AskActionRunner {
                 Log.info("[Shortcuts] Ask stopped by the system (\(reason))", category: .pipeline)
                 throw OIIntentError(AskControl.describe(reason))
             }
+            if let notReady = error as? OIIntentError { throw notReady }
             Log.error("[Shortcuts] Ask failed: \(error.localizedDescription)", category: .pipeline)
             throw OIIntentError("The question could not be answered. \(error.localizedDescription)")
         }
@@ -337,7 +423,7 @@ enum AskActionRunner {
 
         if effectiveMode == .maximum {
             await MainActor.run {
-                ShortcutsPlanGate.countMaximumAnswer(response.metadata)
+                ShortcutsPlanGate.countMaximumAnswer(response.metadata, askedAt: askedAt)
             }
         }
         Log.info(
@@ -657,32 +743,8 @@ struct DocumentImportStatusIntent: AppIntent {
         do {
             Log.info("[Siri] Document Import Status intent invoked", category: .ingestion)
 
-            let ragService = await MainActor.run { IntentSupport.engine() }
-            await ragService.restoreIngestionQueueIfNeeded()
-
-            let snapshot = await MainActor.run { () -> DocumentImportStatusSnapshot? in
-                let items = ragService.currentImportItems
-                let pendingItems = items.filter { !$0.stage.isTerminal }
-                guard let activeItem = ImportProgress.current(in: items) else { return nil }
-                // The same share the background task and the Live Activity show (`ImportProgress`).
-                let done = "\(ImportProgress.percent(of: items))% of the import is done."
-                let spokenResponse: String
-                if pendingItems.count == 1 {
-                    spokenResponse = "One document import is \(activeItem.stage.displayName.lowercased()): \(activeItem.filename). \(done)"
-                } else {
-                    spokenResponse = "\(pendingItems.count) document imports are pending. Current stage: \(activeItem.stage.displayName.lowercased()) for \(activeItem.filename). \(done)"
-                }
-
-                return DocumentImportStatusSnapshot(
-                    activeCount: pendingItems.count,
-                    currentFilename: activeItem.filename,
-                    currentStage: activeItem.stage.displayName,
-                    queuedFilenames: pendingItems.map(\.filename),
-                    spokenResponse: spokenResponse
-                )
-            }
-
-            guard let snapshot else {
+            let ragService = await MainActor.run { IntentSupport.engineForOneAction() }
+            guard let snapshot = await DocumentImportStatusSnapshot.now(in: ragService) else {
                 return .result(
                     value: "No document imports are pending right now.",
                     dialog: IntentDialog(stringLiteral: "No document imports are pending right now."),
@@ -694,6 +756,7 @@ struct DocumentImportStatusIntent: AppIntent {
                 value: snapshot.spokenResponse,
                 dialog: IntentDialog(stringLiteral: snapshot.spokenResponse),
                 view: DocumentImportStatusSnippetView(
+                    title: snapshot.title,
                     activeCount: snapshot.activeCount,
                     currentFilename: snapshot.currentFilename,
                     currentStage: snapshot.currentStage,
@@ -1088,6 +1151,7 @@ struct DocumentListSnippetView: View {
 
 @available(iOS 26.0, macOS 26.0, *)
 struct DocumentImportStatusSnippetView: View {
+    let title: String
     let activeCount: Int
     let currentFilename: String
     let currentStage: String
@@ -1101,7 +1165,7 @@ struct DocumentImportStatusSnippetView: View {
                     .foregroundStyle(.blue)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Document Import")
+                    Text(title)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Text("\(activeCount) pending")
@@ -1380,7 +1444,7 @@ struct ListEvidenceThreadsIntent: AppIntent {
         do {
             Log.info("[Siri] List Conversations intent invoked", category: .pipeline)
 
-            let ragService = await MainActor.run { IntentSupport.engine() }
+            let ragService = await MainActor.run { IntentSupport.engineForOneAction() }
             let containerId = await MainActor.run {
                 library?.id ?? ragService.containerService.activeContainerId
             }
@@ -1442,7 +1506,7 @@ struct CreateNewEvidenceThreadIntent: AppIntent {
         do {
             Log.info("[Siri] Start a Conversation intent invoked", category: .pipeline)
 
-            let ragService = await MainActor.run { IntentSupport.engine() }
+            let ragService = await MainActor.run { IntentSupport.engineForOneAction() }
             let containerId = await MainActor.run {
                 library?.id ?? ragService.containerService.activeContainerId
             }

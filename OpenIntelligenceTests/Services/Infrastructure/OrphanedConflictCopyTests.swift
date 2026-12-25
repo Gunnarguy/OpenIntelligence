@@ -3,7 +3,8 @@
 //  OpenIntelligenceTests
 //
 //  Which of iCloud's numbered copies the sync pass removes (5.8). On the owner's iCloud on 2026-11-03 there were 497,
-//  every one for a deleted library and none with an original beside it.
+//  every one for a deleted library and none with an original beside it. Since 5.9.1 only a library recorded as deleted
+//  loses its copies, and not one that this device's lists merely don't name.
 //
 
 import XCTest
@@ -29,7 +30,7 @@ final class OrphanedConflictCopyTests: XCTestCase {
     }
 
     private func orphans() -> Set<String> {
-        Set(WorkspaceSyncService.orphanedConflictCopies(in: folder, libraryIds: [current]).map(\.lastPathComponent))
+        Set(WorkspaceSyncService.orphanedConflictCopies(in: folder, deletedLibraries: [deleted]).map(\.lastPathComponent))
     }
 
     func testACopyOfADeletedLibrarysFileWithNoOriginalIsRemoved() {
@@ -67,9 +68,11 @@ final class OrphanedConflictCopyTests: XCTestCase {
         XCTAssertTrue(orphans().isEmpty)
     }
 
-    /// With no library known the lists weren't read, and nothing is removed.
-    func testNothingIsRemovedWhenNoLibraryIsKnown() {
+    /// The list that names its library can still be on its way.
+    func testNothingIsRemovedOfALibraryNotRecordedAsDeleted() {
         make("transcript_\(deleted.uuidString) 2.json")
-        XCTAssertTrue(WorkspaceSyncService.orphanedConflictCopies(in: folder, libraryIds: []).isEmpty)
+        make("transcript_\(UUID().uuidString) 2.json")
+        XCTAssertTrue(WorkspaceSyncService.orphanedConflictCopies(in: folder, deletedLibraries: []).isEmpty)
+        XCTAssertEqual(orphans().count, 1)
     }
 }

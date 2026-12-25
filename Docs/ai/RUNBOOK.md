@@ -986,8 +986,10 @@ Fastlane lanes in `fastlane/Fastfile`, all *recorded*, none run from here:
 **What the lanes send, since 2026-12-24.** Each lane reads the text folder of the platform it runs for:
 `fastlane/metadata-ios/` for iPhone and iPad, `fastlane/metadata/` for the Mac (`metadata_folder` in the Fastfile).
 `push_metadata` and `submit_latest` take `platform: ios` (the default) or `osx`, and the other lanes run for iOS only.
-`submit_release`, `submit_latest` and `release_to_review` release the version automatically after approval, which is
-the owner's word of 2026-10-22. The lanes send en-US only. The other languages are in
+`upload_release_metadata` and `submit_latest` set the version to release automatically after approval, which is the
+owner's word of 2026-10-22, and so does `release_to_review`, which runs `upload_release_metadata` first. `submit_release`
+alone doesn't: it skips the text, and fastlane sends the release type with the text. `push_metadata` leaves the release
+type as it is. The lanes send en-US only. The other languages are in
 `fastlane/metadata-locales-draft/`, and `scripts/asc_push_copy.rb` sends those.
 
 No lane has run since that change. Releases since 5.5 went through the API, and that's still the tested way: send the
@@ -995,8 +997,8 @@ text with `scripts/asc_push_copy.rb`, then follow "Submitting for review through
 `[evidence_level: code_verified, confidence: exact, evidence_source: fastlane/Fastfile metadata_folder, push_metadata, submit_latest, submit_release, upload_release_metadata, upload_release_build, read 2026-12-25]`
 
 *Until 2026-12-24* every lane that sends text sent `fastlane/metadata/`, the Mac's notes, to whichever platform it ran
-for, `upload_release_build` gave them to TestFlight too, and the submitting lanes turned automatic release off. That's
-why this page said not to submit with them.
+for, and `upload_release_build` gave them to TestFlight too. `submit_latest` turned automatic release off, and the other
+submitting lanes left it as it was in App Store Connect. That's why this page said not to submit with them.
 
 ### Do not build a release on this Mac. It cannot be submitted.
 

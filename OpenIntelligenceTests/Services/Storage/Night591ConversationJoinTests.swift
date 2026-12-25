@@ -3,7 +3,8 @@
 //  OpenIntelligenceTests
 //
 //  One conversation continued on two devices before they sync (5.9.1): joined message by message, by id, in time order,
-//  and a message taken out stays out. Through 5.9 the file saved last replaced the other. Not covered: iCloud itself.
+//  and a message taken out stays out. Through 5.9 the file saved last replaced the other. Not covered: iCloud itself. The
+//  tests of the open conversation use the app's own engine, so they don't run on a Mac.
 //
 
 import XCTest
@@ -76,8 +77,28 @@ final class Night591ConversationJoinTests: Night591SyncTestCase {
         for macSaved in [TimeInterval(6), 40] {
             let phone = conversation([question, newer], saved: 10, removed: [answer])
             let mac = conversation([question, answer, followUp], saved: macSaved)
-            XCTAssertEqual(texts(try joined(phone, mac)), ["Question", "Asked on the Mac", "New answer"], "\(macSaved)")
+            XCTAssertEqual(texts(try joined(phone, mac)), ["Question", "New answer", "Asked on the Mac"], "\(macSaved)")
         }
+    }
+
+    /// Ask Again takes the message before an answer for its question, so by time alone it would ask the wrong one.
+    func testQuestionsAskedAtOneMomentKeepTheirAnswers() throws {
+        let phone = conversation([message("Q1", 10), message("A1", 14, role: .assistant)], saved: 15)
+        let mac = conversation([message("Q2", 11), message("A2", 13, role: .assistant)], saved: 14)
+        XCTAssertEqual(texts(try joined(phone, mac)), ["Q1", "A1", "Q2", "A2"])
+    }
+
+    /// An answer saved while it was being written, by the device that saved last.
+    func testTheLongerTextOfOneMessageStaysAndIsNotTakenForTheShorter() throws {
+        let question = message("Question", 1)
+        let whole = message("The whole answer", 2, role: .assistant)
+        let begun = ChatMessage(id: whole.id, role: .assistant, content: "The whole", timestamp: whole.timestamp)
+        let phone = conversation([question, begun], saved: 20)
+        let mac = conversation([question, whole], saved: 10)
+
+        XCTAssertEqual(texts(try joined(phone, mac)), ["Question", "The whole answer"])
+        XCTAssertFalse(ConversationJoin.holds(try copy(phone), everythingIn: try copy(mac)))
+        XCTAssertTrue(ConversationJoin.holds(try copy(mac), everythingIn: try copy(phone)))
     }
 
     func testAMessagePutBackIsKeptAndOneTakenOutAgainIsNot() throws {
@@ -200,6 +221,7 @@ final class Night591ConversationJoinTests: Night591SyncTestCase {
 
     /// The pass joined the Mac's turn into this device's file and kept this device's later date.
     func testAJoinedFileIsTakenInAndTheNextQuestionKeepsIt() throws {
+        try skipOnAMac()
         let engine = RAGService()
         let library = UUID()
         defer {
@@ -221,9 +243,31 @@ final class Night591ConversationJoinTests: Night591SyncTestCase {
         try join()
         engine.takeConversationsChangedElsewhere()
         XCTAssertEqual(engine.chatHistories[library]?.map(\.content), ["Theirs", "Their answer", "Mine", "Answer"])
+
+        let next = ChatMessage(role: .user, content: "Next")
+        engine.persistChatHistory((engine.chatHistories[library] ?? []) + [next], for: library, threadId: thread)
+        XCTAssertEqual(
+            try engine.threadStore.getThread(id: thread, containerId: library).messages.map(\.content),
+            ["Theirs", "Their answer", "Mine", "Answer", "Next"])
+    }
+
+    /// Fails when the chat orders message by message, as it did before 5.9.1: question, question, answer, answer.
+    func testTheChatKeepsEachAnswerUnderItsQuestion() {
+        let (mine, answer) = (message("Mine", 10), message("Answer", 40, role: .assistant))
+        let (theirs, theirAnswer) = (message("Theirs", 20), message("Their answer", 30, role: .assistant))
+        XCTAssertEqual(
+            RAGService.inTurns([mine, answer], adding: [theirs, theirAnswer], from: [theirs, theirAnswer]).map(\.content),
+            ["Mine", "Answer", "Theirs", "Their answer"])
+        XCTAssertEqual(
+            RAGService.inTurns([theirs, theirAnswer], adding: [mine, answer], from: [mine, answer]).map(\.content),
+            ["Mine", "Answer", "Theirs", "Their answer"])
+        XCTAssertEqual(
+            RAGService.inTurns([mine, theirs, theirAnswer], adding: [answer], from: [mine, answer]).map(\.content),
+            ["Mine", "Answer", "Theirs", "Their answer"], "the answer came later, and its question was here already")
     }
 
     func testANewQuestionDoesNotSaveOverWhatThePassJoinedIn() throws {
+        try skipOnAMac()
         let engine = RAGService()
         let library = UUID()
         defer {
@@ -245,6 +289,7 @@ final class Night591ConversationJoinTests: Night591SyncTestCase {
     }
 
     func testAMessagePutBackIsRecordedAsPutBack() throws {
+        try skipOnAMac()
         let engine = RAGService()
         let library = UUID()
         defer {

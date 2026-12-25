@@ -56,6 +56,9 @@ final class RerankerSetupStatus: ObservableObject {
     /// this type is also compiled into the engine framework, which has no Live Activities.
     var onLiveEvent: ((LiveEvent) -> Void)?
 
+    /// What a question asked during setup waits for. Tests put their own wait here, so none loads the real reranker.
+    var waitUntilReady: @MainActor () async -> Void = { await RAGEngine.shared.prepareReranker() }
+
     func setPreparing(_ preparing: Bool) {
         guard isPreparing != preparing else { return }
         isPreparing = preparing

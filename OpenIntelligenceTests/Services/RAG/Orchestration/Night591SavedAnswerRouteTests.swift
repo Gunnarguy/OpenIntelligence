@@ -8,7 +8,6 @@
 //  given. Not covered: Private Cloud Compute itself, which needs a device.
 //
 
-import Combine
 import XCTest
 
 @testable import OpenIntelligence
@@ -119,18 +118,26 @@ final class Night591SavedAnswerRouteTests: XCTestCase {
         }
     }
 
-    /// A greeting to an empty library is one model call and no search. The model pick is what's compared, because being
-    /// offline also pins the other two settings to the device.
-    func testAnActionsQuestionReachesTheModelWithTheSavedRoute() async throws {
+    /// A pro plan, permission to ask, and an empty library, all put back or removed after the test.
+    private func makeEmptyLibrary() throws -> KnowledgeContainer {
         keepTheAppsSavedImportQueue()
-        for key in [pick, "entitlement.activeTier"] {
+        for key in [pick, permission, "pcc.setting", "entitlement.activeTier"] {
             let saved = UserDefaults.standard.object(forKey: key)
             addTeardownBlock { UserDefaults.standard.set(saved, forKey: key) }
         }
+        UserDefaults.standard.removeObject(forKey: "pcc.setting")
+        UserDefaults.standard.set(CloudConsentState.notDetermined.rawValue, forKey: permission)
         UserDefaults.standard.set(WorkspaceTier.pro.rawValue, forKey: "entitlement.activeTier")
         let libraries = IntentSupport.libraries()
         let empty = try libraries.createContainer(name: "Empty library \(UUID().uuidString.prefix(8))")
         addTeardownBlock { @MainActor in libraries.deleteContainer(id: empty.id) }
+        return empty
+    }
+
+    /// A greeting to an empty library is one model call and no search. The model pick is what's compared, because being
+    /// offline also pins the other two settings to the device.
+    func testAnActionsQuestionReachesTheModelWithTheSavedRoute() async throws {
+        let empty = try makeEmptyLibrary()
 
         for (picked, expected) in [
             (FoundationModelPreference.core3B, FoundationModelPreference.core3B), (.automatic, .automatic),
@@ -138,32 +145,28 @@ final class Night591SavedAnswerRouteTests: XCTestCase {
             UserDefaults.standard.set(picked.rawValue, forKey: pick)
             let model = RouteKeepingModel()
             let engine = RAGService(llmService: model)
-            _ = try await engine.query("hi", containerId: empty.id, qualityModeOverride: .standard)
+            _ = try await within(Self.answerLimit) {
+                try await engine.query("hi", containerId: empty.id, qualityModeOverride: .standard)
+            }
             XCTAssertFalse(model.configs.isEmpty, "the model was not asked, so this shows nothing")
             XCTAssertEqual(Set(model.configs.map { $0.fmPreference }), [expected], "\(picked) was picked")
         }
     }
 
     /// A question asked while search is being set up waits first. On-Device picked during the wait is what it runs with,
-    /// for a question that names no route and for the chat's, which names one. The pick is made when the wait is
-    /// announced.
+    /// for a question that names no route and for the chat's, which names one. The wait is a stand-in that makes the
+    /// pick, so the real reranker isn't loaded.
     func testOnDevicePickedWhileTheQuestionWaitsIsApplied() async throws {
-        keepTheAppsSavedImportQueue()
-        for key in [pick, "entitlement.activeTier"] {
-            let saved = UserDefaults.standard.object(forKey: key)
-            addTeardownBlock { UserDefaults.standard.set(saved, forKey: key) }
-        }
-        UserDefaults.standard.set(WorkspaceTier.pro.rawValue, forKey: "entitlement.activeTier")
-        let libraries = IntentSupport.libraries()
-        let empty = try libraries.createContainer(name: "Empty library \(UUID().uuidString.prefix(8))")
-        addTeardownBlock { @MainActor in libraries.deleteContainer(id: empty.id) }
+        let empty = try makeEmptyLibrary()
         let setup = RerankerSetupStatus.shared
         let wasPreparing = setup.isPreparing
         let liveEvents = setup.onLiveEvent
+        let realWait = setup.waitUntilReady
         setup.onLiveEvent = nil
         addTeardownBlock { @MainActor in
             setup.setPreparing(wasPreparing)
             setup.onLiveEvent = liveEvents
+            setup.waitUntilReady = realWait
         }
 
         var chat = InferenceConfig()
@@ -174,14 +177,14 @@ final class Night591SavedAnswerRouteTests: XCTestCase {
             let engine = RAGService(llmService: model)
             var waited = false
             let pickKey = pick
-            let watch = engine.$thinkingEvents.sink { events in
-                guard !waited, events.contains(where: { $0.title == "Waiting for search to be ready" }) else { return }
+            setup.waitUntilReady = {
                 waited = true
                 UserDefaults.standard.set(FoundationModelPreference.core3B.rawValue, forKey: pickKey)
             }
-            defer { watch.cancel() }
             setup.setPreparing(true)
-            _ = try await engine.query("hi", config: config, containerId: empty.id, qualityModeOverride: .standard)
+            _ = try await within(Self.answerLimit) {
+                try await engine.query("hi", config: config, containerId: empty.id, qualityModeOverride: .standard)
+            }
             XCTAssertTrue(waited, "the question didn't wait, so this shows nothing")
             XCTAssertEqual(Set(model.configs.map { $0.fmPreference }), [.core3B])
         }

@@ -55,8 +55,10 @@ nonisolated enum ConversationJoin {
 
     /// The conversation both copies make. It is one of the two as it is when that one holds everything already.
     ///
-    /// The copy saved last gives the title, the order and the words of a message both have. A message only the other has
-    /// is added in time order. One either copy says was taken out stays out, unless the copy saved last put it back.
+    /// The copy saved last gives the title and the order. A message both have keeps the longer text when one begins with
+    /// the other, as an answer saved while it was being written does, and otherwise the text of the copy saved last. A
+    /// message only the other has is added in time order. One either copy says was taken out stays out, unless the copy
+    /// saved last put it back.
     static func joined(_ first: Copy, _ second: Copy) -> Copy {
         guard first.canonical != second.canonical else { return first }
         let firstIsLater =
@@ -68,14 +70,23 @@ nonisolated enum ConversationJoin {
         let removed = later.removed.union(earlier.removed.subtracting(later.restored))
         let restored = later.restored.union(earlier.restored.subtracting(later.removed))
         let known = later.messageIds.union(removed)
-        let kept = later.messages.filter { !removed.contains(id(of: $0) ?? "") }
+        let theirs = byId(earlier.messages)
+        var tookLongerText = false
+        let kept: [[String: Any]] = later.messages.filter { !removed.contains(id(of: $0) ?? "") }.map { message in
+            guard let other = theirs[id(of: message) ?? ""], !holds(message, theTextOf: other), holds(other, theTextOf: message)
+            else { return message }
+            tookLongerText = true
+            return other
+        }
         let added = earlier.messages.filter { !known.contains(id(of: $0) ?? "") }
-        if added.isEmpty, kept.count == later.messages.count, removed == later.removed, restored == later.restored {
+        if added.isEmpty, !tookLongerText, kept.count == later.messages.count, removed == later.removed,
+            restored == later.restored
+        {
             return later
         }
 
         var fields = later.fields
-        fields["messages"] = added.isEmpty ? kept : inTimeOrder(kept + added)
+        fields["messages"] = added.isEmpty ? kept : inTurns(kept, adding: added, from: earlier.messages)
         // 5.9 wrote the time of each save here, so the earliest is the nearest to when it began.
         if let created = [later, earlier].compactMap({ $0.fields["createdAt"] as? String }).min() {
             fields["createdAt"] = created
@@ -88,19 +99,87 @@ nonisolated enum ConversationJoin {
         return Copy(data) ?? later
     }
 
-    /// By time, and in the order given within one second, which is as fine as the files' dates are: a question stays
-    /// ahead of an answer that came at once.
-    private static func inTimeOrder(_ messages: [[String: Any]]) -> [[String: Any]] {
-        let times: [String] = messages.map { ($0["timestamp"] as? String) ?? "" }
-        let order: [Int] = messages.indices.sorted { (first: Int, second: Int) -> Bool in
-            times[first] == times[second] ? first < second : times[first] < times[second]
+    /// The messages of both copies in time order, turn by turn: a question and what followed it stay together, because
+    /// Ask Again takes the message before an answer for its question. By message, two devices asked at the same moment
+    /// gave question, question, answer, answer (found 2026-12-24).
+    ///
+    /// A turn begins at a question and is dated by it. A message both copies have in one turn, or whose question is
+    /// here, goes to that turn.
+    private static func inTurns(
+        _ kept: [[String: Any]], adding added: [[String: Any]], from earlier: [[String: Any]]
+    ) -> [[String: Any]] {
+        struct Turn {
+            var messages: [[String: Any]]
+            var time: String
+            var key: String
         }
-        return order.map { messages[$0] }
+        func isQuestion(_ message: [String: Any]) -> Bool { (message["role"] as? String) == "user" }
+        func time(_ message: [String: Any]) -> String { (message["timestamp"] as? String) ?? "" }
+
+        var turns: [Turn] = []
+        var turnOfMessage: [String: Int] = [:]
+        func place(_ message: [String: Any], inTurn turn: Int?) {
+            let name = id(of: message) ?? ""
+            if let turn {
+                turns[turn].messages.append(message)
+                turnOfMessage[name] = turn
+            } else {
+                turns.append(Turn(messages: [message], time: time(message), key: name))
+                turnOfMessage[name] = turns.count - 1
+            }
+        }
+        for message in kept { place(message, inTurn: isQuestion(message) || turns.isEmpty ? nil : turns.count - 1) }
+
+        // The question each message of the other copy followed there.
+        var questionBefore: [String: String] = [:]
+        var question: String?
+        for message in earlier {
+            guard let name = id(of: message) else { continue }
+            if isQuestion(message) { question = name } else { questionBefore[name] = question }
+        }
+        for message in added {
+            let asked = questionBefore[id(of: message) ?? ""]
+            place(message, inTurn: isQuestion(message) ? nil : asked.flatMap { turnOfMessage[$0] })
+        }
+
+        let order: [Int] = turns.indices.sorted { (first: Int, second: Int) -> Bool in
+            (turns[first].time, turns[first].key) < (turns[second].time, turns[second].key)
+        }
+        return order.flatMap { index -> [[String: Any]] in
+            let messages = turns[index].messages
+            guard messages.count > 2 else { return messages }
+            // The question, then what followed it by time, so both devices write one order.
+            let rest = messages.dropFirst().sorted { (first: [String: Any], second: [String: Any]) -> Bool in
+                (time(first), id(of: first) ?? "") < (time(second), id(of: second) ?? "")
+            }
+            return [messages[0]] + rest
+        }
     }
 
-    /// Whether `copy` has every message `other` has, or says it was taken out.
+    /// Whether `message` is the same as `other`, or goes on from it.
+    private static func holds(_ message: [String: Any], theTextOf other: [String: Any]) -> Bool {
+        guard let text = message["content"] as? String, let otherText = other["content"] as? String else { return false }
+        return text.hasPrefix(otherText)
+    }
+
+    /// Whether `copy` has every message `other` has, with all of its text, or says it was taken out.
     static func holds(_ copy: Copy, everythingIn other: Copy) -> Bool {
-        other.messageIds.isSubset(of: copy.messageIds.union(copy.removed))
+        let here = byId(copy.messages)
+        let removed = copy.removed
+        return other.messages.allSatisfy { (message: [String: Any]) -> Bool in
+            guard let name = id(of: message) else { return false }
+            if removed.contains(name) { return true }
+            guard let mine = here[name] else { return false }
+            return holds(mine, theTextOf: message)
+        }
+    }
+
+    private static func byId(_ messages: [[String: Any]]) -> [String: [String: Any]] {
+        var found: [String: [String: Any]] = [:]
+        for message in messages {
+            if let name = id(of: message), found[name] == nil { found[name] = message }
+        }
+        return found
     }
 }
 
@@ -135,7 +214,7 @@ extension WorkspaceSyncService {
             ? [] : try copies.map { (url: $0, copy: ConversationJoin.Copy(try Self.coordinatedReadData(from: $0))) }
         guard let newestCopy = read.first(where: { $0.url == newest })?.copy else {
             for target in targets where !fileManager.fileExists(atPath: target.path) {
-                try await copyItem(at: newest, to: target)
+                try await copyItem(at: newest, to: target, onlyIfAbsent: true)
             }
             return
         }
@@ -145,8 +224,13 @@ extension WorkspaceSyncService {
         for target in targets where read.first(where: { $0.url == target })?.copy?.canonical != joined.canonical {
             // The file as it is keeps its date. One written here is dated now: 5.9 keeps whichever file is newer, and
             // would put its own copy back over an older date.
-            if let source, target == shared, modificationDate(for: source) > modificationDate(for: target) {
-                try await copyItem(at: source, to: target)
+            // Only while iCloud's is still the one that was read: another device's can have arrived since.
+            if let source, target == shared, modificationDate(for: source) > modificationDate(for: target),
+                let whole = read.first(where: { $0.url == source })?.copy?.data,
+                try Self.replace(
+                    target, holding: read.first(where: { $0.url == target })?.copy?.data, with: whole,
+                    dated: modificationDate(for: source))
+            {
                 continue
             }
             // Joined with the file once more as it is written: the app can have saved a question since it was read.

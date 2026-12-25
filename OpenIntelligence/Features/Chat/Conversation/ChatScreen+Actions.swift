@@ -187,6 +187,7 @@ extension ChatScreen {
     func persistChatHistory(for containerId: UUID?) {
         openThreadId = ragService.persistChatHistory(
             messages, for: containerId, threadId: openThreadId, writer: windowId)
+        PendingAnswerStore.forgetOnceSaved { ragService.isSaved($0) }
     }
 
     /// Another window saved the conversation this one shows: take its messages, or this window's next question would
@@ -526,9 +527,10 @@ extension ChatScreen {
             isProcessing = false
         }
 
+        // This conversation's question goes with it. Another window's stays.
+        PendingAnswerStore.clear { question in messages.contains { $0.id == question } }
         messages.removeAll()
         lastSemanticQuery = nil
-        PendingAnswerStore.clear()
         stage = .idle
         generationStart = nil
         queryStart = nil
@@ -560,8 +562,9 @@ extension ChatScreen {
 
         // An answer whose text is complete is finished, not stopped. Cancelling here would save
         // the text without its sources, because they arrive with the response, so the pipeline
-        // is asked to end its checks and return that response instead.
-        if isCheckingFinishedAnswer {
+        // is asked to end its checks and return that response instead. Words still waiting to be drawn show at once.
+        if isAnswerTextComplete {
+            flushStreamingBufferToVisibleText()
             ragService.finishAnswerNow()
             DSHaptics.selection()
             return
@@ -573,7 +576,7 @@ extension ChatScreen {
         // Cancel the running query task
         cancelInFlightQueryWork()
         // A question the person stopped is not a lost one: the next launch asked it again by itself (2026-12-24).
-        PendingAnswerStore.clear()
+        PendingAnswerStore.clear { questionsBeingAnswered.isAnswered($0, in: windowId) }
 
         // Flush any buffered text immediately
         flushStreamingBufferToVisibleText()
@@ -692,6 +695,7 @@ extension ChatScreen {
         )
 
         let querySessionId = UUID()
+        let askedAt = Date()
         currentQuerySessionId = querySessionId
         currentQueryContainerId = conversationLibrary
         // The same background time and Lock Screen progress any other answer gets (2026-12-24).
@@ -747,7 +751,7 @@ extension ChatScreen {
                     deeperMessage.thinkingEvents = self.thinkingEvents
                     self.messages.removeAll { $0.id == replacedId }
                     self.appendAndPersistMessage(deeperMessage, for: conversationLibrary)
-                    self.countMaximumRun(response.metadata)
+                    self.countMaximumRun(response.metadata, askedAt: askedAt)
                     // A Deep Think answer can't go deeper, so the tour's "Not in your documents" card is done.
                     TourContext.lastAnswerNotFound = false
 

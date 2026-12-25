@@ -5,11 +5,13 @@
 //  PDFs over 10 MB and text files over 8 MB are read in pieces, and through 5.9 they got no overview, tags or learned
 //  words, and importing one again gave it none either. From 5.9.1 they get them from a sample of their stored
 //  passages, and so do the ones 5.9 imported. The tests that run the waiting work do it with documents and libraries
-//  they make and remove, and the two imports wait for an overview, which the Simulator writes with the Mac's model or
-//  without one. Not covered: memory on an iPhone, the tags, which take the model, and which thread picks the sample.
+//  they make and remove, so none runs on a Mac, where the app's storage is the person's. The two imports wait for an
+//  overview, which the Simulator writes with the Mac's model or without one. Not covered: memory on an iPhone, the tags,
+//  which take the model, which words are learned in the Simulator, and which thread picks the sample.
 //
 
 import CoreText
+import NaturalLanguage
 import XCTest
 
 @testable import OpenIntelligence
@@ -20,11 +22,16 @@ final class Night591FilesReadInPiecesTests: XCTestCase {
     private let suite = "Night591FilesReadInPiecesTests"
 
     override func setUp() async throws {
-        defaults = UserDefaults(suiteName: suite)
-        defaults.removePersistentDomain(forName: suite)
+        #if os(macOS)
+            throw XCTSkip("on a Mac the suite runs in the person's own container")
+        #else
+            defaults = UserDefaults(suiteName: suite)
+            defaults.removePersistentDomain(forName: suite)
+        #endif
     }
 
     override func tearDown() async throws {
+        guard defaults != nil else { return }
         defaults.removePersistentDomain(forName: suite)
         defaults = nil
     }
@@ -148,6 +155,43 @@ final class Night591FilesReadInPiecesTests: XCTestCase {
         XCTAssertEqual(whole.passages.count, 1_000)
     }
 
+    /// Its model calls waited for an answer by themselves, and reading the passages before them didn't.
+    func testTheWaitingWorkWaitsForAnAnswer() async throws {
+        let (engine, library) = try await engineWithALibrary()
+        let away = UUID()
+        RAGService.deferEnrichment(of: away, in: library.id, readInPieces: true)
+        func waits() -> Bool { RAGService.deferredEnrichments().contains { $0.document == away } }
+        AnswerModelPriority.answerStarted()
+        engine.runDeferredEnrichmentsIfNeeded()
+        // Nothing says that work hasn't begun, so this is a plain wait. With no answer in the way it's done at once.
+        try? await Task.sleep(for: .seconds(1))
+        let waited = waits()
+        AnswerModelPriority.answerEnded()
+        XCTAssertTrue(waited, "it began while an answer was being written")
+        await runTheWaitingWork(by: engine) { !RAGService.deferredEnrichments().contains { $0.document == away } }
+        XCTAssertFalse(waits(), "it didn't go on after the answer")
+    }
+
+    /// The list of those done is each device's own, so two can write an overview of one iCloud document before either
+    /// has the other's. The library ends with one.
+    func testTwoDevicesOverviewsOfADocumentBecomeOne() {
+        let document = UUID()
+        func passage(_ index: Int, _ text: String, made: TimeInterval, level: ChunkAbstractionLevel) -> DocumentChunk {
+            DocumentChunk(
+                documentId: document, content: text, embedding: [1, 0, 0, 0],
+                metadata: ChunkMetadata(
+                    chunkIndex: index, createdAt: Date(timeIntervalSince1970: made), abstractionLevel: level))
+        }
+        let text = passage(0, "Passage", made: 0, level: .detail)
+        let phones = passage(-1, "The phone's overview", made: 100, level: .documentSummary)
+        let macs = passage(-1, "The Mac's overview", made: 200, level: .documentSummary)
+        for (shared, local) in [([text, phones], [text, macs]), ([text, macs], [text, phones])] {
+            let merged = WorkspaceSyncService.mergeVectorChunks(
+                shared: shared, local: local, allowedDocumentIds: [document])
+            XCTAssertEqual(merged.map(\.content), ["The Mac's overview", "Passage"])
+        }
+    }
+
     // MARK: - The imports
 
     private static let pages = [
@@ -242,10 +286,7 @@ final class Night591FilesReadInPiecesTests: XCTestCase {
         let (engine, library) = try await engineWithALibrary()
         let away = UUID()
         RAGService.deferEnrichment(of: away, in: library.id, readInPieces: true)
-        for _ in 0..<1_800 where RAGService.deferredEnrichments().contains(where: { $0.document == away }) {
-            engine.runDeferredEnrichmentsIfNeeded()
-            try await Task.sleep(for: .milliseconds(100))
-        }
+        await runTheWaitingWork(by: engine) { !RAGService.deferredEnrichments().contains { $0.document == away } }
         XCTAssertFalse(RAGService.deferredEnrichments().contains { $0.document == away })
         XCTAssertFalse(isDone(away), "nothing was done for it")
     }
@@ -291,6 +332,11 @@ final class Night591FilesReadInPiecesTests: XCTestCase {
         UserDefaults.standard.set(WorkspaceTier.pro.rawValue, forKey: tierKey)
         UserDefaults.standard.removeObject(forKey: RAGService.deferredEnrichmentKey)
         let engine = try await loadedEngine()
+        // The app these tests run in starts a run of its own at launch, and only one goes on at a time. A run that ends
+        // starts the presented engine's.
+        let presented = RAGService.activePresentedInstance
+        RAGService.activePresentedInstance = engine
+        addTeardownBlock { @MainActor in RAGService.activePresentedInstance = presented }
         let library = try engine.containerService.createContainer(name: "In pieces \(UUID().uuidString.prefix(8))")
         let id = library.id
         // Before the block above: they run last first.
@@ -312,26 +358,41 @@ final class Night591FilesReadInPiecesTests: XCTestCase {
         return document
     }
 
-    private func isDone(_ document: UUID) -> Bool {
+    nonisolated private func isDone(_ document: UUID) -> Bool {
         (UserDefaults.standard.stringArray(forKey: RAGService.enrichedFromSampleKey) ?? []).contains(document.uuidString)
     }
 
-    /// Starts the waiting work until it is done for this document. Only one run goes on at a time, and the app these tests
-    /// run in starts one of its own at launch, so a single call can do nothing.
+    /// Starts the waiting work and waits until its lists, which the app's settings hold, are as they should be.
+    private func runTheWaitingWork(by engine: RAGService, until isAsItShouldBe: @escaping @Sendable () -> Bool) async {
+        guard !isAsItShouldBe() else { return }
+        let changed = expectation(forNotification: UserDefaults.didChangeNotification, object: nil) { _ in
+            isAsItShouldBe()
+        }
+        // More than one change can find it so.
+        changed.assertForOverFulfill = false
+        engine.runDeferredEnrichmentsIfNeeded()
+        // The Simulator can have the Mac's own model, and each overview is then written for real.
+        await fulfillment(of: [changed], timeout: 180)
+    }
+
     private func finishTheWaitingWork(
         of document: UUID, by engine: RAGService, file: StaticString = #filePath, line: UInt = #line
     ) async throws {
-        for _ in 0..<1_800 where !isDone(document) {
-            engine.runDeferredEnrichmentsIfNeeded()
-            try await Task.sleep(for: .milliseconds(100))
-        }
-        XCTAssertTrue(isDone(document), "the waiting work wasn't done in 3 minutes", file: file, line: line)
+        await runTheWaitingWork(by: engine) { [self] in isDone(document) }
+        XCTAssertTrue(isDone(document), "the waiting work wasn't done", file: file, line: line)
     }
 
+    /// The two counts come from the waiting work alone for a file read in pieces (`RAGService.learnWords`), as the name
+    /// does. The words themselves are checked only where the system tells nouns and verbs apart, since the vocabulary
+    /// keeps nothing else: the iOS 27 Simulator has no such model and learns none from any document, where a Mac does
+    /// (measured 2026-12-25).
     private func assertItsWordsWereLearned(_ library: UUID, file: StaticString = #filePath, line: UInt = #line) async {
         let vocabulary = await ContainerVocabularyService.shared.vocabulary(for: library)
-        XCTAssertGreaterThan(vocabulary.termFrequencies["pump"] ?? 0, 0, "vocabulary", file: file, line: line)
         XCTAssertEqual(vocabulary.documentCount, 1, "documents in the vocabulary", file: file, line: line)
+        XCTAssertGreaterThan(vocabulary.chunkCount, 0, "passages in the vocabulary", file: file, line: line)
+        if NLTagger.availableTagSchemes(for: .word, language: .english).contains(.lexicalClass) {
+            XCTAssertGreaterThan(vocabulary.termFrequencies["pump"] ?? 0, 0, "vocabulary", file: file, line: line)
+        }
         let names = await GazetteerService.shared.matchingTerms(for: "Where is the QBX7 kept?").map(\.term)
         XCTAssertTrue(names.contains("QBX7"), "names: \(names)", file: file, line: line)
     }

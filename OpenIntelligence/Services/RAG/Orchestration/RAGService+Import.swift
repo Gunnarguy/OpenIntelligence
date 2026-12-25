@@ -187,7 +187,7 @@ extension RAGService {
             self.documentsForContainer(activeContainerId).count
         }
 
-        let __resolveEmbeddingServiceResult = await resolveEmbeddingService(activeContainerId: activeContainerId)
+        let __resolveEmbeddingServiceResult = try await resolveEmbeddingService(activeContainerId: activeContainerId)
         var containerEmbeddingService = __resolveEmbeddingServiceResult.containerEmbeddingService
         var providerId = __resolveEmbeddingServiceResult.providerId
         let chunkOverride = __resolveEmbeddingServiceResult.chunkOverride
@@ -552,7 +552,8 @@ extension RAGService {
 
     /// Step G: picks the library and its embedding service and, when the provider resolves to another one or another dimension, saves the corrected settings and clears the library's vectors.
     /// Moved unchanged from `addDocument` on 2026-11-06 (`BenchmarkRuns/2026-11-06-decomposition`).
-    private func resolveEmbeddingService(activeContainerId: UUID) async -> (containerEmbeddingService: EmbeddingService, providerId: String, chunkOverride: DocumentProcessor.ChunkingOverride?, container: KnowledgeContainer?, initialDimension: Int) {
+    /// Throws when no model is available to embed with, and leaves the library as it is (5.9.1).
+    private func resolveEmbeddingService(activeContainerId: UUID) async throws -> (containerEmbeddingService: EmbeddingService, providerId: String, chunkOverride: DocumentProcessor.ChunkingOverride?, container: KnowledgeContainer?, initialDimension: Int) {
         // Get the active container to determine which embedding provider to use
         var container = await MainActor.run {
             self.containerService.containers.first { $0.id == activeContainerId }
@@ -567,6 +568,8 @@ extension RAGService {
             id: providerId,
             targetDimension: initialDimension
         )
+
+        guard containerEmbeddingService.isAvailable else { throw EmbeddingError.modelUnavailable }
 
         // Check if we got a fallback provider and update providerId accordingly
         let actualProvider = containerEmbeddingService.actualProviderId
@@ -1741,11 +1744,12 @@ extension RAGService {
             return AppSupportPaths.documentURL(forRelativePath: relativePath)
         }
 
-        let destinationURL = AppSupportPaths.nextAvailableImportedDocumentURL(preferredFileName: url.lastPathComponent)
-        if !FileManager.default.fileExists(atPath: destinationURL.path) {
-            try FileManager.default.copyItem(at: url, to: destinationURL)
-            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: destinationURL.path)
-        }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let destinationURL = try AppSupportPaths.storeImportedFile(
+            named: url.lastPathComponent, digest: { AppSupportPaths.sha256(of: url) },
+            put: { try AppSupportPaths.copyPickedFile(at: url, to: $0) })
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: destinationURL.path)
         return destinationURL
     }
 

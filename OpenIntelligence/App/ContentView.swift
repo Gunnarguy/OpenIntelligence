@@ -29,7 +29,7 @@ struct ContentView: View {
     /// A Private Cloud Compute consent request from an engine the chat does not show, such as the one
     /// an action builds for its question (5.7). The first window to claim it shows it.
     @ObservedObject private var consentRelay = CloudConsentRelay.shared
-    @State private var relayedConsent: CloudConsentRelay.Request?
+    @StateObject private var relayedConsent = CloudConsentTurn()
     #if DEBUG
         @State private var uiTestSource: UITestSource?
     #endif
@@ -174,7 +174,10 @@ struct ContentView: View {
             while !ragService.hasLoadedDocumentsFromDisk, !Task.isCancelled { try? await Task.sleep(for: .seconds(1)) }
             ragService.runDeferredEnrichmentsIfNeeded()
         }
-        .task { await offerFilesLeftFromAnEarlierRun() }
+        .task {
+            RAGService.importEnded = { ImportedFileStaging.importEnded(of: $0, error: $1) }
+            await offerFilesLeftFromAnEarlierRun()
+        }
         #if DEBUG
             .task {
                 await UITestSupport.runSourceScreens(engine: ragService) { document, chunk in
@@ -361,17 +364,17 @@ struct ContentView: View {
         .modifier(SharedItemsAlert(message: $sharedItemsMessage))
         .onReceive(consentRelay.$request) { request in
             guard let request else {
-                relayedConsent = nil
+                relayedConsent.request(nil)
                 return
             }
-            if consentRelay.claim(request.id, for: windowID) { relayedConsent = request }
+            if consentRelay.claim(request.id, for: windowID) { relayedConsent.request(request.record) }
         }
-        .sheet(item: $relayedConsent) { request in
-            CloudConsentPromptView(record: request.record) { decision in
-                Task { await consentRelay.decide(request.id, decision) }
+        .sheet(item: $relayedConsent.shown, onDismiss: { relayedConsent.closed() }) { record in
+            CloudConsentPromptView(record: record) { decision in
+                Task { await consentRelay.decide(record.id, decision) }
             }
             .interactiveDismissDisabled(true)
-            .onAppear { consentRelay.markShown(request.id) }
+            .onAppear { relayedConsent.opened(record.id) }
             #if os(iOS)
                 .presentationDetents([.height(580), .large])
                 .presentationDragIndicator(.hidden)
@@ -1103,10 +1106,15 @@ struct ContentView: View {
 
         ragService.takeConversationsChangedElsewhere()
 
-        guard !ragService.importHoldsBackReload else { return }
+        guard !ragService.importHoldsBackReload else {
+            // The import saves the whole list of libraries from memory, and put back a sync mode a pass had changed.
+            workspaceSyncService.takeModesSetBySync(into: containerService)
+            return
+        }
 
         let oldContainers = containerService.containers
         containerService.reloadFromDisk()
+        workspaceSyncService.takeModesSetBySync(into: containerService)
         let newContainers = containerService.containers
         let removedContainerIDs = Set(oldContainers.map(\.id)).subtracting(newContainers.map(\.id))
         for containerId in removedContainerIDs {
@@ -1242,7 +1250,9 @@ struct ContentView: View {
             guard !launchHasMoreToShow, ragService.hasLoadedDocumentsFromDisk, !RAGService.appIsInBackground,
                 await !ImportedFileStaging.holdsFilesOfThisRun()
             else { continue }
-            let left = await ImportedFileStaging.leftFromAnEarlierRun()
+            let left = ImportedFileStaging.undecided(
+                await ImportedFileStaging.leftFromAnEarlierRun(), documents: ragService.documents.map(\.fileURL),
+                importing: ragService.ingestionItems.filter { !$0.stage.isTerminal }.map(\.url))
             guard !left.isEmpty else { return }
             // With no room the Documents screen would show the plans in their place. They wait, and the app says so once
             // for each new number waiting, at this launch or a later one.
@@ -1250,6 +1260,8 @@ struct ContentView: View {
             guard documentRoom(cap: 1) > 0 else {
                 if left.count > said { sharedItemsMessage = Self.openedFilesMessage(waiting: left.count) }
                 if left.count != said { UserDefaults.standard.set(left.count, forKey: Self.openedFilesSaidWaitingKey) }
+                await planHasRoom()
+                pause = 1
                 continue
             }
             UserDefaults.standard.removeObject(forKey: Self.openedFilesSaidWaitingKey)
@@ -1260,10 +1272,18 @@ struct ContentView: View {
         }
     }
 
+    /// Returns once the plan has room for a document: one was removed, or the plan changed.
+    private func planHasRoom() async {
+        let changes = ragService.$documents.map { _ in () }
+            .merge(with: entitlementStore.objectWillChange.map { _ in () })
+            .buffer(size: 1, prefetch: .byRequest, whenFull: .dropOldest)
+        for await _ in changes.values where documentRoom(cap: 1) > 0 { return }
+    }
+
     /// Whether a launch still has a screen or a message of its own up.
     private var launchHasMoreToShow: Bool {
         onboardingStore.isChecklistVisible || showOnboardingPlans || whatsNewStore.pendingRelease != nil
-            || crashReportToOffer != nil || crashReportMail != nil || relayedConsent != nil || sharedItemsMessage != nil
+            || crashReportToOffer != nil || crashReportMail != nil || relayedConsent.shown != nil || sharedItemsMessage != nil
     }
 
     /// Set while one window offers them, so that a second one doesn't too.

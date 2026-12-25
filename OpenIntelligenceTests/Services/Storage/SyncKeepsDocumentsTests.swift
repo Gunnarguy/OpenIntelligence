@@ -190,7 +190,8 @@ final class SyncKeepsDocumentsTests: XCTestCase {
             FileManager.default.fileExists(atPath: shared.appendingPathComponent("ImportedDocuments/theirs.txt").path))
     }
 
-    func testAFileAnotherDeviceHasJustPublishedIsNotDeleted() async throws {
+    /// Through 5.9 a file no list named went from iCloud once it was 15 minutes old. The list that names it can be late.
+    func testAFileNoListNamesStaysInICloudHoweverOldItIs() async throws {
         let synced = library("Synced", .iCloudShared)
         let other = try document("other.txt", in: synced.id, on: local)
         for (name, age) in [("just-published.txt", 60.0), ("left-over.txt", 7_200)] {
@@ -202,6 +203,6 @@ final class SyncKeepsDocumentsTests: XCTestCase {
         let files = try FileManager.default.contentsOfDirectory(
             atPath: shared.appendingPathComponent("ImportedDocuments").path)
         XCTAssertTrue(files.contains("just-published.txt"))
-        XCTAssertFalse(files.contains("left-over.txt"))
+        XCTAssertTrue(files.contains("left-over.txt"))
     }
 }

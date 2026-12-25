@@ -813,18 +813,11 @@ final class ImagePlaygroundService: ObservableObject {
     /// opens the sheet passes here before it reads the text.
     private func mayMakePicture(from text: String) async -> Bool {
         let engine = RAGService.activePresentedInstance
-        let store = engine?.registeredSettingsStore
-        let gate = IllustrateGate.decide(
-            runsInPrivateCloudCompute: IllustrateGate.systemUsesPrivateCloudCompute,
-            picksOnDevice: SavedAnswerRoute.picksOnDevice(store: store),
-            staysOnDevice: SavedAnswerRoute.staysOnDevice(store: store))
-        switch gate {
+        switch currentGate {
         case .open:
             return true
         case .refused(let reason):
-            Log.info("[ImagePlayground] Not opened: \(reason)", category: .pipeline)
-            DSHaptics.warning()
-            notice = reason.notice
+            refuse(reason)
             return false
         case .needsConsent:
             // The app's own engine shows the consent sheet. Without it nobody can be asked, so nothing opens.
@@ -846,8 +839,31 @@ final class ImagePlaygroundService: ObservableObject {
         }
     }
 
+    /// The gate for the choices as they are now.
+    private var currentGate: IllustrateGate {
+        let store = RAGService.activePresentedInstance?.registeredSettingsStore
+        return IllustrateGate.decide(
+            runsInPrivateCloudCompute: IllustrateGate.systemUsesPrivateCloudCompute,
+            picksOnDevice: SavedAnswerRoute.picksOnDevice(store: store),
+            staysOnDevice: SavedAnswerRoute.staysOnDevice(store: store))
+    }
+
+    private func refuse(_ reason: IllustrateGate.Refusal) {
+        Log.info("[ImagePlayground] Not opened: \(reason)", category: .pipeline)
+        DSHaptics.warning()
+        notice = reason.notice
+    }
+
+    /// Read again right before the sheet opens, since the phrases can take the model seconds to pick and On-Device or
+    /// Never can be chosen meanwhile. Permission given for this picture still holds: only a refusal stops it.
+    private func isStillAllowed() -> Bool {
+        guard case .refused(let reason) = currentGate else { return true }
+        refuse(reason)
+        return false
+    }
+
     /// Present the Image Playground sheet with pre-filled concepts. Private since 5.9.1, so nothing opens it without
-    /// `mayMakePicture`.
+    /// `mayMakePicture` and `isStillAllowed`.
     private func presentPlayground(withConcepts concepts: [String], sourceText: String? = nil) {
         imagePlaygroundConcepts = concepts
         imagePlaygroundSourceText = sourceText
@@ -871,6 +887,7 @@ final class ImagePlaygroundService: ObservableObject {
             let count = conceptCountForResponse(source)
             emit("Illustrate", detail: "Analyzing response for \(count) scene components (\(source.count) chars)")
             let concepts = await extractConceptsWithLLM(from: source, maxConcepts: count)
+            guard isStillAllowed() else { return }
             Log.info("[ImagePlayground] Presenting \(concepts.count) scene components: \(concepts)", category: .pipeline)
             emit("Presenting Image Playground", detail: "\(concepts.count) components: \(concepts.joined(separator: ", "))")
             // Pass the full source text so the sheet can use .extracted() for deep semantic rendering
@@ -895,6 +912,10 @@ final class ImagePlaygroundService: ObservableObject {
         }
         let source = IllustrateGate.source(of: request.prompt)
         let concepts = await extractConceptsWithLLM(from: source)
+        guard isStillAllowed() else {
+            return ImageGenerationResult(
+                imageURL: nil, prompt: request.prompt, wasGenerated: false, error: notice?.message)
+        }
         presentPlayground(withConcepts: concepts, sourceText: source)
         return ImageGenerationResult(
             imageURL: nil,
@@ -1002,24 +1023,20 @@ struct ImagePlaygroundSheetModifier: ViewModifier {
     @ObservedObject var service: ImagePlaygroundService
 
     #if canImport(ImagePlayground)
-    /// The styles Apple makes itself, which are the ones the sheet may offer (5.9.1). `.externalProvider` sends the text
-    /// to another company's service, and the consent sheet promises Apple's servers only. It has to be left out on 27 too:
-    /// with no list named, the sheet's own holds it (read from `imagePlaygroundAllowedGenerationStyles` on macOS 27.2,
-    /// 2026-12-24), though Apple's session 375 calls it opt-in. Emoji isn't in the list, because it returns no picture
-    /// file.
-    static var appleStyles: [ImagePlaygroundStyle] {
-        let onDevice: [ImagePlaygroundStyle] = [.animation, .illustration, .sketch]
-        if #available(iOS 27.0, macOS 27.0, visionOS 27.0, *) { return [.any] + onDevice }
-        return onDevice
-    }
+    /// The three styles Apple calls its own presets, which are the ones the sheet may offer (5.9.1; Apple's session 375 of
+    /// 2026, "Use one of our presets"). The list "limits which styles appear", so two others stay out:
+    /// `.externalProvider`, which sends the text to another company's service while the consent sheet promises Apple's
+    /// servers, and 27's `.any`, because Apple's page says only that its style is "inferred from the prompt" and not who
+    /// makes the picture, and on 26 the app's Any Style was ChatGPT's. With no list named the sheet's own holds both (read
+    /// from `imagePlaygroundAllowedGenerationStyles` on macOS 27.2, 2026-12-24). Emoji returns no picture file.
+    static let appleStyles: [ImagePlaygroundStyle] = [.animation, .illustration, .sketch]
     #endif
 
     func body(content: Content) -> some View {
         #if canImport(ImagePlayground)
         if #available(iOS 27.0, macOS 27.0, visionOS 27.0, *) {
-            // `.any` is the style the sheet opens on by itself in 27.
             sheet(over: content)
-                .imagePlaygroundGenerationStyle(.any, in: Self.appleStyles)
+                .imagePlaygroundGenerationStyle(.animation, in: Self.appleStyles)
                 .alert(
                     service.notice?.title ?? "Illustrate",
                     isPresented: Binding(

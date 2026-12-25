@@ -47,11 +47,11 @@ extension WorkspaceSyncService {
 
     @discardableResult
     private func performReconfigureIfNeeded(bootstrapBehavior: BootstrapBehavior) async -> Bool {
-        let localWorkspaceRoot = OpenIntelligenceRuntimePaths.applicationSupportRoot()
+        let localRoot = localWorkspaceRoot
 
         var localInventory: WorkspaceInventory
         do {
-            localInventory = try await workspaceInventory(at: localWorkspaceRoot)
+            localInventory = try await workspaceInventory(at: localRoot)
         } catch {
             lastErrorMessage = error.localizedDescription
             return activateLocalWorkspace(reason: "Could not load local libraries for iCloud sync.")
@@ -60,12 +60,13 @@ extension WorkspaceSyncService {
         Self.updateSyncedLibraryIds(
             syncedNow: Set(localInventory.containers.filter { $0.syncMode == .iCloudShared }.map(\.id.uuidString)),
             in: defaults)
+        let listReadInFull = !localInventory.containers.isEmpty
+            && !UnreadableList.isKept(localRoot.appendingPathComponent("containers.json"))
+        if listReadInFull { refreshNotices(with: localInventory.containers) }
         // Here and not in a pass, which doesn't run while nothing syncs. Not while a benchmark holds the folders.
-        if !OpenIntelligenceRuntimePaths.areOverridesPinned {
-            let listReadInFull = !localInventory.containers.isEmpty
-                && !UnreadableList.isKept(localWorkspaceRoot.appendingPathComponent("containers.json"))
+        if !OpenIntelligenceRuntimePaths.areOverridesPinned, foldersForTesting == nil {
             await Self.removeLeftovers(
-                localRoot: localWorkspaceRoot, snapshots: Self.recoverySnapshotsFolder,
+                localRoot: localRoot, snapshots: Self.recoverySnapshotsFolder,
                 deletedHere: ContainerService.deletedContainerIds(defaults: defaults),
                 listed: listReadInFull ? Set(localInventory.containers.map(\.id)) : nil)
         }
@@ -75,9 +76,18 @@ extension WorkspaceSyncService {
         guard effectiveTier.isAtLeast(.pro) else {
             let hasSyncedLibraries = localInventory.containers.contains(where: { $0.syncMode == .iCloudShared })
             if hasSyncedLibraries || isUsingSharedWorkspace {
+                let end = Self.planEnd(defaults: defaults)
+                // One empty answer from the App Store can be a bad moment and not the end of a plan. Sync waits, and the
+                // libraries keep their setting until a later launch gets the same answer, or a purchase says it ended.
+                guard end != .unconfirmed || !hasSyncedLibraries else {
+                    clearPendingBootstrapState()
+                    lastErrorMessage = nil
+                    return activateLocalWorkspace(
+                        reason: "The App Store shows no plan on this device right now, so iCloud Sync is waiting.")
+                }
                 // One that can't be saved is tried again at the next pass; the app goes on with this device's libraries.
-                if let paused = try? pauseSyncedLibraries(localInventory.containers, localRoot: localWorkspaceRoot), !paused.isEmpty {
-                    noteSync(Self.pausedMessage(paused.map(\.name)))
+                if let paused = try? pauseSyncedLibraries(localInventory.containers, localRoot: localRoot), !paused.isEmpty {
+                    noteSync(end == .ended ? .paused : .pausedNoPlanShown, Self.named(paused))
                     // The list on screen is read again, which a plan that ended while the app was open didn't do.
                     observedWorkspaceChangeCount += 1
                 }
@@ -87,21 +97,20 @@ extension WorkspaceSyncService {
                 clearPendingBootstrapState()
                 unsupportedSyncContainerNames = []
                 lastErrorMessage = nil
-                
+
                 return activateLocalWorkspace(reason: "iCloud sync requires a Pro subscription.")
             }
-            
+
             clearPendingBootstrapState()
             unsupportedSyncContainerNames = []
             return activateLocalWorkspace(reason: "All libraries are local only.")
         }
 
-        // The plan is back: what it paused syncs again.
-        if let resumed = try? resumePausedLibraries(localInventory.containers, localRoot: localWorkspaceRoot), !resumed.isEmpty {
-            let names = resumed.map(\.name)
-            noteSync(Self.resumedMessage(names), insteadOf: Self.pausedMessage(names))
+        // The plan is back: what it paused syncs again. Said once a pass has done it.
+        if let resumed = try? resumePausedLibraries(localInventory.containers, localRoot: localRoot), !resumed.isEmpty {
+            withdrawPausedNotices(of: Set(resumed.map(\.id)))
             observedWorkspaceChangeCount += 1
-            localInventory = (try? await workspaceInventory(at: localWorkspaceRoot)) ?? localInventory
+            localInventory = (try? await workspaceInventory(at: localRoot)) ?? localInventory
         }
 
         let localSyncedInventory = syncedInventory(from: localInventory)
@@ -121,96 +130,138 @@ extension WorkspaceSyncService {
         let isReturning = localSyncedInventory.containers.contains { paused.contains($0.id.uuidString) }
 
         recordSyncAttempt()
-
-        guard fileManager.ubiquityIdentityToken != nil else {
-            lastErrorMessage = "iCloud Sync is unavailable for the current Apple account."
-            return activateLocalWorkspace(reason: "iCloud Sync is unavailable on this device.")
-        }
-
         statusMessage = "Preparing iCloud libraries..."
         lastErrorMessage = nil
 
-        guard let containerURL = await Self.resolveUbiquityContainerURL() else {
+        let sharedRoot: URL
+        switch await iCloudFolder() {
+        case .noAccount:
+            lastErrorMessage = "iCloud Sync is unavailable for the current Apple account."
+            return activateLocalWorkspace(reason: "iCloud Sync is unavailable on this device.")
+        case .noAnswer:
             lastErrorMessage = "The iCloud ubiquity container could not be resolved."
             return activateLocalWorkspace(reason: "Unable to reach the iCloud workspace right now.")
+        case .found(let url): sharedRoot = url
         }
 
-        let sharedWorkspaceRoot = sharedWorkspaceRootURL(for: containerURL)
-
         do {
-            try ensureDirectory(sharedWorkspaceRoot)
-            await prepareWorkspaceDownloads(root: sharedWorkspaceRoot)
-            // Before the folder is read (5.8): see `waitUntilSyncFilesAreFree`.
-            await Self.waitUntilSyncFilesAreFree(in: [sharedWorkspaceRoot])
-
-            let sharedInventory = try await workspaceInventory(at: sharedWorkspaceRoot)
-            let unsupportedContainers = unsupportedSyncContainerNames(
-                localInventory: localSyncedInventory,
-                sharedInventory: sharedInventory
-            )
-
-            guard unsupportedContainers.isEmpty else {
-                unsupportedSyncContainerNames = unsupportedContainers
+            let unsupportedHere = unsupportedSyncContainerNames(
+                localInventory: localSyncedInventory, sharedInventory: WorkspaceInventory(containers: [], documents: []))
+            guard unsupportedHere.isEmpty else {
+                unsupportedSyncContainerNames = unsupportedHere
                 clearPendingBootstrapState()
                 lastErrorMessage = syncCompatibilityMessage
                 return activateLocalWorkspace(reason: "iCloud library sync needs Standard Vector Store libraries.")
             }
-
-            unsupportedSyncContainerNames = []
+            let sharedInventory = try await readICloudsLists(in: sharedRoot, localInventory: localInventory)
+            // What this device can take. The card named libraries a pass then left in iCloud (found 2026-12-24).
+            let offered = try await librariesToTake(from: sharedInventory, localInventory: localInventory, sharedRoot: sharedRoot)
 
             if let bootstrapPlan = pendingBootstrapPlan(
-                localRoot: localWorkspaceRoot,
-                sharedRoot: sharedWorkspaceRoot,
+                localRoot: localRoot,
+                sharedRoot: sharedRoot,
                 localInventory: localSyncedInventory,
-                sharedInventory: sharedInventory
+                sharedInventory: offered
             ) {
-                let effectiveBehavior: BootstrapBehavior
-                if bootstrapBehavior == .promptUser && (isReturning || isUsingSharedWorkspace || defaults.bool(forKey: Self.hasBootstrappedSharedWorkspaceDefaultsKey)) {
-                    effectiveBehavior = .autoMergeLibraries
-                } else {
-                    effectiveBehavior = bootstrapBehavior
-                }
-
-                switch effectiveBehavior {
-                case .promptUser:
+                let knowsICloud = isReturning || isUsingSharedWorkspace
+                    || defaults.bool(forKey: Self.hasBootstrappedSharedWorkspaceDefaultsKey)
+                if bootstrapBehavior == .promptUser, !knowsICloud {
                     pendingBootstrapPlan = bootstrapPlan
                     pendingBootstrapConflict = makePendingBootstrapConflict(from: bootstrapPlan)
                     lastErrorMessage = nil
                     return activateLocalWorkspace(reason: "Choose how to connect this device's iCloud libraries. Local Only libraries stay local.")
-
-                case .autoMergeLibraries:
-                    clearPendingBootstrapState()
-                    try await resolveSharedMetadataConflictsIfNeeded(in: sharedWorkspaceRoot)
-                    let keptLocal = try await synchronizeConfiguredLibraries(
-                        localRoot: localWorkspaceRoot,
-                        sharedRoot: sharedWorkspaceRoot,
-                        localInventory: localInventory,
-                        sharedInventory: sharedInventory,
-                        strategy: .mergeLibraries
-                    )
-                    recordResolvedBootstrap(for: localSyncedInventory, sharedInventory: sharedInventory)
-                    lastErrorMessage = Self.keptLocalMessage(keptLocal)
-                    notePassFindings()
-                    return activateSharedWorkspace(root: sharedWorkspaceRoot, reason: "Syncing selected iCloud libraries through iCloud Sync.")
                 }
             }
 
             clearPendingBootstrapState()
-            try await resolveSharedMetadataConflictsIfNeeded(in: sharedWorkspaceRoot)
             let keptLocal = try await synchronizeConfiguredLibraries(
-                localRoot: localWorkspaceRoot,
-                sharedRoot: sharedWorkspaceRoot,
+                localRoot: localRoot,
+                sharedRoot: sharedRoot,
                 localInventory: localInventory,
                 sharedInventory: sharedInventory,
                 strategy: .mergeLibraries
             )
-            lastErrorMessage = Self.keptLocalMessage(keptLocal)
-            notePassFindings()
-            return activateSharedWorkspace(root: sharedWorkspaceRoot, reason: "Syncing selected iCloud libraries through iCloud Sync.")
+            recordResolvedBootstrap(for: localSyncedInventory, sharedInventory: offered)
+            passFinished(keptLocal: keptLocal)
+            return activateSharedWorkspace(root: sharedRoot, reason: "Syncing selected iCloud libraries through iCloud Sync.")
         } catch {
-            lastErrorMessage = error.localizedDescription
+            passFailed(error)
             return activateLocalWorkspace(reason: "iCloud sync didn't finish. It will try again.")
         }
+    }
+
+    // MARK: - Around a pass
+
+    private enum ICloudFolder {
+        case noAccount
+        case noAnswer
+        case found(URL)
+    }
+
+    private func iCloudFolder() async -> ICloudFolder {
+        if let foldersForTesting { return .found(foldersForTesting.shared) }
+        guard fileManager.ubiquityIdentityToken != nil else { return .noAccount }
+        guard let container = await Self.resolveUbiquityContainerURL() else { return .noAnswer }
+        return .found(sharedWorkspaceRootURL(for: container))
+    }
+
+    /// iCloud's lists, once they are all on this device and their other versions are merged. Read any earlier, a list
+    /// that was late counted as an empty one.
+    private func readICloudsLists(in sharedRoot: URL, localInventory: WorkspaceInventory) async throws -> WorkspaceInventory {
+        try await bringICloudsLists(to: sharedRoot, here: Set(localInventory.containers.map(\.id)))
+        return try await workspaceInventory(at: sharedRoot)
+    }
+
+    private func bringICloudsLists(to sharedRoot: URL, here: Set<UUID>) async throws {
+        try ensureDirectory(sharedRoot)
+        await prepareWorkspaceDownloads(root: sharedRoot)
+        // Before the folder is read (5.8): see `waitUntilSyncFilesAreFree`.
+        await Self.waitUntilSyncFilesAreFree(in: [sharedRoot])
+        try await resolveSharedMetadataConflictsIfNeeded(in: sharedRoot)
+        try await requireICloudsLists(in: sharedRoot, here: here)
+    }
+
+    /// The libraries of iCloud's that a pass keeps on this device, by the rules `synchronizeConfiguredLibraries` goes by.
+    private func librariesToTake(
+        from sharedInventory: WorkspaceInventory, localInventory: WorkspaceInventory, sharedRoot: URL
+    ) async throws -> WorkspaceInventory {
+        let deletedThere = Set(try deletedLibraries(in: sharedRoot).compactMap(UUID.init(uuidString:)))
+        let movedOff = try await librariesMovedOffICloud(in: sharedRoot)
+        let here = Dictionary(localInventory.containers.map { ($0.id, $0.syncMode) }, uniquingKeysWith: { first, _ in first })
+        let leftOut = deletedThere.union(ContainerService.deletedContainerIds(defaults: defaults))
+        let takeable = sortedContainers(sharedInventory.containers).filter { library in
+            guard !leftOut.contains(library.id) else { return false }
+            if let mode = here[library.id] { return mode == .iCloudShared }
+            return !movedOff.contains(library.id) && library.vectorDBKind == .persistentJSON
+        }
+        let staying = localInventory.containers.filter { $0.syncMode == .localOnly || !deletedThere.contains($0.id) }
+        let room = max(0, EntitlementStore.currentLibraryLimit(defaults: defaults) - countedLibraryCount(of: staying))
+        let tooMany = Set(takeable.filter { here[$0.id] == nil }.dropFirst(room).map(\.id))
+        let taken = takeable.filter { !tooMany.contains($0.id) }
+        let ids = Set(taken.map(\.id))
+        let first = sortedContainers(sharedInventory.containers.filter { !deletedThere.contains($0.id) }).first?.id
+        return WorkspaceInventory(
+            containers: taken,
+            documents: sharedInventory.documents.filter { document in
+                resolvedContainerID(for: document, defaultContainerId: first).map(ids.contains) ?? false
+            })
+    }
+
+    /// A pass got to its end: what a person reads of it, and another try when a search index had to wait.
+    private func passFinished(keptLocal: [String]) {
+        let (waiting, unsupported) = passFindings.withLock { ($0.indexesWaiting, $0.unsupportedInICloud) }
+        lastErrorMessage = Self.keptLocalMessage(keptLocal) ?? Self.waitingIndexMessage(waiting)
+        unsupportedSyncContainerNames = unsupported
+        notePassFindings()
+        noteReturnedLibraries()
+        if waiting.isEmpty { syncFinished() } else { retrySyncLater() }
+    }
+
+    /// A pass that stopped can have changed this device's lists before it did, so what it found is said all the same.
+    private func passFailed(_ error: Error) {
+        lastErrorMessage = error.localizedDescription
+        notePassFindings()
+        if !(error is LibraryQuotaError) { retrySyncLater() }
     }
 
     /// Which libraries this device was syncing, brought up to date before a pass: one set to Local Only since the last
@@ -250,13 +301,8 @@ extension WorkspaceSyncService {
             // Copies for looking into a bad merge. One that can't be made doesn't stop the person's choice (2026-12-24).
             try? await createRecoverySnapshot(at: pendingBootstrapPlan.localRoot, label: "local")
             try? await createRecoverySnapshot(at: pendingBootstrapPlan.sharedRoot, label: "icloud")
-            await prepareWorkspaceDownloads(root: pendingBootstrapPlan.sharedRoot)
-            // Before the folder is read (5.8): see `waitUntilSyncFilesAreFree`.
-            await Self.waitUntilSyncFilesAreFree(in: [pendingBootstrapPlan.sharedRoot])
-            try await resolveSharedMetadataConflictsIfNeeded(in: pendingBootstrapPlan.sharedRoot)
-
             let localInventory = try await workspaceInventory(at: pendingBootstrapPlan.localRoot)
-            let sharedInventory = try await workspaceInventory(at: pendingBootstrapPlan.sharedRoot)
+            let sharedInventory = try await readICloudsLists(in: pendingBootstrapPlan.sharedRoot, localInventory: localInventory)
 
             switch choice {
             case .mergeLibraries:
@@ -271,8 +317,7 @@ extension WorkspaceSyncService {
                     sharedInventory: sharedInventory,
                     strategy: .mergeLibraries
                 )
-                lastErrorMessage = Self.keptLocalMessage(keptLocal)
-                notePassFindings()
+                passFinished(keptLocal: keptLocal)
                 recordResolvedBootstrap(for: pendingBootstrapPlan.localInventory, sharedInventory: pendingBootstrapPlan.sharedInventory)
                 clearPendingBootstrapState()
                 return activateSharedWorkspace(root: pendingBootstrapPlan.sharedRoot, reason: "Kept both sets of iCloud libraries in iCloud Sync.")
@@ -285,292 +330,225 @@ extension WorkspaceSyncService {
                     sharedInventory: sharedInventory,
                     strategy: .useICloudWorkspace
                 )
-                lastErrorMessage = Self.keptLocalMessage(keptLocal)
-                notePassFindings()
+                passFinished(keptLocal: keptLocal)
                 recordResolvedBootstrap(for: pendingBootstrapPlan.localInventory, sharedInventory: pendingBootstrapPlan.sharedInventory)
                 clearPendingBootstrapState()
                 return activateSharedWorkspace(root: pendingBootstrapPlan.sharedRoot, reason: "Using the existing set of iCloud libraries from iCloud Sync.")
             }
         } catch {
             // The question stays on screen, and no later pass repeats the answer given.
-            lastErrorMessage = error.localizedDescription
+            passFailed(error)
             return activateLocalWorkspace(reason: "iCloud sync didn't finish. Choose again to try once more.")
         }
     }
 
     /// Brings the libraries iCloud has to a device where nothing syncs, as many as the plan has room for, oldest first.
-    /// This device's own Local Only libraries stay as they are, and nothing in iCloud changes.
+    /// This device's own Local Only libraries stay as they are, and nothing in iCloud changes. Returns what happened, to
+    /// show.
     @discardableResult
-    func connectExistingICloudLibraries() async -> Bool {
-        await withoutSyncPasses { await connectExistingICloudLibrariesNow() }
+    func connectExistingICloudLibraries() async -> String {
+        guard !isAddingLibraries else { return Self.addingMessage }
+        isAddingLibraries = true
+        defer { isAddingLibraries = false }
+        return await withoutSyncPasses { await connectExistingICloudLibrariesNow() }
     }
 
-    private func connectExistingICloudLibrariesNow() async -> Bool {
-        guard EntitlementStore.currentEffectiveTier(defaults: self.defaults).isAtLeast(.pro) else { return false }
-        let localWorkspaceRoot = OpenIntelligenceRuntimePaths.applicationSupportRoot()
+    private func connectExistingICloudLibrariesNow() async -> String {
+        guard EntitlementStore.currentEffectiveTier(defaults: self.defaults).isAtLeast(.pro) else {
+            return "iCloud Sync is part of Pro and Lifetime."
+        }
+        let localRoot = localWorkspaceRoot
+        recordSyncAttempt()
+        statusMessage = "Looking for existing iCloud libraries..."
+        lastErrorMessage = nil
 
+        let sharedRoot: URL
+        switch await iCloudFolder() {
+        case .noAccount:
+            activateLocalWorkspace(reason: "iCloud Sync is unavailable on this device.")
+            return "iCloud Sync is unavailable for the current Apple account."
+        case .noAnswer:
+            activateLocalWorkspace(reason: "Unable to reach iCloud Sync right now.")
+            return "iCloud didn't answer. Try again in a moment."
+        case .found(let url): sharedRoot = url
+        }
+
+        var before: Set<UUID> = []
         do {
-            let localInventory = try await workspaceInventory(at: localWorkspaceRoot)
-            recordSyncAttempt()
-
-            guard fileManager.ubiquityIdentityToken != nil else {
-                lastErrorMessage = "iCloud Sync is unavailable for the current Apple account."
-                return activateLocalWorkspace(reason: "iCloud Sync is unavailable on this device.")
-            }
-
-            statusMessage = "Looking for existing iCloud libraries..."
-            lastErrorMessage = nil
-
-            guard let containerURL = await Self.resolveUbiquityContainerURL() else {
-                lastErrorMessage = "The iCloud ubiquity container could not be resolved."
-                return activateLocalWorkspace(reason: "Unable to reach iCloud Sync right now.")
-            }
-
-            let sharedWorkspaceRoot = sharedWorkspaceRootURL(for: containerURL)
-            try ensureDirectory(sharedWorkspaceRoot)
-            await prepareWorkspaceDownloads(root: sharedWorkspaceRoot)
-            // Before the folder is read (5.8): see `waitUntilSyncFilesAreFree`.
-            await Self.waitUntilSyncFilesAreFree(in: [sharedWorkspaceRoot])
-            try await resolveSharedMetadataConflictsIfNeeded(in: sharedWorkspaceRoot)
-
-            let sharedInventory = try await workspaceInventory(at: sharedWorkspaceRoot)
+            let localInventory = try await workspaceInventory(at: localRoot)
+            before = Set(localInventory.containers.map(\.id))
+            let sharedInventory = try await readICloudsLists(in: sharedRoot, localInventory: localInventory)
             guard !sharedInventory.containers.isEmpty else {
-                lastErrorMessage = "No existing iCloud libraries were found for this Apple account."
-                return activateLocalWorkspace(reason: "No existing iCloud libraries were found.")
+                librariesFoundInICloud = []
+                activateLocalWorkspace(reason: "No existing iCloud libraries were found.")
+                return "No existing iCloud libraries were found for this Apple account."
             }
-
-            let unsupportedContainers = unsupportedSyncContainerNames(
-                localInventory: WorkspaceInventory(containers: [], documents: []),
-                sharedInventory: sharedInventory
-            )
-
-            guard unsupportedContainers.isEmpty else {
-                unsupportedSyncContainerNames = unsupportedContainers
-                lastErrorMessage = syncCompatibilityMessage
-                return activateLocalWorkspace(reason: "Existing iCloud libraries need the Standard Vector Store before they can be connected.")
-            }
-
-            unsupportedSyncContainerNames = []
             clearPendingBootstrapState()
 
             let keptLocal = try await synchronizeConfiguredLibraries(
-                localRoot: localWorkspaceRoot,
-                sharedRoot: sharedWorkspaceRoot,
+                localRoot: localRoot,
+                sharedRoot: sharedRoot,
                 localInventory: localInventory,
                 sharedInventory: sharedInventory,
                 // Not `.importExistingICloudLibraries`, which takes iCloud's side of everything: a library set to iCloud
                 // Sync here a moment ago would lose what only this device has.
-                strategy: .mergeLibraries
+                strategy: .mergeLibraries,
+                adding: true
             )
 
-            lastErrorMessage = Self.keptLocalMessage(keptLocal)
-            notePassFindings()
+            let (waiting, unsupported) = passFindings.withLock { ($0.indexesWaiting, $0.unsupportedInICloud) }
+            passFinished(keptLocal: keptLocal)
             librariesFoundInICloud = []
+            let added = await librariesAdded(since: before)
             guard !savedIds(Self.syncedLibraryIdsDefaultsKey).isEmpty else {
-                return activateLocalWorkspace(reason: "All libraries are local only.")
+                activateLocalWorkspace(reason: "All libraries are local only.")
+                return Self.addedMessage(added, stillDownloading: false, unsupported: unsupported)
             }
-            return activateSharedWorkspace(root: sharedWorkspaceRoot, reason: "Connected existing iCloud libraries to this device.")
+            activateSharedWorkspace(root: sharedRoot, reason: "Connected existing iCloud libraries to this device.")
+            return Self.addedMessage(added, stillDownloading: !waiting.isEmpty, unsupported: unsupported)
         } catch {
-            lastErrorMessage = error.localizedDescription
-            return activateLocalWorkspace(reason: "Could not connect existing iCloud libraries.")
+            passFailed(error)
+            // This device's lists are written first, so the libraries can be here already. The next passes fetch the rest.
+            let added = await librariesAdded(since: before)
+            guard !added.isEmpty else {
+                activateLocalWorkspace(reason: "Could not connect existing iCloud libraries.")
+                return error.localizedDescription
+            }
+            librariesFoundInICloud = []
+            defaults.set(true, forKey: Self.hasBootstrappedSharedWorkspaceDefaultsKey)
+            activateLocalWorkspace(reason: "iCloud sync didn't finish. It will try again.")
+            return Self.addedMessage(added, stillDownloading: true, unsupported: [])
         }
     }
 
+    private func librariesAdded(since before: Set<UUID>) async -> [String] {
+        guard let now = try? await workspaceInventory(at: localWorkspaceRoot) else { return [] }
+        return sortedContainers(now.containers.filter { !before.contains($0.id) }).map(\.name)
+    }
+
+    // MARK: - A deletion
+
+    /// Deletes a document from iCloud for every device.
     func deleteDocumentFromICloud(_ document: Document) async throws {
         guard isSyncEnabled else { return }
-
-        Self.isSyncWriteInProgress = true
-        defer {
-            Self.isSyncWriteInProgress = false
+        try await withICloudsLists(notDone: "The document was not deleted from iCloud.") { sharedRoot in
+            try recordDeletedDocument(document.id, sharedRoot: sharedRoot)
+            try takeDeletedOffICloudsLists(sharedRoot: sharedRoot, documents: [document.id.uuidString], libraries: [])
+            await removeFilesOfDeletedDocuments(in: sharedRoot)
         }
+        Log.info("[WorkspaceSyncService] Deleted a document from iCloud")
+    }
 
+    /// Deletes a library from iCloud for every device. Refused while one of iCloud's lists isn't here: nothing is known
+    /// then of what the library holds, or of what else the list names.
+    func deleteSharedLibrary(_ container: KnowledgeContainer) async throws {
+        guard container.syncMode == .iCloudShared else { return }
+        let localRoot = localWorkspaceRoot
+        try await withICloudsLists(notDone: "The shared library was not deleted.") { sharedRoot in
+            let deleted = try recordDeletedLibrary(container.id, localRoot: localRoot, sharedRoot: sharedRoot)
+            try takeDeletedOffICloudsLists(sharedRoot: sharedRoot, documents: [], libraries: deleted)
+            await cleanupSharedWorkspace(sharedRoot: sharedRoot, deletedContainerIDs: deleted)
+        }
+        clearPendingBootstrapState()
+        lastErrorMessage = nil
+        statusMessage = "Removed \(container.name) from iCloud Sync."
+    }
+
+    /// Runs a deletion on iCloud's folder once its lists are here, with nothing watching the folder meanwhile.
+    private func withICloudsLists(notDone: String, _ work: (URL) async throws -> Void) async throws {
+        Self.isSyncWriteInProgress = true
+        defer { Self.isSyncWriteInProgress = isReconfigureInProgress }
         recordSyncAttempt()
 
-        guard fileManager.ubiquityIdentityToken != nil else {
-            throw NSError(
-                domain: "WorkspaceSyncService",
-                code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "iCloud Sync is unavailable on this device. The document was not deleted from iCloud."]
-            )
+        func refusal(_ code: Int, _ message: String) -> NSError {
+            NSError(domain: "WorkspaceSyncService", code: code, userInfo: [NSLocalizedDescriptionKey: message])
         }
-
-        guard let containerURL = await Self.resolveUbiquityContainerURL() else {
-            throw NSError(
-                domain: "WorkspaceSyncService",
-                code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "Could not reach the iCloud workspace. The document was not deleted from iCloud."]
-            )
+        let sharedRoot: URL
+        switch await iCloudFolder() {
+        case .noAccount: throw refusal(1, "iCloud Sync is unavailable on this device. \(notDone)")
+        case .noAnswer: throw refusal(2, "Could not reach the iCloud workspace. \(notDone)")
+        case .found(let url): sharedRoot = url
         }
-
-        let sharedRoot = sharedWorkspaceRootURL(for: containerURL)
 
         let shouldResumeObservation = isUsingSharedWorkspace
-        if shouldResumeObservation {
-            stopObservingSharedWorkspace()
+        if shouldResumeObservation { stopObservingSharedWorkspace() }
+        defer { if shouldResumeObservation { startObservingSharedWorkspace(at: sharedRoot) } }
+
+        do {
+            let here = try await workspaceInventory(at: localWorkspaceRoot).containers.map(\.id)
+            try await bringICloudsLists(to: sharedRoot, here: Set(here))
+        } catch WorkspaceSyncError.listUnavailable(let list) {
+            throw refusal(3, "iCloud is still downloading its \(list). \(notDone) Try again in a moment.")
         }
+        try await work(sharedRoot)
+        recordSuccessfulSync()
+    }
 
-        defer {
-            if shouldResumeObservation {
-                startObservingSharedWorkspace(at: sharedRoot)
-            }
-        }
+    // The steps of a deletion. The record comes first, so a deletion the app was closed in is finished by the next pass
+    // of any device, and no device puts back what it names.
 
-        try ensureDirectory(sharedRoot)
-        await prepareWorkspaceDownloads(root: sharedRoot)
-        // Before the folder is read (5.8): see `waitUntilSyncFilesAreFree`.
-        await Self.waitUntilSyncFilesAreFree(in: [sharedRoot])
-        try await resolveSharedMetadataConflictsIfNeeded(in: sharedRoot)
-
-        let sharedDocumentsURL = sharedRoot.appendingPathComponent("documents_metadata.json")
-        var sharedDocuments = try Self.readJSONIfPresent([Document].self, from: sharedDocumentsURL) ?? []
-        
-        let initialCount = sharedDocuments.count
-        sharedDocuments.removeAll { $0.id == document.id }
-        
-        if sharedDocuments.count < initialCount {
-            try Self.writeJSON(sharedDocuments, to: sharedDocumentsURL)
-            
-            // Also cleanup physical file if it exists in the shared ImportedDocuments folder
-            if let relativePath = document.storageRelativePath {
-                let sharedFileURL = sharedRoot.appendingPathComponent(relativePath)
-                if fileManager.fileExists(atPath: sharedFileURL.path) {
-                    try? Self.coordinatedRemoveItem(at: sharedFileURL)
-                }
-            }
-            
-            Log.info("[WorkspaceSyncService] Deleted document from iCloud: \(document.filename)")
-            recordSuccessfulSync()
+    /// Step 1, for a document.
+    nonisolated func recordDeletedDocument(_ document: UUID, sharedRoot: URL) throws {
+        try Self.changeIds(at: sharedRoot.appendingPathComponent(Self.deletedDocumentsFileName), inICloud: true) {
+            $0.insert(document.uuidString)
         }
     }
 
-    func deleteSharedLibrary(_ container: KnowledgeContainer) async throws {
-        guard container.syncMode == .iCloudShared else { return }
-
-        Self.isSyncWriteInProgress = true
-        defer {
-            Self.isSyncWriteInProgress = false
-        }
-
-        recordSyncAttempt()
-
-        guard fileManager.ubiquityIdentityToken != nil else {
-            throw NSError(
-                domain: "WorkspaceSyncService",
-                code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "iCloud Sync is unavailable on this device. The shared library was not deleted."]
-            )
-        }
-
-        guard let containerURL = await Self.resolveUbiquityContainerURL() else {
-            throw NSError(
-                domain: "WorkspaceSyncService",
-                code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "Could not reach the iCloud workspace. The shared library was not deleted."]
-            )
-        }
-
-        let sharedRoot = sharedWorkspaceRootURL(for: containerURL)
-
-        let shouldResumeObservation = isUsingSharedWorkspace
-        if shouldResumeObservation {
-            stopObservingSharedWorkspace()
-        }
-
-        defer {
-            if shouldResumeObservation {
-                startObservingSharedWorkspace(at: sharedRoot)
+    /// Step 1, for a library. Returns every library on record as deleted.
+    nonisolated func recordDeletedLibrary(_ library: UUID, localRoot: URL, sharedRoot: URL) throws -> Set<UUID> {
+        let deletedBefore = Set(try deletedLibraries(in: sharedRoot).compactMap(UUID.init(uuidString:)))
+        let listed = try Self.readJSONIfPresent(
+            [KnowledgeContainer].self, from: sharedRoot.appendingPathComponent("containers.json")) ?? []
+        // A document that names no library is the first one's, and would be the next one's once this is on record.
+        if sortedContainers(listed.filter { !deletedBefore.contains($0.id) }).first?.id == library {
+            let documents = try Self.readJSONIfPresent(
+                [Document].self, from: sharedRoot.appendingPathComponent("documents_metadata.json")) ?? []
+            let unnamed = documents.filter { $0.containerId == nil }.map(\.id.uuidString)
+            if !unnamed.isEmpty {
+                try Self.changeIds(at: sharedRoot.appendingPathComponent(Self.deletedDocumentsFileName), inICloud: true) {
+                    $0.formUnion(unnamed)
+                }
             }
         }
-
-        try ensureDirectory(sharedRoot)
-        await prepareWorkspaceDownloads(root: sharedRoot)
-        // Before the folder is read (5.8): see `waitUntilSyncFilesAreFree`.
-        await Self.waitUntilSyncFilesAreFree(in: [sharedRoot])
-        try await resolveSharedMetadataConflictsIfNeeded(in: sharedRoot)
-
-        let sharedInventory = try await workspaceInventory(at: sharedRoot)
-        let targetContainerIDs = matchingSharedContainerIDs(for: container, in: sharedInventory.containers)
-
-        // Read before anything is changed: written without the entries it holds, it would let another device put back
-        // the libraries they name (2026-12-24).
-        let deletedContainersURL = sharedRoot.appendingPathComponent(Self.deletedLibrariesFileName)
-        await ensureItemsAvailableLocally([deletedContainersURL], timeout: 5)
-        guard let deletedBefore = try? deletedLibraries(in: sharedRoot) else {
-            throw NSError(
-                domain: "WorkspaceSyncService",
-                code: 3,
-                userInfo: [NSLocalizedDescriptionKey: "iCloud is still downloading its list of deleted libraries. The shared library was not deleted. Try again in a moment."]
-            )
+        try Self.changeIds(at: sharedRoot.appendingPathComponent(Self.deletedLibrariesFileName), inICloud: true) {
+            $0.insert(library.uuidString)
         }
-        func recordDeletion() throws -> Set<UUID> {
-            let ids = targetContainerIDs.union([container.id]).map(\.uuidString)
-            try Self.writeJSON(deletedBefore.union(ids).sorted(), to: deletedContainersURL)
-            return joinDeletedLibraries(
-                localRoot: OpenIntelligenceRuntimePaths.applicationSupportRoot(), sharedRoot: sharedRoot)
-        }
+        return joinDeletedLibraries(localRoot: localRoot, sharedRoot: sharedRoot).union([library])
+    }
 
-        guard !targetContainerIDs.isEmpty else {
-            // iCloud doesn't list it now, but another device that still has it would put it back.
-            _ = try recordDeletion()
-            lastErrorMessage = nil
-            recordSuccessfulSync()
-            return
-        }
-
-        let sharedDefaultContainerId = sortedContainers(sharedInventory.containers).first?.id
-        let remainingContainers = sortedContainers(sharedInventory.containers.filter { !targetContainerIDs.contains($0.id) })
-        let remainingDocuments = sortedDocuments(sharedInventory.documents.filter { document in
-            guard let containerId = resolvedContainerID(for: document, defaultContainerId: sharedDefaultContainerId) else {
-                return true
+    /// Step 2: which file each deleted document had goes on record, then the documents, the imports and the libraries
+    /// leave iCloud's lists. Step 3 removes the files, in `cleanupSharedWorkspace` or `removeFilesOfDeletedDocuments`.
+    nonisolated func takeDeletedOffICloudsLists(sharedRoot: URL, documents: Set<String>, libraries: Set<UUID>) throws {
+        let recorded = try Self.idsInICloud(at: sharedRoot.appendingPathComponent(Self.deletedDocumentsFileName))
+        let leaving = try recordFilesOfDeletedDocuments(
+            in: sharedRoot, documents: recorded.union(documents), libraries: libraries)
+        if !leaving.isEmpty {
+            let url = sharedRoot.appendingPathComponent("documents_metadata.json")
+            try Self.coordinatedMergeData(at: url) { existing in
+                guard let existing else { throw CocoaError(.fileReadNoSuchFile) }
+                let listed = try UnreadableList.sharedEntries(ofList: [Document].self, in: existing, of: url)
+                return try Self.sortedJSON(listed.filter { !leaving.contains($0.id) })
             }
-
-            return !targetContainerIDs.contains(containerId)
-        })
-
-        let sharedQueueURL = sharedRoot.appendingPathComponent("ingestion_queue.json")
-        let sharedQueue = try Self.readJSONIfPresent(PersistedIngestionQueueStateRecord.self, from: sharedQueueURL)
-        let remainingQueue = filterIngestionQueueExcludingContainers(
-            sharedQueue,
-            containerIDs: targetContainerIDs,
-            defaultContainerId: sharedDefaultContainerId
-        )
-
-        let sharedContainersURL = sharedRoot.appendingPathComponent("containers.json")
-        let sharedDocumentsURL = sharedRoot.appendingPathComponent("documents_metadata.json")
-
-        if remainingContainers.isEmpty {
-            try? Self.coordinatedRemoveItem(at: sharedContainersURL)
-        } else {
-            try Self.writeJSON(remainingContainers, to: sharedContainersURL)
         }
+        guard !libraries.isEmpty else { return }
 
-        if remainingDocuments.isEmpty {
-            try? Self.coordinatedRemoveItem(at: sharedDocumentsURL)
-        } else {
-            try Self.writeJSON(remainingDocuments, to: sharedDocumentsURL)
+        let queueURL = sharedRoot.appendingPathComponent("ingestion_queue.json")
+        if fileManager.fileExists(atPath: queueURL.path) {
+            try Self.coordinatedMergeData(at: queueURL) { existing in
+                guard let existing else { throw CocoaError(.fileReadNoSuchFile) }
+                let queue = try JSONDecoder().decode(PersistedIngestionQueueStateRecord.self, from: existing)
+                let rest = filterIngestionQueueExcludingContainers(queue, containerIDs: libraries, defaultContainerId: nil)
+                return try Self.sortedJSON(
+                    rest ?? PersistedIngestionQueueStateRecord(items: [], contexts: [], updatedAt: queue.updatedAt))
+            }
         }
-
-        if let remainingQueue, !remainingQueue.isEmpty {
-            try Self.writeJSON(remainingQueue, to: sharedQueueURL)
-        } else {
-            try? Self.coordinatedRemoveItem(at: sharedQueueURL)
+        let librariesURL = sharedRoot.appendingPathComponent("containers.json")
+        guard fileManager.fileExists(atPath: librariesURL.path) else { return }
+        try Self.coordinatedMergeData(at: librariesURL) { existing in
+            guard let existing else { throw CocoaError(.fileReadNoSuchFile) }
+            let listed = try UnreadableList.sharedEntries(ofList: [KnowledgeContainer].self, in: existing, of: librariesURL)
+            return try Self.sortedJSON(listed.filter { !libraries.contains($0.id) })
         }
-
-        let deletedContainerIDs = try recordDeletion()
-
-        try await cleanupSharedWorkspace(
-            sharedRoot: sharedRoot,
-            syncedContainerIDs: Set(remainingContainers.map(\.id)),
-            deletedContainerIDs: deletedContainerIDs,
-            referencedRelativePaths: Set(remainingDocuments.compactMap(\.storageRelativePath))
-        )
-
-        clearPendingBootstrapState()
-        lastErrorMessage = nil
-        statusMessage = remainingContainers.isEmpty
-            ? "All iCloud libraries were removed from iCloud Sync."
-            : "Removed \(container.name) from iCloud Sync."
-        recordSuccessfulSync()
     }
 
     nonisolated static func currentDeviceID(defaults: UserDefaults = .standard) -> String {
@@ -722,8 +700,7 @@ extension WorkspaceSyncService {
     }
 
     func configuredSyncedContainerIDs() -> Set<UUID> {
-        let localRoot = OpenIntelligenceRuntimePaths.applicationSupportRoot()
-        guard let containers = try? readWorkspaceInventorySync(at: localRoot).containers else {
+        guard let containers = try? readWorkspaceInventorySync(at: localWorkspaceRoot).containers else {
             return []
         }
 

@@ -246,83 +246,13 @@ extension WorkspaceSyncService {
     }
 
     @concurrent nonisolated func ensureSourcedDocumentsAvailableLocally(_ sourcedDocuments: [SourcedDocument]) async {
-        let urls = sourcedDocuments.compactMap { sourcedDocument in
-            resolvedDocumentSourceURL(for: sourcedDocument.document, sourceRoot: sourcedDocument.sourceRoot)
-        }
+        let urls = sourcedDocuments.compactMap { sourced in
+            sourced.document.storageRelativePath.map(sourced.sourceRoot.appendingPathComponent)
+        }.filter { ubiquitousItemExists(at: $0) }
         await ensureItemsAvailableLocally(urls)
     }
 
-    /// A pass leaves a file changed in the last 15 minutes, as its local half does: the list that names it may still be
-    /// on its way from another device. A deleted library's don't wait.
-    struct RecentFilesKept: Sendable {
-        let exceptLibraries: Set<UUID>
-    }
-
-    @concurrent nonisolated func cleanupSharedWorkspace(
-        sharedRoot: URL,
-        syncedContainerIDs: Set<UUID>,
-        deletedContainerIDs: Set<UUID>,
-        referencedRelativePaths: Set<String>,
-        recentFilesKept: RecentFilesKept? = nil
-    ) async throws {
-        // Only a library recorded as deleted loses its conversations here, never one this device just doesn't list.
-        for id in deletedContainerIDs.subtracting(syncedContainerIDs) {
-            let conversations = sharedRoot.appendingPathComponent("EvidenceThreads/\(id.uuidString)", isDirectory: true)
-            if fileManager.fileExists(atPath: conversations.path) { try? Self.coordinatedRemoveItem(at: conversations) }
-        }
-
-        let contents = try fileManager.contentsOfDirectory(
-            at: sharedRoot,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        )
-
-        for item in contents {
-            let name = item.lastPathComponent
-
-            if name == Self.importedDocumentsFolderName {
-                try await cleanupSharedImportedDocuments(
-                    at: item, referencedRelativePaths: referencedRelativePaths, sharedRoot: sharedRoot,
-                    recentFilesKept: recentFilesKept)
-                continue
-            }
-
-            if let containerId = containerIdFromArtifactName(name), !syncedContainerIDs.contains(containerId) {
-                if let recentFilesKept, !recentFilesKept.exceptLibraries.contains(containerId), changedRecently(item) {
-                    continue
-                }
-                try? Self.coordinatedRemoveItem(at: item)
-            }
-        }
-    }
-
-    @concurrent nonisolated private func cleanupSharedImportedDocuments(
-        at importedDocumentsDirectory: URL,
-        referencedRelativePaths: Set<String>,
-        sharedRoot: URL,
-        recentFilesKept: RecentFilesKept?
-    ) async throws {
-        guard fileManager.fileExists(atPath: importedDocumentsDirectory.path) else { return }
-
-        let contents = try fileManager.contentsOfDirectory(
-            at: importedDocumentsDirectory,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        )
-
-        for fileURL in contents {
-            guard let relativePath = relativePath(from: sharedRoot, to: fileURL) else { continue }
-            guard !referencedRelativePaths.contains(relativePath) else { continue }
-            if recentFilesKept != nil, changedRecently(fileURL) { continue }
-            try? Self.coordinatedRemoveItem(at: fileURL)
-        }
-    }
-
-    nonisolated private func changedRecently(_ url: URL) -> Bool {
-        Date().timeIntervalSince(modificationDate(for: url)) < 900
-    }
-
-    nonisolated private func containerIdFromArtifactName(_ name: String) -> UUID? {
+    nonisolated func containerIdFromArtifactName(_ name: String) -> UUID? {
         if name.hasPrefix("vector_database_") {
             let suffixes = ["_meta.json", "_vectors.bin", "_norms.bin", ".json"]
             let remainder = String(name.dropFirst("vector_database_".count))
@@ -452,7 +382,7 @@ extension WorkspaceSyncService {
     }
 
     @concurrent nonisolated func resolveSharedMetadataConflictsIfNeeded(in sharedRoot: URL) async throws {
-        for fileName in Self.criticalMetadataFileNames.union([Self.movedOffLibrariesFileName]) {
+        for fileName in Self.listFileNames {
             let fileURL = sharedRoot.appendingPathComponent(fileName)
             try await resolveConflictsIfNeeded(at: fileURL, sharedRoot: sharedRoot)
         }
@@ -517,6 +447,29 @@ extension WorkspaceSyncService {
             if let mergedState {
                 try Self.writeJSON(mergedState, to: url)
             }
+
+        // Two devices deleted something at once: every deletion counts. Through 5.9 one device's could be lost here, and
+        // what it named came back (found 2026-12-24).
+        case Self.deletedDocumentsFileName, Self.deletedLibrariesFileName, EvidenceThreadStore.deletedThreadsFileName:
+            let lists = conflictVersions.filter(\.hasLocalContents).compactMap { version -> [String]? in
+                guard let data = try? Data(contentsOf: version.url),
+                    let ids = try? UnreadableList.sharedEntries(ofList: [String].self, in: data, of: url)
+                else { return nil }
+                settled.append(version)
+                return ids
+            }
+            try Self.changeIds(at: url, inICloud: true) { $0.formUnion(lists.joined()) }
+
+        case Self.deletedDocumentFilesFileName:
+            var files = try deletedDocumentFiles(in: sharedRoot)
+            for version in conflictVersions where version.hasLocalContents {
+                if let data = try? Data(contentsOf: version.url),
+                    let decoded = try? UnreadableList.sharedEntries(ofList: [DeletedDocumentFile].self, in: data, of: url) {
+                    files = Self.joined(files, decoded)
+                    settled.append(version)
+                }
+            }
+            try Self.writeJSON(files, to: url)
 
         // Two devices moved a library off iCloud at once: both are on the list.
         case Self.movedOffLibrariesFileName:

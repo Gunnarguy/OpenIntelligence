@@ -19,7 +19,8 @@ final class SyncFileWaitTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         for name in [
             "containers.json", "documents_metadata.json", "deleted_documents.json", "deleted_containers.json",
-            "ingestion_queue.json", "deleted_threads.json", "vector_database_ABC.json",
+            "ingestion_queue.json", "deleted_threads.json", "withdrawn_libraries.json", "deleted_document_files.json",
+            "vector_database_ABC.json",
             "vector_database_ABC_vectors.bin", ".documents_metadata.json.icloud",
             // iCloud's conflict copies and files the pass doesn't read.
             "documents_metadata 3.json", "vector_database_ABC 2.json", "chat_history_X.json", "notes.txt",
@@ -39,8 +40,9 @@ final class SyncFileWaitTests: XCTestCase {
             Set(names),
             [
                 "containers.json", "documents_metadata.json", "deleted_documents.json", "deleted_containers.json",
-                "ingestion_queue.json", "deleted_threads.json",
+                "ingestion_queue.json", "deleted_threads.json", "withdrawn_libraries.json", "deleted_document_files.json",
             ])
+        XCTAssertEqual(Set(names), Set(WorkspaceSyncService.listFileNames), "a list a pass reads isn't waited for")
     }
 
     func testAMissingFolderWaitsForNothing() {

@@ -355,6 +355,13 @@ struct ContainerSettingsSheet: View {
                 }
             }
             .pickerStyle(.segmented)
+            .disabled(isMovingOffICloud)
+
+            if isMovingOffICloud, let library = activeContainer {
+                Text(WorkspaceSyncService.movingMessage(library.name))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
 
             Text(syncMode.shortDescription)
                 .font(.caption)
@@ -371,14 +378,17 @@ struct ContainerSettingsSheet: View {
 
             if let library = activeContainer, library.syncMode == .localOnly {
                 if workspaceSyncService.hasCopyLeftInICloud(library.id) {
+                    // The way to take it out needs iCloud Sync, so it's only said with a plan that has it.
                     Text(
-                        "Some or all of this library can still be in iCloud. To take it out, set the library to iCloud Sync, let it finish, and set it to Local Only again."
+                        hasICloudSyncAccess
+                            ? "Some or all of this library can still be in iCloud. To take it out, set the library to iCloud Sync, let it finish, and set it to Local Only again."
+                            : "Some or all of this library can still be in iCloud."
                     )
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 }
                 if !hasICloudSyncAccess, !workspaceSyncService.pausedLibraries(in: [library]).isEmpty {
-                    Text(WorkspaceSyncService.pausedMessage([library.name]))
+                    Text(workspaceSyncService.pausedExplanation([library]))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Button("Keep Local Only") {
@@ -511,6 +521,11 @@ struct ContainerSettingsSheet: View {
         reembedError =
             "Some of this library's files are still being imported or rebuilt, and they'd keep the old translation language."
             + (nothingSaved ? " Nothing was saved." : "") + " Save again when the import queue is clear."
+    }
+
+    private var isMovingOffICloud: Bool {
+        workspaceSyncService.libraryMovingOffICloud != nil
+            && workspaceSyncService.libraryMovingOffICloud?.id == activeContainer?.id
     }
 
     private func handleSave(leavingICloudConfirmed: Bool = false) {
@@ -651,11 +666,11 @@ struct ContainerSettingsSheet: View {
                         containerService.setLocalOnly(library.id)
                     }
                     // In Documents: this sheet has closed by now.
-                    workspaceSyncService.noteSync(outcome)
+                    workspaceSyncService.noteSync(
+                        .moved, [ICloudLibrary(id: library.id, name: library.name)], text: outcome)
                     _ = await workspaceSyncService.reconfigureIfNeeded()
                 }
-                containerService.reloadFromDisk()
-                ragService.reloadWorkspaceData()
+                workspaceSyncService.reload(containerService, ragService)
             }
         }
 

@@ -1558,7 +1558,7 @@ final class BackgroundTaskService: Sendable {
         // Through 5.6 this set a flag for the next launch that nothing read. The index is rebuilt
         // from the library and document records, which need no screen (5.7).
         let reindexTask = Task {
-            await SpotlightIndexService.shared.reindexFromStoredRecords(asUpdate: true)
+            await SpotlightIndexService.shared.refreshInBackground()
             VerificationJournal.record("bgtask.spotlight", Task.isCancelled ? .cancelled : .ok)
             BGTaskCompletion.complete(task, success: !Task.isCancelled)
         }

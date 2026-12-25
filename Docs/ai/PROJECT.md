@@ -100,7 +100,7 @@ These are decisions, not gaps in the roadmap.
   library, "Library 1", which is there from the start, and five documents. A sixth file fails, and
   `OIIngestResult.warnings` has a line with the reason for each file that failed. `startNewConversation(in:)` clears what
   the engine remembers of a library's conversation. The package ships its two search models uncompiled, compiles each
-  once, and keeps the result. Through 5.9 the package was missing the interoperability setting, without which its source
+  once, and keeps the result in the engine's own storage folder. Through 5.9 the package was missing the interoperability setting, without which its source
   doesn't compile, and it never compiled the models, so every import in it failed.
   `[evidence_level: code_verified, confidence: high, evidence_source: Package.swift, SDK/OpenIntelligenceEngine.swift,
   RerankerModelLocation.swift, read 2026-12-25; not built or run]`

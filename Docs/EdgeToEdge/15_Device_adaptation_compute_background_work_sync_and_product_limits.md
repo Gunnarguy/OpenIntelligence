@@ -78,7 +78,7 @@ Forty-four concepts. The power manager and the janitor: how hard the device may 
 ### Maximum-mode quota (Conditional, verified), QuotaPolicy (Core, verified), StoreKit entitlement (Core, verified)
 - **Idiot:** what your plan lets you do.
 - **Dot-connector:** libraries, documents and Maximum runs per day by tier, enforced in one place so UI and engine agree.
-- **Expert:** `QuotaPolicy.documentLimit()`, `freeMaximumModeDailyLimit`; `EntitlementStore`, `MaximumModeQuotaStore`.
+- **Expert:** `QuotaPolicy.documentLimit()`, `freeMaximumModeDailyLimit`; `EntitlementStore`, `MaximumModeQuotaStore`. From 5.9.1 `QuotaPolicy.countsAsMaximumRun` counts a run once a model has written its answer, Go Deeper included. Through 5.9 a run counted when it was sent, and Go Deeper cost none.
 
 ### Memory pressure (Core, verified) and Thermal state (Core, verified) and Query timeout (Dormant, verified) and Step cooldown (Conditional, verified)
 - **Idiot:** too hot, too full, too long, take a breath.

@@ -759,17 +759,39 @@ extension StructuredAnswer {
     /// `missing` without what the card already says (5.9.1): the lines that name a claim Fact Check lists as not found,
     /// matched as a claim is matched to its verdict, and in a refusal the reason its own text gives. `missing` itself
     /// keeps them: the SDK returns it as warnings, and its callers get no claims list.
+    ///
+    /// A line holds only the start of a long claim, so one that a claim with another verdict gives too is kept: it may be
+    /// about that one. In a refusal a gap goes only when whole lines of the text say it. Found anywhere in the text, the
+    /// gap "Payment date" went whenever the draft a refusal quotes had those words in a sentence.
     nonisolated var gapsBesideFactCheck: [String] {
         let lines = [
             Self.unsupportedClaimGap, Self.noSupportGap, Self.unresolvedCitationGap, Self.missingCitationGap,
         ]
-        let listed = Set(
-            claims.filter { $0.verificationVerdict == .unsupported }
-                .flatMap { claim in lines.map { Self.normalizeForMatch($0(claim.claim)) } })
-        let refusal = refuse ? Self.normalizeForMatch(answer) : ""
+        func named(by claims: [Claim]) -> Set<String> {
+            Set(claims.flatMap { claim in lines.map { Self.normalizeForMatch($0(claim.claim)) } })
+        }
+        let listed = named(by: claims.filter { $0.verificationVerdict == .unsupported })
+            .subtracting(named(by: claims.filter { $0.verificationVerdict != .unsupported }))
+        let said = refuse
+            ? answer.components(separatedBy: .newlines).map { Self.normalizeForMatch(Self.cleanClaimText($0)) }
+                .filter { !$0.isEmpty }
+            : []
         return missing.filter {
             let line = Self.normalizeForMatch($0)
-            return !listed.contains(line) && (line.isEmpty || !refusal.contains(line))
+            return line.isEmpty || (!listed.contains(line) && !Self.isRun(of: said, line))
+        }
+    }
+
+    /// Whether `text` is one of `lines`, or several in a row: a reason with a list in it is several.
+    nonisolated private static func isRun(of lines: [String], _ text: String) -> Bool {
+        lines.indices.contains { start in
+            var rest = text[...]
+            for line in lines[start...] {
+                guard rest.hasPrefix(line) else { return false }
+                rest = rest.dropFirst(line.count)
+                if rest.isEmpty { return true }
+            }
+            return false
         }
     }
 

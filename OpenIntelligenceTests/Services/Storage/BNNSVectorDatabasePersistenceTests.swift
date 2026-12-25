@@ -175,10 +175,11 @@ final class BNNSVectorDatabasePersistenceTests: XCTestCase {
     }
 
     /// The other way round is not repairable: with fewer vectors than the metadata lists there is
-    /// no telling which chunks lost theirs. The store loads empty, as it always did, and the
-    /// library's empty-index repair takes over. The files are left as they are: the load may be
-    /// a second store looking at files the first is in the middle of writing.
-    func testFewerVectorsThanTheMetadataListsLoadsEmptyAndLeavesTheFiles() async throws {
+    /// no telling which chunks lost theirs. Since 5.9.1 the store says it can't be read, where it
+    /// loaded empty and the app's own rebuild wrote over a list that still held every passage's
+    /// text. The files are left as they are: the load may be a second store looking at files the
+    /// first is in the middle of writing.
+    func testFewerVectorsThanTheMetadataListsIsUnreadableAndLeavesTheFiles() async throws {
         let documentId = UUID()
         let store = BNNSVectorDatabase(dimension: dimension, storageURL: storageURL)
         try await store.storeBatch(chunks: chunks(0..<3, documentId: documentId))
@@ -189,16 +190,18 @@ final class BNNSVectorDatabasePersistenceTests: XCTestCase {
         try handle.close()
 
         let reloaded = BNNSVectorDatabase(dimension: dimension, storageURL: storageURL)
-        let count = try await reloaded.count()
-        XCTAssertEqual(count, 0)
-        let found = try await reloaded.search(embedding: embedding(1), topK: 3)
-        XCTAssertTrue(found.isEmpty)
+        await assertUnreadable(reloaded)
+        do {
+            _ = try await reloaded.search(embedding: embedding(1), topK: 3)
+            XCTFail("searched files it can't read")
+        } catch VectorDatabaseError.filesUnreadable {}
         XCTAssertTrue(FileManager.default.fileExists(atPath: metaURL.path), "a load removes nothing")
         XCTAssertEqual(fileSize(vectorsURL), 2 * bytesPerVector, "a load writes nothing")
         XCTAssertEqual(try listedPassages().count, 3)
 
-        // The store that loaded empty writes all three files the first time it saves, and what
-        // was there before is gone from them.
+        // Once a Rebuild has moved them aside, the store writes three new files.
+        let moved = try await reloaded.setAsideUnreadableFiles()
+        XCTAssertTrue(moved)
         let fresh = chunks(10..<12, documentId: UUID())
         try await reloaded.storeBatch(chunks: fresh)
         try await reloaded.persist()
@@ -221,9 +224,17 @@ final class BNNSVectorDatabasePersistenceTests: XCTestCase {
         try handle.write(contentsOf: Data([1, 2, 3]))
         try handle.close()
 
-        let reloaded = BNNSVectorDatabase(dimension: dimension, storageURL: storageURL)
-        let count = try await reloaded.count()
-        XCTAssertEqual(count, 0)
+        await assertUnreadable(BNNSVectorDatabase(dimension: dimension, storageURL: storageURL))
+    }
+
+    private func assertUnreadable(
+        _ store: BNNSVectorDatabase, _ message: String = "", file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        do {
+            let count = try await store.count()
+            XCTFail("counted \(count) passages in damaged files \(message)", file: file, line: line)
+        } catch VectorDatabaseError.filesUnreadable {
+        } catch { XCTFail("\(error)", file: file, line: line) }
     }
 
     #if DEBUG
@@ -262,7 +273,7 @@ final class BNNSVectorDatabasePersistenceTests: XCTestCase {
 
     /// A delete with passages no save has written yet, ended after it wrote the vectors that
     /// stay and before the metadata. It has to leave fewer vectors than the metadata lists, so
-    /// that the next launch loads the store empty. If the delete did not write the unsaved
+    /// that the next launch sees the damage. If the delete did not write the unsaved
     /// passages out first, the files here would be five vectors and four listed passages, which
     /// a load reads as a cut-off save: four passages, each with another passage's vector.
     func testADeleteCutOffAfterItsVectorsNeverPairsAPassageWithAnotherPassagesVector() async throws {
@@ -285,9 +296,8 @@ final class BNNSVectorDatabasePersistenceTests: XCTestCase {
         XCTAssertEqual(fileSize(vectorsURL), 5 * bytesPerVector, "the vectors that stay")
         XCTAssertEqual(try listedPassages().count, 7, "every passage, the three unsaved ones included")
 
-        let afterACrash = BNNSVectorDatabase(dimension: dimension, storageURL: storageURL)
-        let count = try await afterACrash.count()
-        XCTAssertEqual(count, 0, "fewer vectors than passages: loaded empty, never mispaired")
+        await assertUnreadable(
+            BNNSVectorDatabase(dimension: dimension, storageURL: storageURL), "with fewer vectors than passages")
     }
 
     /// The same delete when the app is not ended: its last metadata write failed. The store knows

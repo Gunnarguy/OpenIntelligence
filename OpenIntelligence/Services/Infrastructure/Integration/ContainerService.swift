@@ -413,10 +413,11 @@ final class ContainerService: ObservableObject {
     }
 
     /// The rest of what this device keeps under a library's id in its defaults: the Atlas's point limit, the stored
-    /// vectors' check, and which model wrote them.
+    /// vectors' check, a rebuild for a new model that isn't finished, and which model wrote them.
     nonisolated static func forgetSettings(ofDeletedLibrary id: UUID, defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: "viz.sampleLimit.\(id.uuidString)")
         defaults.removeObject(forKey: "storedVectorModelCheck.\(id.uuidString)")
+        defaults.removeObject(forKey: RAGService.olderVectorsKey(id))
         var models = defaults.dictionary(forKey: EmbeddingModelRecord.defaultsKey) as? [String: String] ?? [:]
         if models.removeValue(forKey: id.uuidString) != nil {
             defaults.set(models, forKey: EmbeddingModelRecord.defaultsKey)

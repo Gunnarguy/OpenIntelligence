@@ -76,6 +76,8 @@ platform :ios do
       # old ones. Screenshots are deliberately not fastlane's job here.
       skip_screenshots: true,
       metadata_path: metadata_folder("ios"),
+      # Set here for submit_release too: deliver sends the release type with the text, and that lane skips the text.
+      automatic_release: true,
       precheck_include_in_app_purchases: false,
       submission_information: release_submission_information
     )

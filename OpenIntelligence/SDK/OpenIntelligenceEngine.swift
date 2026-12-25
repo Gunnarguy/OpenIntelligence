@@ -526,7 +526,7 @@ public final class OIEngine {
 
     /// Starts a new conversation in a library, whose documents stay. The next question is answered without the earlier ones.
     ///
-    /// Call it between questions: one still being answered is remembered when its answer is done.
+    /// Call it between questions: one still being answered when it's called isn't remembered.
     public func startNewConversation(in libraryID: UUID) throws {
         try requireItsFolder()
         guard findContainer(id: libraryID) != nil else {
@@ -682,7 +682,7 @@ public final class OIEngine {
             structuredAnswer: response.structuredAnswer, gatingDecision: response.metadata.gatingDecision)
         let usedNoDocuments = Self.answeredWithoutDocuments(response.metadata.gatingDecision)
         let warnings =
-            (usedNoDocuments ? ["Answered without any passage from your documents."] : [])
+            Self.noPassageWarnings(response.metadata.gatingDecision, abstained: abstained)
             + response.qualityWarnings + (response.structuredAnswer?.missing ?? [])
         let resolvedQualityMode = Self.mapQualityModeName(response.metadata.qualityModeName) ?? request.qualityMode
         let diagnostics = OIQueryDiagnostics(
@@ -736,6 +736,12 @@ public final class OIEngine {
         (gatingDecision ?? "").split(separator: ",").contains {
             $0.trimmingCharacters(in: .whitespaces) == "no_documents"
         }
+    }
+
+    /// The warning on an answer with no passage behind it. A refusal answered nothing, so it gets none.
+    static func noPassageWarnings(_ gatingDecision: String?, abstained: Bool) -> [String] {
+        answeredWithoutDocuments(gatingDecision) && !abstained
+            ? ["Answered without any passage from your documents."] : []
     }
 
     private func findContainer(id: UUID) -> KnowledgeContainer? {

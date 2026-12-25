@@ -16,6 +16,7 @@ import XCTest
 final class RoundTwoAppEngineTests: XCTestCase {
     private var engine: OIEngine!
     private var folder: URL!
+    private var folderStays = false
 
     private func newFolder() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(
@@ -31,11 +32,13 @@ final class RoundTwoAppEngineTests: XCTestCase {
 
     override func tearDown() async throws {
         engine = nil
-        try? FileManager.default.removeItem(at: folder)
+        if !folderStays { try? FileManager.default.removeItem(at: folder) }
     }
 
     /// Through 5.9 the first call after a launch said the library was empty.
     func testTheFirstCallAfterALaunchListsTheSavedDocuments() throws {
+        // Listing starts the search service, which uses the folder for seconds after its engine is gone.
+        folderStays = true
         let library = try XCTUnwrap(engine.listLibraries().first)
         let saved = Document(
             filename: "Lease.txt", fileURL: folder.appendingPathComponent("Lease.txt"), contentType: .text,
@@ -94,5 +97,15 @@ final class RoundTwoAppEngineTests: XCTestCase {
         for decision in [nil, "", "verified", "no_documents_matched"] {
             XCTAssertFalse(OIEngine.answeredWithoutDocuments(decision), decision ?? "none")
         }
+    }
+
+    /// A refusal over an empty library carries the same decision, and through the first 5.9.1 builds it was also said to
+    /// have been answered.
+    func testOnlyAnAnswerIsWarnedAboutHavingNoPassage() {
+        XCTAssertEqual(
+            OIEngine.noPassageWarnings("no_documents", abstained: false),
+            ["Answered without any passage from your documents."])
+        XCTAssertEqual(OIEngine.noPassageWarnings("no_documents", abstained: true), [])
+        XCTAssertEqual(OIEngine.noPassageWarnings("verified", abstained: false), [])
     }
 }

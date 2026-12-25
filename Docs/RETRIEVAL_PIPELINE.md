@@ -499,7 +499,7 @@ How it runs (`RAGEngine.setupReRanker`, `rerankWithCrossEncoder`):
 - **Two functions.** `ReRankerModel.mlpackage` holds two fixed-shape functions, `len256` and `len512`, that share one 76 MB weight file. Each pair runs on the shorter function that holds it. The Neural Engine runs fixed shapes (enumerated shapes were planned onto the CPU), and 887 of 897 operations are planned there. It ran the model faster than the GPU on an M3 Pro: 10.4 against 20.8 ms a pair at 256 tokens, 31.6 against 38.8 at 512. TinyBERT took 0.8 ms.
 - **Search starts on the CPU form (5.9).** A CPU-only form loads first, in 1.0 to 1.5 s a function on the M3 Pro, and serves search. The Neural Engine form loads after it in the background and takes its place (`adoptNeuralEngineForm`). If that form fails to load, the CPU form stays. See "Retrieval settings are the same on every device" below.
 - **Compiling for the Neural Engine.** The first load after an install compiles the model on the device: about 50 s on the M3 Pro and 45.5 s on an iPhone 16 Pro Max (the journal's `reranker.load`, 2026-11-09), then 0.2 to 1.5 s from Core ML's cache. In 5.8 a question asked meanwhile waited for it, and `RerankerSetupCard` said so on every tab. In 5.9 the card shows only when the CPU form's load runs past three seconds.
-- **One fixed path.** Core ML finds the compiled form by the model's location, so since 2026-11-12 the model loads from a copy at one path in Application Support (`RerankerModelLocation`, `Models/ReRankerModel-<fingerprint>.mlmodelc`, excluded from backup). Before that the phone compiled again on most launches (about 30 loads of 20 to 130 s from 2026-11-09 to 12, most with no install between) and kept 202 compiled copies, 1.47 GB. A copy loads with identical scores (20 of 20 outputs equal, M3 Pro), and `reranker.load` records `fixedPath`.
+- **One fixed path.** Core ML finds the compiled form by the model's location, so since 2026-11-12 the model loads from a copy at one path in Application Support (`RerankerModelLocation`, `Models/ReRankerModel-<fingerprint>.mlmodelc`, excluded from backup). That path is the app's. An app that hosts the engine package keeps the compiled models in the engine's own storage folder instead (5.9.1). Before that the phone compiled again on most launches (about 30 loads of 20 to 130 s from 2026-11-09 to 12, most with no install between) and kept 202 compiled copies, 1.47 GB. A copy loads with identical scores (20 of 20 outputs equal, M3 Pro), and `reranker.load` records `fixedPath`.
 - **When it loads.** `RerankerWarmup` starts the load four seconds after a launch into the foreground. A load that fails is tried again by the next search, up to three tries a launch (`retryRerankerIfItFailed`).
 - **Inside the app** (`DeepThinkRetrievalGoldenTests`, iOS 27 Simulator, 71 documents, 7,078 passages, one pass under the Simulator's window, scored by the question's expected document with `BenchmarkRuns/2026-11-09-reranker-swap/scripts/score_golden.py`), TinyBERT before and Granite after:
     - Deep Think at 15 passages, 92 questions: the expected document came first for 28.3% before and 33.7% after, in the top 5 for 48.9% and 50.0%, MRR 0.372 and 0.413 (23 better, 19 worse, p=0.64).
@@ -666,9 +666,9 @@ Deep Think and Maximum first search with the phrasings the model planned, and th
 
 ## Languages written without spaces (added 2026-12-25, for 5.9.1)
 
-The keyword index cuts text into words at spaces and punctuation. Chinese, Japanese, Thai, Lao, Khmer and Burmese are written without spaces, so through 5.9 a whole clause was one word in the index, and a search for a word inside it found nothing. The search by meaning wasn't affected. From 5.9.1 their text goes into the index with an invisible mark (U+2063) between the letters, and a word of a question is looked up as its letters in a row (`KeywordText`). Other text goes in as it did before, byte for byte, and passages shown to the person never carry the marks. An index written by an older version is rewritten once from the text it already holds. No file is read again.
+The keyword index cuts text into words at spaces and punctuation. Chinese, Japanese, Thai, Lao, Khmer and Burmese are written without spaces, so through 5.9 a whole clause was one word in the index, and a search for a word inside it found nothing. The search by meaning wasn't affected. From 5.9.1 their text goes into the index with an invisible mark (U+2063) between the letters, and a word of a question is looked up as its letters in a row (`KeywordText`). Other text goes in as it did before, byte for byte, apart from the formulas described below, and passages shown to the person never carry the marks. An index written by an older version is rewritten once from the text it already holds. No file is read again.
 
-How often the right passage came first, with 20 questions a language on one license text each, using the keyword index alone:
+How often the right passage came first, on license texts with the keyword index alone (20 questions a language, 15 for Korean and 10 for German):
 
 | Language | 5.9 | 5.9.1 |
 |---|---|---|
@@ -676,8 +676,18 @@ How often the right passage came first, with 20 questions a language on one lice
 | Chinese | 0 of 20 | 17 of 20 |
 | Thai | 3 of 20 | 17 of 20 |
 | English | 19 of 20 | 19 of 20 |
+| German | 3 of 10 | 4 of 10 |
+| Korean | 8 of 15 | 8 of 15 |
 
-`[evidence_level: measured, confidence: medium, evidence_source: a small program on a Mac built from the app's own search files, 2026-12-24; not the app, not a device, and not whole answers]`
+`[evidence_level: measured, confidence: medium, evidence_source: a small program on a Mac built from the app's own search files, 2026-12-25; not the app, not a device, and not whole answers]`
+
+**Small digits.** Since 5.8 an import writes CO₂ as `CO_2`, m² as `m^2` and 10³ as `10^3` (`OCRConfiguration.markingScriptsAndFractions`). The keyword index cuts there, so in 5.8 and 5.9 a search for CO2 or CO₂ didn't find a document's CO₂. Now each row with such a word also holds it in small digits, after the end of its text, where no reader or snippet shows it (`KeywordText.indexed`). CO2, CO₂ and CO_2 find each other, whichever is typed and whichever is stored. Libraries from 5.9 get the added words in the same single pass that splits text without spaces.
+
+What stays apart: 10³ and `10^3` are the same, and neither is 103. A name such as `report_2` or `IMG_2034` isn't a formula, so it's looked up as before. A footnote's mark, stored as `patients^2`, isn't the number 2 of a question. A formula is told from a name by what comes before the "_": one or two letters, a closing bracket, or the symbols of elements, as in HCO₃. So `id_2` counts as a formula and `step_2` doesn't.
+
+Ranking, snippets and excerpts outside the index read a passage by the same rule (`KeywordText.plainDigits`, `SearchedText` and `place(of:in:)`). `[evidence_level: test_verified, confidence: high, evidence_source: Night591KeywordTextTests and Night591ScopedWordsTests, on a Mac, 2026-12-25; the excerpts and the ranking in RAGService and RAGEngine are type-checked only]`
+
+**One set of tables for every library.** Word counts and lengths are taken over all libraries together, so a document in one library shifts the order in another a little. In the 20 English questions above, one Japanese document of the same size in another library left the first passage the same in all 20, and the first ten shared 94.5% of their passages. A German document left 97.0% and a Chinese one 96.0%. With twenty such documents it's 91.5% to 93.0%, and still the same first passage in all 20. `[evidence_level: measured, confidence: medium, evidence_source: the same program on a Mac, 2026-12-25]`
 
 ## Corrections
 

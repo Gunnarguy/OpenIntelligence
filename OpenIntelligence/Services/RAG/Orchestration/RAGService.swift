@@ -61,14 +61,20 @@ class RAGService: ObservableObject {
     @MainActor var bringAppForwardForConsent: (@Sendable () async throws -> Void)?
     /// Set when a consent sheet was given up because no window showed it (`CloudConsentRelay`).
     @MainActor var consentRequestWentUnseen = false
-    /// Set on the engine an action builds for its question (`AskActionRunner`): its consent requests
+    /// Set on an engine made for one action, in the step that makes it (`AskActionRunner`,
+    /// `IntentSupport.engineForOneAction`). Its consent requests
     /// go to `CloudConsentRelay`, which the app's root view shows, because no chat shows this engine.
+    /// It also does only what the action asked (5.9.1): it doesn't take the app's place, read the saved
+    /// imports back, start a rebuild or clear a store. An action that adds a file leaves its engine unmarked.
     /// Through the first 5.7 builds the relay was chosen by `activePresentedInstance !== self`, and that
     /// weak pointer can be nil or another window's engine, which sent a chat's own request to the relay
     /// and left an action's with nothing to show it.
     @MainActor var asksThroughRelay = false
-    /// True on the engine the app's window shows (`ContentView`). `activePresentedInstance` is not that: an
-    /// engine an action builds with the app closed registers there too, when nothing holds the place (5.7).
+    /// What an engine made for one action found when it compared a library's vectors with the live model's
+    /// (`vectorsMatchLiveModel`), so the searches of its one question don't compare them again (5.9.1).
+    @MainActor var vectorsFoundToMatch: [UUID: Bool] = [:]
+    /// True on the app's own engine, which `AppServices` makes and its windows show. `activePresentedInstance` is not
+    /// that: with the app closed, the engine of an action that adds a file registers there too (5.7).
     @MainActor var isTheAppsEngine = false
     /// Set once a sheet for this engine went unseen: its later steps go on without Private Cloud
     /// Compute instead of bringing the app forward and waiting again. An action's engine serves one
@@ -844,11 +850,22 @@ class RAGService: ObservableObject {
     @MainActor var pendingReembedContainerIds: Set<UUID> = []
     /// Libraries being rebuilt because their embedding model changed (5.8): their passages are kept and only
     /// re-embedded, whatever chunking settings each document was imported with (`reembedDocuments`).
-    @MainActor var modelChangeRebuildContainerIds: Set<UUID> = []
+    @MainActor var modelChangeRebuildContainerIds: Set<UUID> = [] {
+        didSet { RAGService.keepOlderVectorNotes(from: oldValue, to: modelChangeRebuildContainerIds) }
+    }
     /// Granite libraries whose stored vectors the model check found another model's this launch, until a check finds
     /// them the live model's (5.8, `storedVectorsAreAnotherModels`); Gate E declines to judge their answers
     /// (`passageVectorsMayBeAnotherModels`).
-    @MainActor var librariesWithAnotherModelsVectors: Set<UUID> = []
+    @MainActor var librariesWithAnotherModelsVectors: Set<UUID> = [] {
+        didSet { RAGService.keepOlderVectorNotes(from: oldValue, to: librariesWithAnotherModelsVectors) }
+    }
+    /// Keeps the two sets above past the app's end, for an action that is asked before the app has repaired the library
+    /// (5.9.1, `someVectorsAreAnotherModels`).
+    private static func keepOlderVectorNotes(from old: Set<UUID>, to new: Set<UUID>) {
+        for library in new.subtracting(old) { UserDefaults.standard.set(true, forKey: olderVectorsKey(library)) }
+        for library in old.subtracting(new) { UserDefaults.standard.removeObject(forKey: olderVectorsKey(library)) }
+    }
+    nonisolated static func olderVectorsKey(_ library: UUID) -> String { "olderModelVectors.\(library.uuidString)" }
     @MainActor var pendingReembedTask: Task<Void, Never>?
     /// When true, suppress automatic reembed kicks (used during onboarding batch import)
     @MainActor var suppressReembedKicks: Bool = false
@@ -883,6 +900,9 @@ class RAGService: ObservableObject {
         let providerId: String
         let dimension: Int
         let service: EmbeddingService
+        /// The library's vectors came from another model, or have another size, so a search by meaning finds passages at
+        /// random or fails. An action stops here (`outdatedIndexReason`, 5.9.1).
+        var vectorsAreAnotherModels = false
     }
 
     struct EmbeddingDiagnosticsSnapshot: Identifiable, Sendable {
@@ -1106,7 +1126,9 @@ class RAGService: ObservableObject {
         loadDocumentsFromDisk()
 
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            // An engine made for one action does none of this. Through 5.9 a question from Siri or Shortcuts with the app
+            // closed read the saved imports too, and started the rebuilds among them (2026-12-24).
+            guard let self, !self.asksThroughRelay else { return }
             // Only the engine that holds the app's place runs its imports. Through 5.9 each question from Siri or
             // Shortcuts, on an engine of its own (`AskActionRunner`), took over the background import runner, and later
             // imports stopped going on once the app was left (found 2026-12-24).
@@ -1121,9 +1143,6 @@ class RAGService: ObservableObject {
                     self?.handleContinuedIngestionExpiration(backgroundTimeRanOut: true)
                 }
             )
-            // What an earlier run left waits for the app's own engine (`AppServices`). Through 5.9 a question from Siri or
-            // Shortcuts with the app closed read the saved imports too, and started the rebuilds among them (2026-12-24).
-            guard !self.asksThroughRelay else { return }
             IngestionRuntimeBridge.shared.restoreLiveActivityIfNeeded()
             await self.restorePersistedIngestionQueueIfNeeded()
         }
@@ -1251,9 +1270,10 @@ class RAGService: ObservableObject {
                     // Restore transcript for the new container
                     self.restoreSessionTranscript(for: newContainerId)
 
-                    // Check the library can actually answer before the user asks.
+                    // Check the library can actually answer before the user asks. Not on one action's engine (5.9.1).
                     Task { @MainActor [weak self] in
-                        await self?.evaluateSemanticIndexHealth(for: newContainerId)
+                        guard let self, !self.asksThroughRelay else { return }
+                        await self.evaluateSemanticIndexHealth(for: newContainerId)
                     }
 
                     // Update tracking

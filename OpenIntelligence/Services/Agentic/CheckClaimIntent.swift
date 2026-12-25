@@ -43,7 +43,10 @@ struct CheckClaimIntent: AppIntent {
             }
             Log.info("[Shortcuts] Check a Claim invoked (claimChars=\(wanted.count))", category: .pipeline)
 
-            let engine = await MainActor.run { IntentSupport.engine() }
+            let engine = await MainActor.run { IntentSupport.engineForOneAction() }
+            try await IntentSupport.waitForDocuments(of: engine)
+            // A shortcut can branch on "Not found", so a library that can't be searched yet stops the action instead.
+            if let reason = await engine.reasonNotToSearch(again: "check") { throw OIIntentError(reason) }
             let chunks: [RetrievedChunk]
             do {
                 chunks = Array(try await engine.searchDocumentsRaw(query: wanted, topK: 6).prefix(6))

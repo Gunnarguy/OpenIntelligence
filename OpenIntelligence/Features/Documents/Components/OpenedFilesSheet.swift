@@ -13,7 +13,8 @@ import SwiftUI
 /// once. The system's document browser (`DocumentGroup`) was not used: it would make a document
 /// window part of the app's launch, for a file the person may not keep. The library the files go to
 /// is chosen here, with the same chips the Documents screen uses, and starts on the open library.
-/// Files the app was closed on before either was tapped are shown here again at its next launch (5.9.1).
+/// Files the app was closed on before either was tapped are shown here again at its next launch (5.9.1), and so are those
+/// whose import failed, with the reason. A review that is cancelled comes back here, so each file is added or refused.
 struct OpenedFilesSheet: View {
     let files: [URL]
     let libraries: [KnowledgeContainer]
@@ -59,6 +60,7 @@ struct OpenedFilesSheet: View {
     var body: some View {
         NavigationStack {
             let earlier = Set(files.filter { ImportedFileStaging.isFromAnEarlierRun($0) })
+            let unreadable = Set(DocumentImportReview(urls: files).unreadable)
             List {
                 Section {
                     ForEach(files, id: \.self) { file in
@@ -79,9 +81,15 @@ struct OpenedFilesSheet: View {
                                     Text(
                                         Self.detail(
                                             of: file,
-                                            openedEarlier: earlier.count < files.count && earlier.contains(file)))
+                                            openedEarlier: earlier.count < files.count && earlier.contains(file),
+                                            unreadable: unreadable.contains(file)))
                                         .font(.caption)
                                         .foregroundStyle(DSColors.secondaryText)
+                                    if let failure = ImportedFileStaging.failure(of: file) {
+                                        Text("Its import failed: \(failure)")
+                                            .font(.caption)
+                                            .foregroundStyle(DSColors.secondaryText)
+                                    }
                                 }
                                 Spacer(minLength: 0)
                                 Image(systemName: "eye")
@@ -92,7 +100,9 @@ struct OpenedFilesSheet: View {
                         .accessibilityHint("Shows the file without adding it")
                     }
                 } footer: {
-                    Text(Self.footer(files: files.count, openedEarlier: earlier.count))
+                    Text(
+                        Self.footer(
+                            files: files.count, openedEarlier: earlier.count, unreadable: unreadable.count))
                 }
 
                 if libraries.count > 1 {
@@ -136,6 +146,7 @@ struct OpenedFilesSheet: View {
                         onAdd(libraryId)
                     }
                         .fontWeight(.semibold)
+                        .disabled(unreadable.count == files.count)
                 }
             }
         }
@@ -150,26 +161,40 @@ struct OpenedFilesSheet: View {
     }
 
     /// - Parameter openedEarlier: how many of the files an earlier run left.
-    nonisolated static func footer(files: Int, openedEarlier: Int) -> String {
-        let usual = "Tap a file to look at it. Nothing is added until you add it."
-        let which: String
-        switch openedEarlier {
-        case 0: return usual
-        case files: which = files == 1 ? "this file" : "these files"
-        default: which = "\(openedEarlier) of these files"
+    /// - Parameter unreadable: how many are of a kind the app can't import.
+    nonisolated static func footer(files: Int, openedEarlier: Int, unreadable: Int = 0) -> String {
+        var parts: [String] = []
+        if openedEarlier > 0 {
+            let which =
+                openedEarlier < files ? "\(openedEarlier) of these files" : files == 1 ? "this file" : "these files"
+            parts.append("You opened \(which) earlier and \(openedEarlier == 1 ? "it wasn't" : "they weren't") added.")
         }
-        return "You opened \(which) earlier and \(openedEarlier == 1 ? "it wasn't" : "they weren't") added. \(usual)"
+        parts.append("Tap a file to look at it.")
+        if unreadable == files {
+            parts.append(
+                files == 1
+                    ? "This kind of file can't be imported. Convert it to another kind and open that instead."
+                    : "These kinds of files can't be imported. Convert them to another kind and open those instead.")
+        } else {
+            parts.append("Nothing is added until you add it.")
+            if unreadable > 0 {
+                parts.append(
+                    "\(unreadable) of these files can't be imported as \(unreadable == 1 ? "it is" : "they are").")
+            }
+        }
+        return parts.joined(separator: " ")
     }
 
     /// The file's kind and size, read from the copy: "PDF, 2.4 MB". Among files opened just now, one an earlier run left
-    /// says so.
-    nonisolated static func detail(of file: URL, openedEarlier: Bool = false) -> String {
+    /// says so, and so does one of a kind the app can't import.
+    nonisolated static func detail(of file: URL, openedEarlier: Bool = false, unreadable: Bool = false) -> String {
         let values = try? file.resourceValues(forKeys: [.localizedTypeDescriptionKey, .fileSizeKey])
         var parts = [values?.localizedTypeDescription ?? file.pathExtension.uppercased()]
         if let size = values?.fileSize {
             parts.append(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
         }
         if openedEarlier { parts.append("opened earlier") }
+        if unreadable { parts.append("can't be imported as it is") }
         return parts.joined(separator: ", ")
     }
 

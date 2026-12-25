@@ -88,26 +88,6 @@
       "status": "verified"
     },
     {
-      "id": "notes-measured-in-simulator",
-      "claim": "in the iOS 27 Simulator",
-      "files": [
-        "fastlane/metadata/en-US/release_notes.txt",
-        "fastlane/metadata-ios/en-US/release_notes.txt"
-      ],
-      "kind": "measured",
-      "evidence": [
-        {
-          "path": "Docs/USER_CHANGELOG.md",
-          "contains": "One run each, in the iOS 27 Simulator with Apple's model."
-        },
-        {
-          "path": "BenchmarkRuns/LEDGER.md",
-          "contains": "`bash scripts/bench_answer_modes.sh standard deepThink maximum`, iOS 27 Simulator, Apple's model,"
-        }
-      ],
-      "status": "verified"
-    },
-    {
       "id": "limit-free-documents",
       "claim": "Free: 5 documents",
       "files": [
@@ -260,178 +240,6 @@
       "status": "verified"
     },
     {
-      "id": "notes59-20-questions",
-      "claim": "I asked 20 test questions twice in each mode",
-      "files": [
-        "fastlane/metadata/en-US/release_notes.txt",
-        "fastlane/metadata-ios/en-US/release_notes.txt"
-      ],
-      "kind": "count",
-      "evidence": [
-        {
-          "path": "BenchmarkRuns/LEDGER.md",
-          "contains": "one 20-question"
-        }
-      ],
-      "status": "verified"
-    },
-    {
-      "id": "notes59-standard",
-      "claim": "Standard went from 95% right (38 of 40) to 98% (39 of 40)",
-      "files": [
-        "fastlane/metadata/en-US/release_notes.txt",
-        "fastlane/metadata-ios/en-US/release_notes.txt"
-      ],
-      "kind": "measured",
-      "evidence": [
-        {
-          "path": "BenchmarkRuns/LEDGER.md",
-          "contains": "| Standard | 20, 18 |"
-        },
-        {
-          "path": "BenchmarkRuns/LEDGER.md",
-          "contains": "| Final, Standard | 20, 19"
-        }
-      ],
-      "derivation": "38/40 = 95.0%; 39/40 = 97.5%",
-      "status": "verified"
-    },
-    {
-      "id": "notes59-deep-think",
-      "claim": "Deep Think from 88% (35 of 40) to 100% (40 of 40)",
-      "files": [
-        "fastlane/metadata/en-US/release_notes.txt",
-        "fastlane/metadata-ios/en-US/release_notes.txt"
-      ],
-      "kind": "measured",
-      "evidence": [
-        {
-          "path": "BenchmarkRuns/LEDGER.md",
-          "contains": "| Deep Think | 18, 17 |"
-        },
-        {
-          "path": "BenchmarkRuns/LEDGER.md",
-          "contains": "| Final, Deep Think | 20, 20 |"
-        }
-      ],
-      "derivation": "35/40 = 87.5%",
-      "status": "verified"
-    },
-    {
-      "id": "notes59-maximum",
-      "claim": "Maximum got 95% (38 of 40), and it was 100% (40 of 40) before",
-      "files": [
-        "fastlane/metadata/en-US/release_notes.txt",
-        "fastlane/metadata-ios/en-US/release_notes.txt"
-      ],
-      "kind": "measured",
-      "evidence": [
-        {
-          "path": "BenchmarkRuns/LEDGER.md",
-          "contains": "| Final, Maximum | 20, 18"
-        },
-        {
-          "path": "BenchmarkRuns/LEDGER.md",
-          "contains": "| Maximum | 20, 20 |"
-        }
-      ],
-      "derivation": "38/40 = 95.0%",
-      "status": "verified"
-    },
-    {
-      "id": "notes59-one-set",
-      "claim": "That's one set of 20 questions",
-      "files": [
-        "fastlane/metadata/en-US/release_notes.txt",
-        "fastlane/metadata-ios/en-US/release_notes.txt"
-      ],
-      "kind": "count",
-      "evidence": [
-        {
-          "path": "BenchmarkRuns/LEDGER.md",
-          "contains": "one 20-question"
-        }
-      ],
-      "status": "verified"
-    },
-    {
-      "id": "notes59-memory-kept",
-      "claim": "Standard went from 90% right (36 of 40) to 100% (40 of 40)",
-      "files": [
-        "fastlane/metadata/en-US/release_notes.txt",
-        "fastlane/metadata-ios/en-US/release_notes.txt"
-      ],
-      "kind": "measured",
-      "evidence": [
-        {
-          "path": "BenchmarkRuns/LEDGER.md",
-          "contains": "| Standard, memory kept | before | 18, 18 |"
-        },
-        {
-          "path": "BenchmarkRuns/LEDGER.md",
-          "contains": "| Final, Standard, memory kept | 20, 20 |"
-        }
-      ],
-      "derivation": "36/40 = 90.0%",
-      "status": "verified"
-    },
-    {
-      "id": "notes59-warranty",
-      "claim": "22% of tries (4 of 18)",
-      "files": [
-        "fastlane/metadata/en-US/release_notes.txt",
-        "fastlane/metadata-ios/en-US/release_notes.txt"
-      ],
-      "kind": "measured",
-      "evidence": [
-        {
-          "path": "BenchmarkRuns/LEDGER.md",
-          "contains": "in 4 of 18 asks on 2026-11-21 and 22"
-        }
-      ],
-      "status": "verified",
-      "derivation": "4/18 = 22.2%"
-    },
-    {
-      "id": "notes59-instruction",
-      "claim": "4% of answers did (13 of 360)",
-      "files": [
-        "fastlane/metadata/en-US/release_notes.txt",
-        "fastlane/metadata-ios/en-US/release_notes.txt"
-      ],
-      "kind": "measured",
-      "evidence": [
-        {
-          "path": "Docs/ai/plans/consistent-answers.md",
-          "contains": "13 of 360 Deep Think answers begin with the instruction's own words"
-        }
-      ],
-      "status": "verified",
-      "derivation": "13/360 = 3.6%"
-    },
-    {
-      "id": "notes59-table-checks",
-      "claim": "79% of 174 table checks on my eight test papers (137), up from 75% (131)",
-      "files": [
-        "fastlane/metadata/en-US/release_notes.txt",
-        "fastlane/metadata-ios/en-US/release_notes.txt"
-      ],
-      "kind": "measured",
-      "evidence": [
-        {
-          "path": "BenchmarkRuns/LEDGER.md",
-          "contains": "| Table checks, 174 | 131 | 137 |"
-        },
-        {
-          "path": "BenchmarkRuns/LEDGER.md",
-          "contains": "checks 137, Table 7 8 of 8"
-        }
-      ],
-      "derivation": "137/174 = 78.7%",
-      "status": "verified",
-      "note": "131/174 = 75.3%."
-    },
-    {
       "id": "highlight-89-description",
       "claim": "89% of cited passages highlighted over most of their length in 5.8, across 44 PDFs on a Mac, up from 58%",
       "files": [
@@ -511,8 +319,29 @@
       "status": "verified"
     },
     {
-      "id": "manual-right-page-notes",
-      "claim": "On a 246-page manual with the same instructions in about 15 languages, \"What page is cleaning on?\" named the wrong page, and now Standard and Deep Think both name page 16, the English cleaning section",
+      "id": "notes591-actions-unlocked",
+      "claim": "14 Siri and Shortcuts actions need your",
+      "files": [
+        "fastlane/metadata/en-US/release_notes.txt",
+        "fastlane/metadata-ios/en-US/release_notes.txt"
+      ],
+      "kind": "count",
+      "evidence": [
+        {
+          "path": "OpenIntelligenceTests/Services/Agentic/Night591ActionTests.swift",
+          "contains": "for (name, policy) in policies { XCTAssertEqual(policy, .requiresAuthentication, name) }"
+        },
+        {
+          "path": "OpenIntelligenceTests/Services/Agentic/Night591ActionTests.swift",
+          "contains": "XCTAssertEqual(ExportConversationIntent.authenticationPolicy, .requiresAuthentication)"
+        }
+      ],
+      "note": "Thirteen actions in the first list and Export Conversation in the second. The source has 14 lines that set authenticationPolicy to requiresAuthentication, counted 2026-12-25, and v5.9.0 has none. Not tried on a locked device.",
+      "status": "verified"
+    },
+    {
+      "id": "notes591-languages-without-spaces",
+      "claim": "I asked 20 questions in each about a license text, with keyword search alone, on a Mac.  The right passage came first for 18, 17 and 17 of them, where 5.9 got 0, 0 and 3",
       "files": [
         "fastlane/metadata/en-US/release_notes.txt",
         "fastlane/metadata-ios/en-US/release_notes.txt"
@@ -520,19 +349,55 @@
       "kind": "measured",
       "evidence": [
         {
-          "path": "Docs/ai/plans/multilingual-manual-import.md",
-          "contains": "a 246-page manual holding the"
+          "path": "Docs/RETRIEVAL_PIPELINE.md",
+          "contains": "| Japanese | 0 of 20 | 18 of 20 |"
         },
         {
-          "path": "Docs/ai/plans/multilingual-manual-import.md",
-          "contains": "same booklet in about 15 languages"
+          "path": "Docs/RETRIEVAL_PIPELINE.md",
+          "contains": "| Chinese | 0 of 20 | 17 of 20 |"
         },
         {
-          "path": "Docs/ai/plans/multilingual-manual-import.md",
-          "contains": "gets page 16 in Standard and pages 16 and 17 in Deep Think"
+          "path": "Docs/RETRIEVAL_PIPELINE.md",
+          "contains": "| Thai | 3 of 20 | 17 of 20 |"
+        },
+        {
+          "path": "Docs/RETRIEVAL_PIPELINE.md",
+          "contains": "a small program on a Mac built from the app's own search files, 2026-12-25; not the app, not a device, and not whole answers"
         }
       ],
-      "note": "Before: page 98 (empty) in Standard and 244 (symbols glossary) in Deep Think on his iPhone (9c50ff59's code), no page in either mode in the iOS 27 Simulator. After: ed0be306 in the iOS 27 Simulator; his iPhone check after re-import is still open. The manual is not named in public copy.",
+      "note": "The keyword index alone, one license text a language. The numbers follow the order in the sentence before them: Japanese, Chinese, Thai. English stayed at 19 of 20, German went from 3 to 4 of 10, Korean stayed at 8 of 15.",
+      "status": "verified"
+    },
+    {
+      "id": "notes591-illustrate-mac",
+      "claim": "Illustrate asks first on macOS 27",
+      "files": [
+        "fastlane/metadata/en-US/release_notes.txt"
+      ],
+      "kind": "requirement",
+      "evidence": [
+        {
+          "path": "OpenIntelligence/Services/Infrastructure/Integration/ImagePlaygroundService.swift",
+          "contains": "if #available(iOS 27.0, macOS 27.0, visionOS 27.0, *) { return true }"
+        }
+      ],
+      "note": "On version 26 the picture is made on the device and nothing is asked.",
+      "status": "verified"
+    },
+    {
+      "id": "notes591-illustrate-ios",
+      "claim": "Illustrate asks first on iOS and iPadOS 27",
+      "files": [
+        "fastlane/metadata-ios/en-US/release_notes.txt"
+      ],
+      "kind": "requirement",
+      "evidence": [
+        {
+          "path": "OpenIntelligence/Services/Infrastructure/Integration/ImagePlaygroundService.swift",
+          "contains": "if #available(iOS 27.0, macOS 27.0, visionOS 27.0, *) { return true }"
+        }
+      ],
+      "note": "On version 26 the picture is made on the device and nothing is asked.",
       "status": "verified"
     }
   ]

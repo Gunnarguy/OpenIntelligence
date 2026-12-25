@@ -799,6 +799,18 @@ extension RAGService {
 
             // Nothing was found, so there is no answer for the checks below to read.
             if result.foundNothing {
+                // A greeting gets the chat reply Standard gives it (`handleNoRetrievedPassages`), and not a refusal.
+                let allowsChat =
+                    runtimeContext.reliabilityModeEnabled || settingsStore?.developerRAGTuningEnabled == true
+                if Self.mayAnswerWithoutPassages(question, allowUngroundedFallback: allowsChat) {
+                    let reply = try await generateDirectChatResponse(
+                        question: question, ragQuery: RAGQuery(query: question),
+                        inferenceConfig: runtimeContext.inferenceConfig, pipelineStartTime: startTime,
+                        retrievalTime: 0,
+                        fallbackNote: "No relevant document context found; replied without RAG context.")
+                    return await finalizeResponse(
+                        query: question, containerId: containerId, containerName: selectedContainerName, response: reply)
+                }
                 return await nothingFoundResponse(
                     to: question, run: result, totalTime: totalTime,
                     qualityModeName: isUnlimitedMode ? "Maximum" : "Deep Think",

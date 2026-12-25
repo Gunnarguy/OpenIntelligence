@@ -244,7 +244,7 @@ enum EvidenceScoringPolicyService {
         structureType: String?,
         baseScore: Float
     ) -> Float {
-        let lowercased = content.lowercased()
+        let lowercased = KeywordText.plainDigits(content).lowercased()
         let matchingTerms = queryTerms.filter { lowercased.contains($0) }
         guard !matchingTerms.isEmpty else { return 0 }
 
@@ -393,7 +393,7 @@ enum EvidenceScoringPolicyService {
 
     /// Lowercased alphanumeric tokens, for whole-word keyword credit.
     nonisolated static func evidenceTokens(in text: String) -> [String] {
-        text.lowercased()
+        KeywordText.plainDigits(text, footnotes: false).lowercased()
             .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
             .map(String.init)
     }

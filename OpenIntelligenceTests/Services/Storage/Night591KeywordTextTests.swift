@@ -4,7 +4,8 @@
 //
 //  The keyword index cuts text into words at spaces, so through 5.9 a clause of Chinese, Japanese or Thai was one word
 //  and a question about it found nothing. A formula written CO₂ was a different word from CO2. Every sentence here was
-//  written for these tests. Rows are stored under ids of their own and removed after.
+//  written for these tests. Each test has a database in a temporary folder, because on a Mac the app's own index is the
+//  owner's library.
 //
 
 import SQLite3
@@ -14,20 +15,18 @@ import XCTest
 
 @MainActor
 final class Night591KeywordTextTests: XCTestCase {
-    private let index = SQLiteFullTextService.shared
+    private let folder = FileManager.default.temporaryDirectory
+        .appendingPathComponent("Night591KeywordText-\(UUID().uuidString)", isDirectory: true)
+    private lazy var index = SQLiteFullTextService(folder: folder, columnPause: .zero)
     private let library = UUID()
-    private var documents: [UUID] = []
 
     override func tearDown() async throws {
-        for document in documents {
-            await index.delete(for: document)
-            await index.deleteChunks(for: document)
-        }
+        await index.shutdown()
+        try? FileManager.default.removeItem(at: folder)
     }
 
     private func store(_ passages: [String], title: String? = nil) async -> UUID {
         let document = UUID()
-        documents.append(document)
         await index.store(text: passages.joined(separator: "\n\n"), for: document, containerId: library)
         await index.storePages(
             pages: passages.enumerated().map { (pageNumber: $0.offset + 1, content: $0.element) }, for: document,
@@ -112,7 +111,9 @@ final class Night591KeywordTextTests: XCTestCase {
         XCTAssertEqual(page, texts[1])
         let retrieved = await index.retrieve(for: document)
         XCTAssertEqual(retrieved.map { Array($0.utf8) }, Array(whole.utf8))
-        XCTAssertEqual(SQLiteFullTextService.readContentDirectly(documentId: document), whole)
+        let file = await index.databasePath
+        XCTAssertTrue(file.path.hasPrefix(folder.path), "never the app's own index")
+        XCTAssertEqual(SQLiteFullTextService.readContentDirectly(documentId: document, from: file), whole)
 
         let hits = await index.search(query: "保証期間", containerId: library)
         let hit = try XCTUnwrap(hits.first)
@@ -210,6 +211,148 @@ final class Night591KeywordTextTests: XCTestCase {
         XCTAssertEqual(counted.values.reduce(0, +), 2)
     }
 
+    /// 5.9 counted both of these. The question's digits were made plain and the text's were not.
+    func testSmallDigitsCountTheSameInTheQuestionAndTheText() async {
+        _ = await store([
+            "It weighs 10³ kg when full.", "Room 103 is on the left.", "CO₂ levels in 2024 fell by 5 m³.",
+            "Lime is Ca(OH)₂ and nothing else.",
+        ])
+        for (pattern, expected) in [
+            ("10³", 1), ("103", 1), ("CO₂ levels in 2024", 1), ("co2 levels in 2024", 1), ("5m3", 0), ("5 m3", 1), ("Ca(OH)2", 1),
+        ] {
+            let counted = await index.countPatternInCorpus(pattern: pattern, containerId: library).values.reduce(0, +)
+            XCTAssertEqual(counted, expected, pattern)
+            let searched = await index.searchCorpus(pattern: pattern, containerId: library).map(\.count).reduce(0, +)
+            XCTAssertEqual(searched, expected, pattern)
+        }
+        let power = await passagesFound("10³")
+        XCTAssertEqual(power, [0])
+        let room = await passagesFound("103")
+        XCTAssertEqual(room, [1])
+    }
+
+    func testOnlyTheSmallDigitsOfAWordArePlain() {
+        for (text, plain) in [
+            ("CO₂", "CO2"), ("SO₄²⁻", "SO42⁻"), ("m³/h", "m3/h"), ("¹⁴C", "14C"), ("Ca(OH)₂", "Ca(OH)2"), ("10³", "10³"),
+            ("10³ m³", "10³ m3"), ("x10³", "x10³"), ("5 ³", "5 ³"), ("“quoted”", "“quoted”"),
+        ] { XCTAssertEqual(KeywordText.plainDigits(text), plain) }
+        XCTAssertEqual(KeywordText.digitForms("10³"), ["10³"])
+        XCTAssertTrue(KeywordText.digitForms("5m3").contains("5m³"))
+    }
+
+    private let withSmallDigits = [
+        "The plant emits CO₂ all year.", "Peroxide is H₂O₂ in water.", "Sulfate is written SO₄²⁻ here.",
+        "The filter covers 12 m² of floor.", "It weighs 10³ kg when full.", "Room 103 is on the left.",
+        "Most patients² agreed.", "See Table 2 in report_2 and IMG_2034.", "The HCO₃⁻ and HbA₁c values.", "Carbon dioxide is a gas.",
+    ]
+
+    /// An import writes CO₂ as CO_2 before anything is stored, and the index cuts that in two words. Each way to type one
+    /// finds it in each way it can be stored.
+    func testAFormulaIsFoundInTheFormAnImportStoresItIn() async {
+        let stored = withSmallDigits.map(OCRConfiguration.markingScriptsAndFractions)
+        XCTAssertEqual(stored[0], "The plant emits CO_2 all year.")
+        XCTAssertEqual(stored[2], "Sulfate is written SO_4^2- here.")
+        for passages in [stored, withSmallDigits] {
+            let document = await store(passages)
+            for (typed, expected) in [
+                (["CO2", "co2", "CO₂", "CO_2"], [0]), (["H2O2", "H₂O₂", "H_2O_2", "h2o2"], [1]),
+                (["SO42-", "SO₄²⁻", "SO_4^2-", "SO4^2-", "so42"], [2]), (["m2", "m²", "m^2", "12 m2"], [3]),
+                (["10³", "10^3"], [4]), (["103"], [5]), (["patients"], [6]), (["HCO3", "HCO₃⁻", "HCO_3^-"], [8]),
+                (["HbA1c", "HbA₁c", "HbA_1c"], [8]), (["report_2", "Table 2", "IMG_2034"], [7]),
+                (["Table2", "report2", "IMG2034", "CO"], []),
+            ] {
+                for question in typed {
+                    let found = await passagesFound(question)
+                    // Stored with small digits, CO₂ is one word, and so was "CO" never found in it. Stored by an import it is.
+                    let also = question == "CO" && passages == stored ? [0] : question == "patients" && passages != stored ? [] : expected
+                    XCTAssertEqual(found, also, "\(question) in \(passages[expected.first ?? 0])")
+                }
+            }
+            let read = await index.retrieveChunks(for: document)
+            XCTAssertEqual(read.map(\.content), passages)
+            let whole = await index.retrieve(for: document)
+            XCTAssertEqual(whole, passages.joined(separator: "\n\n"))
+            let pages = await index.retrieveAllPages(for: document)
+            XCTAssertEqual(pages.map(\.content), passages)
+            await index.delete(for: document)
+            await index.deleteChunks(for: document)
+        }
+    }
+
+    /// The words added after a text are never shown, and a count or a snippet is of the text.
+    func testWhatIsFoundInTheStoredFormIsShownWhereItStands() async throws {
+        let passages = withSmallDigits.map(OCRConfiguration.markingScriptsAndFractions)
+        _ = await store(passages)
+        for (question, shown, count) in [("CO2", "<b>CO_2</b> all year.", 1), ("H₂O₂", "is <b>H_2O_2</b> in", 1), ("m^2", "12 <b>m^2</b> of", 1), ("10³", "weighs <b>10^3</b> kg", 1)] {
+            let hits = await index.search(query: question, containerId: library)
+            let snippet = try XCTUnwrap(hits.first?.snippet)
+            XCTAssertTrue(snippet.contains(shown), snippet)
+            XCTAssertEqual(hits.first?.content, passages.joined(separator: "\n\n"))
+            let pageHits = await index.searchPages(query: question, containerId: library)
+            XCTAssertTrue(try XCTUnwrap(pageHits.first?.snippet).contains(shown), pageHits.first?.snippet ?? "")
+            let counted = await index.countPatternInCorpus(pattern: question, containerId: library)
+            XCTAssertEqual(counted.values.reduce(0, +), count, question)
+        }
+        let plain = await index.search(query: "dioxide", containerId: library)
+        let snippet = try XCTUnwrap(plain.first?.snippet)
+        XCTAssertTrue(snippet.contains("<b>dioxide</b> is a gas."), snippet)
+        XCTAssertFalse(snippet.unicodeScalars.contains("\u{2064}"), snippet)
+        let counted = await index.countPatternInCorpus(pattern: "2", containerId: library)
+        XCTAssertEqual(counted.values.reduce(0, +), 4, "12, IMG_2034, report_2 and Table 2, and no small digit")
+    }
+
+    /// 5.8 and 5.9 stored CO_2 too, and the one pass over their text adds what a question looks for.
+    func testAFormulaIn59sTextIsFoundAfterTheOnePass() async {
+        _ = await index.splitStoredText()
+        let passages = ["The plant emits CO_2 all year.", "この工場はCO_2を排出します。", "The English page stays as it is."]
+        let document = await store(passages)
+        await storeAs59(passages, of: document)
+        let before = await passagesFound("CO2")
+        XCTAssertEqual(before, [])
+        await index.splitStoredText()
+        let after = await passagesFound("CO2")
+        XCTAssertEqual(Set(after), [0, 1])
+        let whole = await index.search(query: "CO₂", containerId: library)
+        XCTAssertEqual(whole.map(\.documentId), [document])
+        let page = await index.searchPages(query: "co2", containerId: library)
+        XCTAssertEqual(Set(page.map(\.pageNumber)), [1, 2])
+        let read = await index.retrieveChunks(for: document)
+        XCTAssertEqual(read.map(\.content), passages)
+        let japanese = await passagesFound("排出")
+        XCTAssertEqual(japanese, [1])
+    }
+
+    /// The index holds nothing for ">=", so a question that insists on every word can't insist on that one.
+    func testASignBesideAFormulaDoesNotHideEveryResult() async {
+        _ = await store(["Keep CO₂ >= 400 ppm in the room.", "Open the window."])
+        let asked = "CO2 >="
+        let passages = await passagesFound(asked)
+        XCTAssertEqual(passages, [0])
+        let documents = await index.search(query: asked, containerId: library)
+        XCTAssertEqual(documents.count, 1)
+        let pages = await index.searchPages(query: asked, containerId: library)
+        XCTAssertEqual(pages.map(\.pageNumber), [1])
+        let counted = await index.countPatternInCorpus(pattern: asked, containerId: library)
+        XCTAssertEqual(counted.values.reduce(0, +), 1)
+        let corpus = await index.searchCorpus(pattern: asked, containerId: library)
+        XCTAssertEqual(corpus.map(\.count), [1])
+    }
+
+    // MARK: - Common words
+
+    /// 会 only helps a verb in Chinese. In Japanese it is a meeting, and the question is about it.
+    func testAJapaneseQuestionKeepsTheWordsThatAreOnlyCommonInChinese() async {
+        _ = await store(["会の目的は、地域の人が集まることです。", "目的地までの地図は、窓口にあります。"])
+        let found = await passagesFound("会の目的は何ですか")
+        XCTAssertEqual(found, [0])
+        for word in ["会", "中", "能", "要"] {
+            XCTAssertFalse(KeywordText.isGrammar(word, inJapanese: true), word)
+            XCTAssertTrue(KeywordText.isGrammar(word, inJapanese: false), word)
+        }
+        XCTAssertTrue(KeywordText.isJapanese("会の目的"))
+        XCTAssertFalse(KeywordText.isJapanese("保修期是多久"))
+    }
+
     // MARK: - Libraries stored by 5.9
 
     /// Puts rows back in the form 5.9 stored them in, which is the text itself.
@@ -249,6 +392,121 @@ final class Night591KeywordTextTests: XCTestCase {
         XCTAssertEqual(again, 0)
     }
 
+    /// The disk is full, at each place in the pass where it can turn out to be: the index may grow by no page, then by
+    /// one, and so on until the pass ends. What is stored stays readable all the way, and the last pass finishes the rest.
+    func testAPassThatRunsOutOfRoomLosesNothing() async {
+        _ = await index.splitStoredText()
+        var stored: [(document: UUID, texts: [String])] = []
+        for texts in [japanese, thai] {
+            let long = (0..<12).flatMap { copy in texts.map { "\($0) \(copy)" } }
+            let document = await store(long)
+            await storeAs59(long, of: document)
+            stored.append((document, long))
+        }
+        let size = await index.pageCount()
+        XCTAssertGreaterThan(size, 0)
+
+        var failures = 0
+        while failures < 2_000 {
+            await index.execute(sql: "PRAGMA max_page_count = \(size + failures)")
+            guard await index.splitStoredText() == nil else { break }
+            failures += 1
+            let stillNeeded = await index.hasTextToSplit()
+            XCTAssertTrue(stillNeeded, "a pass that failed is taken for one that finished")
+            // Looked at closely where it matters most, at the start and then now and again.
+            guard failures < 6 || failures % 10 == 0 else { continue }
+            for (document, texts) in stored {
+                let passages = await index.retrieveChunks(for: document)
+                XCTAssertEqual(passages.map(\.content), texts)
+                let pages = await index.retrieveAllPages(for: document)
+                XCTAssertEqual(pages.map(\.content), texts)
+                let whole = await index.retrieve(for: document)
+                XCTAssertEqual(whole, texts.joined(separator: "\n\n"))
+            }
+        }
+        XCTAssertGreaterThan(failures, 3, "there was room for everything, so this tests nothing")
+
+        let needed = await index.hasTextToSplit()
+        XCTAssertFalse(needed)
+        for (word, place) in [("保証期間", 0), ("ไส้กรอง", 1)] {
+            let whole = await index.search(query: word, containerId: library)
+            XCTAssertEqual(whole.map(\.documentId), [stored[place].document], word)
+            let passages = await index.searchChunks(query: word, containerId: library, limit: 50)
+            XCTAssertEqual(Set(passages.map(\.documentId)), [stored[place].document], word)
+        }
+    }
+
+    // MARK: - A text that can't be written
+
+    private func failWrites(_ fail: Bool) async {
+        await index.execute(
+            sql: fail
+                ? "CREATE TRIGGER full_disk BEFORE INSERT ON document_content BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END"
+                : "DROP TRIGGER full_disk")
+    }
+
+    /// Through 5.9 the stored text was deleted before the new one was written.
+    func testATextThatCannotBeWrittenLeavesTheOneBefore() async {
+        let document = await store(["The lease ends in May.", "Pets need permission."])
+        await failWrites(true)
+        let stored = await index.store(text: "The lease ends in June.", for: document, containerId: library)
+        XCTAssertFalse(stored)
+        let text = await index.retrieve(for: document)
+        XCTAssertEqual(text, "The lease ends in May.\n\nPets need permission.")
+        let found = await index.search(query: "May", containerId: library)
+        XCTAssertEqual(found.map(\.documentId), [document])
+        let pages = await index.retrieveAllPages(for: document)
+        XCTAssertEqual(pages.count, 2)
+
+        await failWrites(false)
+        let storedLater = await index.store(text: "The lease ends in June.", for: document, containerId: library)
+        XCTAssertTrue(storedLater)
+        let later = await index.retrieve(for: document)
+        XCTAssertEqual(later, "The lease ends in June.")
+    }
+
+    /// One batch of a large PDF is not written. The caller learns of it when it stores that batch's passages, and a batch
+    /// after it does not make the text look whole.
+    func testAPartThatCannotBeWrittenIsReportedAndRemembered() async {
+        func storeRows(_ number: Int, _ text: String) async -> Bool {
+            await index.storeChunks(
+                documentId: document, containerId: library,
+                chunks: [(
+                    chunkIndex: number, pageNumber: number + 1, sectionTitle: nil, sectionPath: nil, structureType: nil,
+                    chunkType: nil, tableTitle: nil, content: text, structuredMetadata: nil
+                )], append: true)
+        }
+        let document = UUID()
+        let parts = ["The lease ends in May.", "Pets need permission.", "Rent is due on the first."]
+        await index.store(text: parts[0], for: document, containerId: library, append: true)
+        let first = await storeRows(0, parts[0])
+        XCTAssertTrue(first)
+
+        await failWrites(true)
+        let stored = await index.store(text: parts[1], for: document, containerId: library, append: true)
+        XCTAssertFalse(stored)
+        let second = await storeRows(1, parts[1])
+        XCTAssertFalse(second, "nothing says that a part of the text is missing")
+        let kept = await index.retrieve(for: document)
+        XCTAssertEqual(kept, parts[0])
+
+        await failWrites(false)
+        await index.store(text: parts[2], for: document, containerId: library, append: true)
+        _ = await storeRows(2, parts[2])
+        let passages = await index.retrieveChunks(for: document).map(\.content)
+        XCTAssertEqual(passages, parts, "the passages are all there")
+        // As after a new launch, which starts with nothing in memory.
+        await index.forgetTextsNotStored()
+        let misses = await index.missesPartOfTheText(of: document)
+        XCTAssertTrue(misses)
+
+        let replaced = await index.replaceDocument(
+            document, containerId: library, text: parts.joined(separator: "\n\n"), pages: [], chunks: [])
+        XCTAssertTrue(replaced)
+        let missesNow = await index.missesPartOfTheText(of: document)
+        XCTAssertFalse(missesNow)
+    }
+
     /// The app ended partway: some rows are in the new form, and the document still counts as 5.9's.
     func testASplitCutShortStaysSearchableAndIsFinishedLater() async {
         _ = await index.splitStoredText()
@@ -271,5 +529,119 @@ final class Night591KeywordTextTests: XCTestCase {
         XCTAssertEqual(written, 5, "two passages, two pages and the document")
         let filter = await passagesFound("フィルター")
         XCTAssertEqual(filter, [1])
+    }
+
+    /// An import that goes on after the update adds new text to a document whose first passages 5.9 stored.
+    func testADocumentAddedToStaysOneToSplit() async {
+        for append in [true, false] {
+            let document = await store(japanese)
+            await storeAs59(japanese, of: document)
+            await index.store(text: "続きの文です。", for: document, containerId: library, append: append)
+            let needed = await index.hasTextToSplit()
+            XCTAssertTrue(needed, "its older passages are still in 5.9's form")
+            await index.splitStoredText()
+            let found = await index.searchChunks(query: "保証期間", containerId: library, limit: 20)
+            XCTAssertTrue(found.contains { $0.documentId == document })
+        }
+    }
+
+    /// The first pass wrote every passage and the app ended before it cleared the saved searches.
+    func testSavedSearchesAreClearedWhenThePassHasNothingLeftToWrite() async {
+        let document = await store(japanese)
+        await index.execute(sql: "UPDATE document_meta SET text_form = 0 WHERE document_id = '\(document.uuidString)'")
+        await index.cacheQuery(normalizedQuery: "保証期間", containerId: library, embedding: [1], results: [])
+        let written = await index.splitStoredText()
+        XCTAssertEqual(written, 0)
+        let saved = await index.getCachedQuery(normalizedQuery: "保証期間", containerId: library)
+        XCTAssertNil(saved)
+    }
+
+    private func values(_ sql: String) async -> [Int] {
+        let file = await index.databasePath.path
+        var database: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(file, &database), SQLITE_OK)
+        defer { sqlite3_close(database) }
+        var read: OpaquePointer?
+        guard sqlite3_prepare_v2(database, sql, -1, &read, nil) == SQLITE_OK else { return [] }
+        defer { sqlite3_finalize(read) }
+        var found: [Int] = []
+        while sqlite3_step(read) == SQLITE_ROW { found.append(Int(sqlite3_column_int64(read, 0))) }
+        return found
+    }
+
+    /// Writing a very long text again can end the app. It is noted before and tried once, after its passages.
+    func testAVeryLongTextIsTriedOnceAndItsPassagesComeFirst() async {
+        let long = Array(repeating: japanese[0], count: 1_000_000 / japanese[0].count + 1).joined()
+        let first = await store([japanese[1]])
+        await index.store(text: long, for: first, containerId: library)
+        await storeAs59([japanese[1]], of: first)
+        await index.execute(sql: "UPDATE documents SET content = (SELECT content FROM document_content WHERE document_id = '\(first.uuidString)')")
+        await index.execute(sql: "CREATE TABLE seen (form INTEGER, marked INTEGER)")
+        await index.execute(
+            sql: """
+                CREATE TRIGGER notes AFTER UPDATE ON document_meta BEGIN
+                INSERT INTO seen SELECT new.text_form, count(*) FROM chunks WHERE content LIKE char(0x2063) || '%'; END
+                """)
+        let written = await index.splitStoredText()
+        XCTAssertEqual(written, 2, "the passage and the text")
+        let forms = await values("SELECT form FROM seen")
+        XCTAssertEqual(forms, [2, 1], "noted, then written")
+        let passagesDone = await values("SELECT marked FROM seen")
+        XCTAssertEqual(passagesDone, [1, 1])
+
+        // The app ended in the middle of it: the note is there, and the text is as 5.9 wrote it.
+        await storeAs59([japanese[1]], of: first)
+        await index.execute(sql: "UPDATE document_meta SET text_form = 2")
+        let second = await store([japanese[0]])
+        await storeAs59([japanese[0]], of: second)
+        let rest = await index.splitStoredText()
+        XCTAssertEqual(rest, 4, "both passages, and the other document's page and text")
+        let left = await values("SELECT text_form FROM document_meta ORDER BY text_form")
+        XCTAssertEqual(left, [1, 2])
+        let found = await passagesFound("フィルター")
+        XCTAssertEqual(found, [0])
+    }
+
+    /// Something else holds the database when the column 5.9 didn't have is added.
+    func testADatabaseWithoutTheColumnIsUsableAndTriedAgain() async throws {
+        _ = await store(["The warranty lasts two years."])
+        let file = await index.databasePath.path
+        await index.shutdown()
+        var other: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(file, &other), SQLITE_OK)
+        defer { sqlite3_close(other) }
+        XCTAssertEqual(sqlite3_exec(other, "ALTER TABLE document_meta DROP COLUMN text_form", nil, nil, nil), SQLITE_OK)
+
+        // A minute's pause keeps the second try out of this part.
+        let locked = SQLiteFullTextService(folder: folder, columnPause: .seconds(60))
+        XCTAssertEqual(sqlite3_exec(other, "BEGIN IMMEDIATE", nil, nil, nil), SQLITE_OK)
+        let found = await locked.searchChunks(query: "warranty", containerId: library, limit: 5)
+        XCTAssertEqual(found.count, 1, "a library can be searched meanwhile")
+        XCTAssertEqual(sqlite3_exec(other, "COMMIT", nil, nil, nil), SQLITE_OK)
+        let start = ContinuousClock.now
+        await locked.store(text: "この保証は二年間です。", for: UUID(), containerId: library)
+        let count = await locked.documentCount(for: library)
+        XCTAssertEqual(count, 2, "a document stored meanwhile is counted")
+        XCTAssertLessThan(start.duration(to: .now), .seconds(2), "one wait for the lock, and not one a call")
+        await locked.shutdown()
+
+        let needed = await index.hasTextToSplit()
+        XCTAssertTrue(needed, "the next call adds the column")
+        await index.splitStoredText()
+        let stillNeeded = await index.hasTextToSplit()
+        XCTAssertFalse(stillNeeded)
+    }
+}
+
+extension SQLiteFullTextService {
+    fileprivate func forgetTextsNotStored() { textsNotStored = [] }
+
+    fileprivate func pageCount() -> Int {
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_prepare_v2(database, "PRAGMA page_count", -1, &statement, nil) == SQLITE_OK,
+            sqlite3_step(statement) == SQLITE_ROW
+        else { return 0 }
+        return Int(sqlite3_column_int64(statement, 0))
     }
 }

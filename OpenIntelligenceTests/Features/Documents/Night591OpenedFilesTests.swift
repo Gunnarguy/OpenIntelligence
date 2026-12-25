@@ -3,9 +3,9 @@
 //  OpenIntelligenceTests
 //
 //  A file opened from another app and left without choosing is offered again at the next launch (5.9.1). Through 5.9
-//  its copy stayed in the app's storage with nothing listing it. Most of these read a folder of the test's own; the ones
-//  that copy use the app's folders and remove what they made. Not covered: the panel at launch, which takes a file handed
-//  over by another app and a second launch, and the import review between Add and the queue.
+//  its copy stayed in the app's storage with nothing listing it. Some of these use the app's own folders and remove what
+//  they made, so none runs on a Mac, where those are the person's. Not covered: the panel at launch, which takes a file
+//  handed over by another app and a second launch, and the import review's buttons.
 //
 
 import XCTest
@@ -16,12 +16,17 @@ final class Night591OpenedFilesTests: XCTestCase {
     private var folder: URL!
 
     override func setUpWithError() throws {
-        folder = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Night591OpenedFilesTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        #if os(macOS)
+            throw XCTSkip("on a Mac the suite runs in the person's own container")
+        #else
+            folder = FileManager.default.temporaryDirectory
+                .appendingPathComponent("Night591OpenedFilesTests-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        #endif
     }
 
     override func tearDownWithError() throws {
+        guard folder != nil else { return }
         try? FileManager.default.removeItem(at: folder)
     }
 
@@ -104,39 +109,128 @@ final class Night591OpenedFilesTests: XCTestCase {
 
     // MARK: - Adding
 
-    /// The app can close during the import review, or the plan can fill up, and the viewing copy can be the only one.
-    @MainActor
-    func testAViewingCopyStaysUntilItsOwnFileIsQueued() async throws {
-        let copies = await ImportedFileStaging.copyForViewingOffMainActor([try source("first"), try source("second")])
-        guard copies.count == 2 else { return XCTFail("the files weren't copied") }
-        let missing = folder.appendingPathComponent("none/Missing.pdf")
-        let staged = await ImportedFileStaging.stageOpened([copies[0], missing, copies[1]])
-        defer {
+    /// Copies files as "Open in" does, then as Add does. All of it is removed when the test ends.
+    private func added(_ names: [String]) async throws -> (copies: [URL], staged: [URL]) {
+        let copies = await ImportedFileStaging.copyForViewingOffMainActor(try names.map(source))
+        let staged = await ImportedFileStaging.stageOpened(copies).files
+        addTeardownBlock {
             ImportedFileStaging.discardViewingCopies(copies)
-            staged.files.forEach { try? FileManager.default.removeItem(at: $0) }
+            staged.forEach { try? FileManager.default.removeItem(at: $0) }
         }
-        XCTAssertEqual(staged.files.count, 2, "one that can't be copied kept the others out")
-        XCTAssertEqual(staged.failures.count, 1)
-        for copy in copies { XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path), "gone before it was queued") }
-
-        let first = try XCTUnwrap(staged.files.first)
-        XCTAssertEqual(ImportedFileStaging.viewingCopies(behind: [first]), [copies[0]])
-        XCTAssertEqual(ImportedFileStaging.viewingCopies(behind: [first]), [], "given twice")
-        XCTAssertEqual(ImportedFileStaging.viewingCopies(behind: [try source("another")]), [])
+        guard copies.count == names.count, staged.count == names.count else { throw CocoaError(.fileWriteUnknown) }
+        return (copies, staged)
     }
 
-    /// A cancelled review removes the staged file, and the next file of that name gets its place.
+    private func isThere(_ file: URL) -> Bool { FileManager.default.fileExists(atPath: file.path) }
+
+    private func names(_ files: [URL]) -> [String] { files.map(\.lastPathComponent).sorted() }
+
+    /// The viewing copy can be the only one on the device. It went as its file was queued at first, and with an import
+    /// ahead of it that filled the plan, the file then failed and was lost.
+    func testAViewingCopyStaysUntilItsOwnFileIsInTheLibrary() async throws {
+        let (copies, staged) = try await added(["first", "second"])
+        for copy in copies { XCTAssertTrue(isThere(copy), "gone before it was imported") }
+
+        ImportedFileStaging.importEnded(of: try source("another"), error: nil)
+        ImportedFileStaging.importEnded(of: staged[0], error: DocumentQuotaError(limit: 5))
+        for copy in copies { XCTAssertTrue(isThere(copy), "gone, and its own file isn't imported") }
+        XCTAssertNil(ImportedFileStaging.failure(of: copies[0]), "a full plan was said to be the file's fault")
+
+        ImportedFileStaging.importEnded(of: staged[0], error: nil)
+        XCTAssertFalse(isThere(copies[0]), "its file is in the library")
+        XCTAssertTrue(isThere(copies[1]))
+    }
+
+    /// The import queue is what says that an import has ended.
     @MainActor
+    func testTheQueueSaysWhenAFileIsInTheLibrary() async throws {
+        keepTheAppsSavedImportQueue()
+        let said = RAGService.importEnded
+        defer { RAGService.importEnded = said }
+        var ended: [URL] = []
+        RAGService.importEnded = { file, _ in ended.append(file) }
+        let engine = RAGService()
+        engine.asksThroughRelay = true  // Reads no saved imports.
+        let file = try source("queued")
+        var rebuild = IngestionItem(url: try source("rebuild"))
+        rebuild.metrics.isRebuild = true
+        let item = IngestionItem(url: file)
+        engine.ingestionItems = [item, rebuild]
+        defer { engine.ingestionItems = [] }
+
+        engine.updateIngestionItem(id: item.id, filename: "a", stage: .storing, detail: "Storing", savesQueue: false)
+        XCTAssertEqual(ended, [], "not in the library yet")
+        for id in [item.id, item.id, rebuild.id] {
+            engine.updateIngestionItem(id: id, filename: "a", stage: .complete, detail: "Complete", savesQueue: false)
+        }
+        XCTAssertEqual(ended.map(\.lastPathComponent), [file.lastPathComponent], "once, and not for a rebuild")
+    }
+
+    func testAFailedImportsReasonIsKeptWithTheFileUntilItIsAddedAgain() async throws {
+        let (copies, staged) = try await added(["locked"])
+        ImportedFileStaging.importEnded(of: staged[0], error: CocoaError(.fileReadCorruptFile))
+        XCTAssertTrue(isThere(copies[0]))
+        XCTAssertEqual(
+            ImportedFileStaging.failure(of: copies[0]), CocoaError(.fileReadCorruptFile).localizedDescription)
+        XCTAssertNil(ImportedFileStaging.failure(of: try source("another")))
+
+        let again = await ImportedFileStaging.stageOpened(copies)
+        defer { again.files.forEach { try? FileManager.default.removeItem(at: $0) } }
+        XCTAssertNil(ImportedFileStaging.failure(of: copies[0]), "the reason of an earlier try")
+    }
+
+    /// The app can close at any moment after Add.
+    func testTheNextLaunchAsksOnlyAboutFilesNothingDecides() async throws {
+        let (copies, staged) = try await added(["imported", "queued", "neither"])
+        let untouched = await ImportedFileStaging.copyForViewingOffMainActor([try source("never-added")])
+        defer { ImportedFileStaging.discardViewingCopies(untouched) }
+
+        let asked = ImportedFileStaging.undecided(
+            copies + untouched, documents: [staged[0], staged[1]], importing: [staged[1]])
+        XCTAssertEqual(asked, [copies[2]] + untouched)
+        XCTAssertFalse(isThere(copies[0]), "its document is in the library")
+        XCTAssertTrue(isThere(copies[1]), "the queue hasn't imported it yet, and a rebuild lists its document meanwhile")
+    }
+
+    /// Cancel in the import review, or a kind the review can't import.
+    func testAFileTheReviewLeavesOutWaitsForAnAnswerAgain() async throws {
+        let (copies, staged) = try await added(["cancelled", "kept"])
+        XCTAssertEqual(names(ImportedFileStaging.takeBack([staged[0]])), names([copies[0]]))
+        XCTAssertTrue(isThere(copies[0]))
+        XCTAssertNil(ImportedFileStaging.workspaceFile(madeFrom: copies[0]))
+        XCTAssertNotNil(ImportedFileStaging.workspaceFile(madeFrom: copies[1]))
+    }
+
+    /// What an Add left behind is found by its viewing copy, so that the file added again isn't "Report-2.pdf".
+    func testTheFileAnEarlierAddLeftIsFoundAgain() async throws {
+        let (copies, staged) = try await added(["report"])
+        let found = try XCTUnwrap(ImportedFileStaging.workspaceFile(madeFrom: copies[0]))
+        XCTAssertEqual(found.standardizedFileURL.path, staged[0].standardizedFileURL.path)
+        try FileManager.default.removeItem(at: found)
+        let again = await ImportedFileStaging.stageOpened(copies)
+        defer { again.files.forEach { try? FileManager.default.removeItem(at: $0) } }
+        XCTAssertEqual(names(again.files), names(staged))
+    }
+
+    /// A cancelled import's file is removed, and the next file of that name gets its place.
     func testAnotherFileOfTheSameNameDoesNotTakeTheViewingCopy() async throws {
-        let copies = await ImportedFileStaging.copyForViewingOffMainActor([try source("replaced")])
-        defer { ImportedFileStaging.discardViewingCopies(copies) }
-        let staged = await ImportedFileStaging.stageOpened(copies)
-        let file = try XCTUnwrap(staged.files.first)
-        defer { try? FileManager.default.removeItem(at: file) }
+        let (copies, staged) = try await added(["replaced"])
         // The old file is kept elsewhere, so its number can't be given to the new one.
-        try FileManager.default.moveItem(at: file, to: folder.appendingPathComponent("cancelled.txt"))
-        try Data("another file".utf8).write(to: file)
-        XCTAssertEqual(ImportedFileStaging.viewingCopies(behind: [file]), [])
+        try FileManager.default.moveItem(at: staged[0], to: folder.appendingPathComponent("cancelled.txt"))
+        try Data("another file".utf8).write(to: staged[0])
+        XCTAssertNil(ImportedFileStaging.workspaceFile(madeFrom: copies[0]))
+        ImportedFileStaging.importEnded(of: staged[0], error: nil)
+        XCTAssertTrue(isThere(copies[0]), "the other file's import took it")
+    }
+
+    /// One that can't be copied, on a full disk say, doesn't keep the others out.
+    func testOneThatCannotBeCopiedIsSaid() async throws {
+        let copies = await ImportedFileStaging.copyForViewingOffMainActor([try source("good")])
+        defer { ImportedFileStaging.discardViewingCopies(copies) }
+        let staged = await ImportedFileStaging.stageOpened([folder.appendingPathComponent("none/Missing.pdf")] + copies)
+        defer { staged.files.forEach { try? FileManager.default.removeItem(at: $0) } }
+        XCTAssertEqual(staged.files.count, 1)
+        XCTAssertEqual(staged.failures.count, 1)
     }
 
     // MARK: - The panel
@@ -173,6 +267,19 @@ final class Night591OpenedFilesTests: XCTestCase {
         XCTAssertFalse(OpenedFilesSheet.detail(of: file).contains("opened earlier"))
         XCTAssertEqual(
             OpenedFilesSheet.detail(of: file, openedEarlier: true), OpenedFilesSheet.detail(of: file) + ", opened earlier")
+    }
+
+    /// A file of a kind the app can't import came back at every launch with no word why.
+    func testThePanelSaysWhichFilesCannotBeImported() throws {
+        XCTAssertEqual(
+            OpenedFilesSheet.footer(files: 1, openedEarlier: 1, unreadable: 1),
+            "You opened this file earlier and it wasn't added. Tap a file to look at it. This kind of file can't be "
+                + "imported. Convert it to another kind and open that instead.")
+        XCTAssertEqual(
+            OpenedFilesSheet.footer(files: 3, openedEarlier: 0, unreadable: 1),
+            "Tap a file to look at it. Nothing is added until you add it. 1 of these files can't be imported as it is.")
+        let file = try source("detail")
+        XCTAssertTrue(OpenedFilesSheet.detail(of: file, unreadable: true).hasSuffix(", can't be imported as it is"))
     }
 
     @MainActor

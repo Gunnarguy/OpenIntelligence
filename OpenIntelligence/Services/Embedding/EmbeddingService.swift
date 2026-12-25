@@ -219,19 +219,17 @@ class EmbeddingService {
             }
         }
 
-        // 2. Try NLEmbedding (Last Resort - Always Available)
-        Log.warning("[EmbeddingService] CoreML unavailable. Falling back to NLEmbeddingProvider.", category: .embedding)
-        return EmbeddingService(
-            provider: Self.makeLegacyNLEmbeddingProvider(),
-            providerId: "nl_embedding",
-            targetDimension: 512
-        )
+        // 2. Nothing stands in for the app's own model. Through 5.9 Apple's word vectors did, 512 values where the model
+        // gives 384, and each caller took that for a new model and deleted the library's index (5.9.1). Embedding with
+        // the service returned here fails, and says why.
+        Log.error("[EmbeddingService] Neither '\(id)' nor the app's own model is available, so nothing can be embedded", category: .embedding)
+        return resolved
     }
 
     // MARK: - Legacy Provider Helper
 
     /// Helper to instantiate the deprecated NLEmbeddingProvider.
-    /// This is intentional: we keep NLEmbedding as an ultimate fallback for devices where CoreML fails.
+    /// Only for a library that was made with it.
     @inline(__always)
     private static func makeLegacyNLEmbeddingProvider() -> any EmbeddingProvider {
         NLEmbeddingProvider()

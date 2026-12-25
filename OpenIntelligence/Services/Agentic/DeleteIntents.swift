@@ -10,7 +10,7 @@ import Foundation
 /// be deleted only in the app.
 ///
 /// The app's own engine does the deleting when the app is open, and one made for the action does
-/// it otherwise (`IntentSupport.engine`). `RAGService.removeDocument` works from the engine's own
+/// it otherwise (`IntentSupport.engineForOneAction`). `RAGService.removeDocument` works from the engine's own
 /// record of a document (its library, its file, its passage count), and an engine made for the
 /// action reads its list from disk a moment after it is made, so nothing is deleted until that list
 /// holds every document asked for, and a document no longer there stops the action before anything
@@ -49,7 +49,7 @@ struct DeleteDocumentsIntent: DeleteIntent, UndoableIntent {
                 throw $entities.needsValueError("Which documents should be deleted?")
             }
             let wanted = Set(entities.map(\.id))
-            let engine = await MainActor.run { IntentSupport.engine() }
+            let engine = await MainActor.run { IntentSupport.engineForOneAction() }
             let documents = try await DocumentDeletion.documents(wanted, in: engine)
             // The guide library's documents come with the app (5.8), so Siri and Shortcuts don't delete them either.
             // Checked before asking, so nobody confirms a deletion that then doesn't happen.
@@ -95,11 +95,11 @@ struct DeleteDocumentsIntent: DeleteIntent, UndoableIntent {
 
 @available(iOS 26.0, macOS 26.0, *)
 enum DocumentDeletion {
-    /// The engine's records for these documents, once its list holds every one of them: at most
-    /// `attempts` tries a tenth of a second apart, for an engine made for the action whose list is
-    /// still being read. A document missing after that is no longer in the libraries.
+    /// The engine's records for these documents, once its list is read and holds every one of them: at most
+    /// `attempts` tries a tenth of a second apart. A document missing after that is no longer in the libraries.
     @MainActor
     static func documents(_ wanted: Set<UUID>, in engine: RAGService, attempts: Int = 30) async throws -> [Document] {
+        try await IntentSupport.waitForDocuments(of: engine)
         for attempt in 0..<max(attempts, 1) {
             let found = engine.documents.filter { wanted.contains($0.id) }
             if Set(found.map(\.id)) == wanted { return found }

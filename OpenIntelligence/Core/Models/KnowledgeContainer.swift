@@ -6,6 +6,7 @@
 //  Containers provide per-library tuning for chunking, retrieval, and embedding strategies.
 //
 
+import CryptoKit
 import Foundation
 
 enum VectorDBKind: String, Codable, CaseIterable, Sendable {
@@ -54,7 +55,7 @@ struct KnowledgeContainer: Identifiable, Codable, Equatable, Sendable {
     /// fingerprint must mean "unknown, do not act" rather than "mismatched" — otherwise shipping
     /// this flags every existing library at once.
     ///
-    /// Note the iCloud round trip: `WorkspaceSyncService.mergeContainersIfNeeded` decodes
+    /// Note the iCloud round trip: a sync pass (`WorkspaceSyncService.synchronizeConfiguredLibraries`) decodes
     /// `[KnowledgeContainer]` from both roots and writes the merged array back, so a device still
     /// on an older build will strip this key on its next sync. That makes a nil here ambiguous
     /// between "never had one" and "an old build dropped it", which is another reason nil is
@@ -516,6 +517,14 @@ enum AppSupportPaths {
         return directory
     }
 
+    /// Whether a file is the app's own copy, and so the app's to delete: directly in its ImportedDocuments folder, with
+    /// symbolic links followed. Through 5.9 any path with that word in it counted. The Mac's photo panel in Chat queues
+    /// the person's own file, and since 5.9.1 the Mac app may write what the person picks (found 2026-12-25).
+    nonisolated static func isImportedCopy(_ file: URL) -> Bool {
+        let folder = file.standardizedFileURL.deletingLastPathComponent().resolvingSymlinksInPath()
+        return folder.path == importedDocumentsDirectoryURL().resolvingSymlinksInPath().path
+    }
+
     nonisolated static func documentURL(forRelativePath relativePath: String) -> URL {
         baseDir().appendingPathComponent(relativePath)
     }
@@ -529,7 +538,18 @@ enum AppSupportPaths {
         return String(filePath.dropFirst(rootPrefix.count))
     }
 
-    nonisolated static func nextAvailableImportedDocumentURL(preferredFileName: String) -> URL {
+    /// A free name in ImportedDocuments for a file about to be copied there.
+    ///
+    /// A name is taken by a file, and also by a listed document whose own file isn't here, when this one holds something
+    /// else: a synced library lists its documents before their files arrive. Through 5.9 another file of that name took
+    /// it, read as "Already imported", and was then shown as that document's (found 2026-12-25). The same file added
+    /// again still gets the name, which puts the missing one back.
+    /// - Parameters:
+    ///   - digest: the SHA-256 of what is about to be stored. Nil, when it can't be read, is another file's.
+    ///   - refused: places where a file turned up between the choice and the copy (`storeImportedFile`).
+    nonisolated static func nextAvailableImportedDocumentURL(
+        preferredFileName: String, digest: () -> String?, listed: ImportedFileList, refused: Set<URL> = []
+    ) -> URL {
         let directory = importedDocumentsDirectoryURL()
         let sanitizedFileName = preferredFileName.replacingOccurrences(of: "/", with: "-")
         let nsName = sanitizedFileName as NSString
@@ -540,13 +560,140 @@ enum AppSupportPaths {
         var counter = 2
         var candidateURL = directory.appendingPathComponent(candidateName)
 
-        while FileManager.default.fileExists(atPath: candidateURL.path) {
+        func isTaken(_ url: URL) -> Bool {
+            if refused.contains(url) || FileManager.default.fileExists(atPath: url.path) { return true }
+            // Any name may be a document's when the list can't be read, and a numbered one least likely.
+            if listed.isUnreadable { return counter == 2 }
+            let owners = listed.hashes(ofFileNamed: url.lastPathComponent)
+            guard !owners.isEmpty else { return false }
+            guard let contents = digest() else { return true }
+            return !owners.contains(contents)
+        }
+
+        while isTaken(candidateURL) {
             candidateName = ext.isEmpty ? "\(stem)-\(counter)" : "\(stem)-\(counter).\(ext)"
             candidateURL = directory.appendingPathComponent(candidateName)
             counter += 1
         }
 
         return candidateURL
+    }
+
+    /// Puts a file in ImportedDocuments with `put`, under the first name that is free for it, and returns where it is.
+    ///
+    /// Nothing holds a name between the choice and the copy, so of two files added at once the second found the first
+    /// there and failed. It gets the next name now, as long as `put` refuses to replace a file.
+    /// - Parameters:
+    ///   - digest: asked for once at most, and only when a listed document has the name.
+    ///   - listed: the saved list, read once for several files.
+    nonisolated static func storeImportedFile(
+        named preferredFileName: String, digest: () -> String?, listed: ImportedFileList = .saved(),
+        put: (URL) throws -> Void
+    ) throws -> URL {
+        var known: String??
+        func contents() -> String? {
+            if let known { return known }
+            let read = digest()
+            known = .some(read)
+            return read
+        }
+        var refused: Set<URL> = []
+        while true {
+            let place = nextAvailableImportedDocumentURL(
+                preferredFileName: preferredFileName, digest: contents, listed: listed, refused: refused)
+            do {
+                try put(place)
+                return place
+            } catch let error as CocoaError where error.code == .fileWriteFileExists && refused.count < 1_000 {
+                refused.insert(place)
+            }
+        }
+    }
+
+    /// Copies a file a person picked to its place in the app. A symbolic link is copied as the file it leads to:
+    /// `copyItem` copies the link alone, so through 5.9 the document was lost when the original moved or was deleted
+    /// (found 2026-12-25). A link that can't be followed throws, with the reason: `resolvingSymlinksInPath` returns it
+    /// unchanged, and `copyItem` would store it without an error. The caller starts access on `picked`.
+    nonisolated static func copyPickedFile(at picked: URL, to destination: URL) throws {
+        let isLink = (try? picked.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
+        guard isLink else { return try FileManager.default.copyItem(at: picked, to: destination) }
+        let original = picked.resolvingSymlinksInPath()
+        let values = try? original.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
+        guard let values, values.isSymbolicLink != true else {
+            throw CocoaError(
+                .fileReadNoSuchFile,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "This is a link to a file that can't be opened from here. Add the original file instead."
+                ])
+        }
+        guard values.isDirectory != true else {
+            throw CocoaError(
+                .fileReadUnknown,
+                userInfo: [NSLocalizedDescriptionKey: "This is a link to a folder. Add the folder itself instead."])
+        }
+        try FileManager.default.copyItem(at: original, to: destination)
+    }
+
+    /// Which names in ImportedDocuments the saved documents of any library have, and what their files hold.
+    nonisolated struct ImportedFileList: Sendable {
+        /// There is a list, and it can't be read, so nothing says which names its documents have.
+        private(set) var isUnreadable = false
+        private var hashesByPath: [String: [String]] = [:]
+
+        /// One saved document, as far as it can be read. A list can hold an entry this version doesn't know, and through
+        /// 2026-12-25 one like that turned the check off for all the others.
+        private struct Entry: Decodable {
+            var storageRelativePath: String?
+            /// Missing from documents imported before the app kept one. Those can't be told from another file.
+            var fileHash: String?
+
+            private enum CodingKeys: String, CodingKey { case storageRelativePath, fileHash }
+
+            init(from decoder: any Decoder) throws {
+                guard let fields = try? decoder.container(keyedBy: CodingKeys.self) else { return }
+                storageRelativePath = try? fields.decode(String.self, forKey: .storageRelativePath)
+                fileHash = try? fields.decode(String.self, forKey: .fileHash)
+            }
+        }
+
+        /// The list at `url`. None yet is an empty one.
+        static func saved(at url: URL = documentsMetadataURL()) -> ImportedFileList {
+            var list = ImportedFileList()
+            do {
+                for entry in try JSONDecoder().decode([Entry].self, from: Data(contentsOf: url)) {
+                    guard let path = entry.storageRelativePath, let hash = entry.fileHash else { continue }
+                    list.hashesByPath[path.lowercased(), default: []].append(hash)
+                }
+            } catch CocoaError.fileReadNoSuchFile {
+            } catch {
+                list.isUnreadable = true
+            }
+            return list
+        }
+
+        /// A Mac's disk doesn't tell "lease.pdf" from "Lease.pdf".
+        func hashes(ofFileNamed name: String) -> [String] { hashesByPath["ImportedDocuments/\(name)".lowercased()] ?? [] }
+    }
+
+    /// SHA-256 in the form `Document.fileHash` has.
+    nonisolated static func sha256(of data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// A file's SHA-256 in the same form, or nil when it can't be read whole.
+    nonisolated static func sha256(of file: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        do {
+            while try autoreleasepool(invoking: {
+                guard let next = try handle.read(upToCount: 1_048_576), !next.isEmpty else { return false }
+                hasher.update(data: next)
+                return true
+            }) {}
+        } catch { return nil }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     nonisolated static func continuedIngestionStatusURL() -> URL {

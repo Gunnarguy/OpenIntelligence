@@ -216,10 +216,12 @@ extension RAGService {
         }
     }
 
+    /// The person's answer to the sheet for one request. Only that request: a second tap on a sheet still closing arrives
+    /// after the next request is up, and without the id it allowed that one unseen, or saved Never for it (5.9.1).
     @MainActor
-    func resolveCloudConsent(decision: CloudConsentDecision) async {
-        guard let record = pendingCloudConsent else {
-            Log.warning("resolveCloudConsent called with no pending record", category: .pipeline)
+    func resolveCloudConsent(_ id: UUID, decision: CloudConsentDecision) async {
+        guard let record = pendingCloudConsent, record.id == id else {
+            Log.warning("resolveCloudConsent called for a request that isn't pending", category: .pipeline)
             return
         }
         let provider = record.provider
@@ -255,8 +257,8 @@ extension RAGService {
         }
     }
 
-    /// A consent sheet no window showed (`CloudConsentRelay`): the question goes on without Private
-    /// Cloud Compute and nothing is remembered, unlike Don't Allow. Only the request it names: a newer
+    /// A consent sheet no window showed (`CloudConsentRelay`, `giveUpConsentUnlessShown`): the question goes on without
+    /// Private Cloud Compute and nothing is remembered, unlike Don't Allow. Only the request it names: a newer
     /// one on this engine is left alone.
     @MainActor
     func abandonCloudConsentRequest(_ id: UUID) {
@@ -269,6 +271,30 @@ extension RAGService {
             "consent.refused", ["reason": "unseen", "relay": "\(asksThroughRelay)", "background": "\(Self.appIsInBackground)"])
         CloudConsentRelay.shared.withdraw(id)
         continuation?.resume(returning: .deny)
+    }
+
+    // MARK: A sheet no window shows
+
+    /// How long a request of the chat's own engine may wait for a window to show its sheet, the same time
+    /// `CloudConsentRelay.deadline` gives an action's.
+    @MainActor static var consentSheetLimit: Duration = .seconds(15)
+    /// The engine whose sheet went unseen. The rest of that question goes on without Private Cloud Compute, where each
+    /// of a long run's steps would wait for a sheet again. The next question asks again.
+    @MainActor static weak var unseenConsentEngine: RAGService?
+
+    /// Lets a request go when no window has its sheet open after `consentSheetLimit` (5.9.1). An open sheet waits for the
+    /// person, however long that takes. Through 5.9 only an action's request had a limit. The chat's waited for good
+    /// behind another sheet, and so did the answers after it.
+    @MainActor
+    func giveUpConsentUnlessShown(_ id: UUID) {
+        let limit = Self.consentSheetLimit
+        Task { [weak self] in
+            repeat {
+                try? await Task.sleep(for: limit)
+                guard self?.pendingCloudConsent?.id == id else { return }
+            } while CloudConsentTurn.isOpen(id)
+            self?.abandonCloudConsentRequest(id)
+        }
     }
 
     /// The question that asked was stopped: its sheet closes and nothing is remembered. Through 5.9 the sheet stayed up

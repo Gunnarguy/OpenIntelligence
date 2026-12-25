@@ -81,8 +81,8 @@ extension SQLiteFullTextService {
     ///
     /// This static method sidesteps the issue entirely by opening its own
     /// read-only connection. Safe because SQLite WAL mode supports concurrent readers.
-    nonisolated static func readContentDirectly(documentId: UUID) -> String? {
-        let dbPath = directDatabaseURL.path
+    nonisolated static func readContentDirectly(documentId: UUID, from file: URL = directDatabaseURL) -> String? {
+        let dbPath = file.path
 
         // Open separate read-only connection — does NOT touch the actor's connection
         var db: OpaquePointer?

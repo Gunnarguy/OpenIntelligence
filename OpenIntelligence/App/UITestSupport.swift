@@ -88,7 +88,7 @@ import Foundation
             // A prefix this short could match a person's own document; the tests use a long one.
             guard namePrefix.count >= 8 else { return .result(value: 0) }
             let prefix = namePrefix
-            let engine = await MainActor.run { IntentSupport.engine() }
+            let engine = await MainActor.run { IntentSupport.engineForOneAction() }
             let matching = await MainActor.run { engine.documents.filter { $0.filename.hasPrefix(prefix) } }
             for document in matching {
                 try await engine.removeDocument(document)

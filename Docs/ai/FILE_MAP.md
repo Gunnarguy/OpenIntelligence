@@ -25,7 +25,7 @@ RAGService.swift:N` (map in `Docs/ai/split-2026-11-05-linemap.json`, lines as of
 | `RAGService+Storage.swift` | 1,719 | document persistence, workspace reload, vector store access, removing a deleted library's records from this device (`removeRecordsOfDeletedLibraries`, 5.8) |
 | `RAGService+Import.swift` | 1,667 | document management: `addDocument` (33-443, its steps as methods below it), the duplicate check, embedding, both stores. Split again 2026-11-07 into the three files below: |
 | `RAGService+ImportQueue.swift` | 992 | the import queue: `enqueueDocuments`, `runIngestionLoop`, pause, cancel and purge (with `purgeQueueItemsOfDeletedLibraries` and the wait for a library not on this device yet, 5.8), the re-embed kicks, `syncIngestionLiveActivity` |
-| `RAGService+ImportEnrichment.swift` | 380 | `enrichImportedDocument` and the deferred-enrichment bookkeeping (`shouldDeferEnrichment`, `deferredEnrichments`, `runDeferredEnrichmentsIfNeeded`) |
+| `RAGService+ImportEnrichment.swift` | 380 | `enrichImportedDocument` and the deferred-enrichment bookkeeping (`shouldDeferEnrichment`, `deferredEnrichments`, `runDeferredEnrichmentsIfNeeded`); from 5.9.1 also the sample a file read in pieces is enriched from (`enrichmentSampleLimit`, `learnWords`) |
 | `RAGService+IndexHealth.swift` | 887 | the embedding fingerprint, `evaluateSemanticIndexHealth`, the self-healing rebuilds, `rebuildLocalSearchIndexesFromCanonicalState` |
 | `RAGService+Deletion.swift` | 1,027 | deleting with undo |
 | `RAGService+SelfTuning.swift` | 271 | self-tuning |

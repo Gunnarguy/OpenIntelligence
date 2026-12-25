@@ -46,11 +46,20 @@ enum WorkspaceSyncError: LocalizedError {
     case sharedVectorStoreUnavailable(containerIDs: [UUID])
     /// iCloud's list of libraries moved off it isn't on this device yet. A pass without it could put one back.
     case movedOffListUnavailable
+    /// One of iCloud's lists, named as a person reads it, isn't on this device, or is missing though iCloud holds what
+    /// it should name (`requireICloudsLists`). Taken for empty, it was written over and its files were removed.
+    case listUnavailable(String)
+    /// A store's files don't belong together, as when a new list of passages arrived before its vectors. It loads empty.
+    case searchIndexIncomplete
 
     var errorDescription: String? {
         switch self {
         case .movedOffListUnavailable:
             return "iCloud hasn't finished downloading its list of libraries that were moved off iCloud, so sync waited. It will try again."
+        case let .listUnavailable(list):
+            return "iCloud hasn't finished downloading its \(list), so sync waited. It will try again."
+        case .searchIndexIncomplete:
+            return "Part of a search index hasn't arrived yet, so it was left as it is."
         case let .sharedVectorStoreUnavailable(containerIDs):
             return "iCloud has not finished downloading the search index for \(containerIDs.count) library(s). Sync was stopped so the existing index is not overwritten."
         }
@@ -101,18 +110,77 @@ struct SourcedDocument {
     let sourceRoot: URL
 }
 
-/// A library iCloud lists that isn't on this device.
-nonisolated struct ICloudLibrary: Identifiable, Equatable, Sendable {
+/// A file some record names, and its contents' SHA-256 when the record has it.
+nonisolated struct NamedFile: Sendable {
+    let path: String
+    let hash: String?
+}
+
+/// Which document has which file in one folder, so that no two different files get one name (5.9.1).
+nonisolated struct DocumentFileNames {
+    nonisolated private struct Owner {
+        let document: UUID?
+        let hash: String?
+    }
+
+    private var paths: [UUID: String] = [:]
+    /// By path in lowercase: some disks take two spellings for one file.
+    private var owners: [String: [Owner]] = [:]
+
+    init(_ others: [NamedFile]) {
+        for file in others { owners[file.path.lowercased(), default: []].append(Owner(document: nil, hash: file.hash)) }
+    }
+
+    var taken: Set<String> { Set(owners.keys) }
+
+    func path(of document: UUID) -> String? { paths[document] }
+
+    /// Whether every other record that names this path has the same contents. One file can be in two libraries.
+    func isFree(_ path: String, for document: UUID, hash: String?) -> Bool {
+        (owners[path.lowercased()] ?? []).allSatisfy { $0.document == document || ($0.hash != nil && $0.hash == hash) }
+    }
+
+    mutating func give(_ path: String, to document: UUID, hash: String?) {
+        if let before = paths[document] { owners[before.lowercased()]?.removeAll { $0.document == document } }
+        paths[document] = path
+        owners[path.lowercased(), default: []].append(Owner(document: document, hash: hash))
+    }
+}
+
+/// A library as it is named to a person, such as one iCloud lists that isn't on this device.
+nonisolated struct ICloudLibrary: Codable, Identifiable, Equatable, Sendable {
     let id: UUID
     let name: String
+}
+
+/// One line on the iCloud Sync card in Documents. Kept by what it says and of which libraries, so a later line takes the
+/// place of the one it makes untrue (5.9.1).
+nonisolated struct SyncNotice: Codable, Equatable, Sendable {
+    /// In the order they are read.
+    nonisolated enum Kind: String, Codable, Sendable, CaseIterable {
+        /// How moving a library off iCloud from Library Settings went, in `text`.
+        case moved
+        case movedOffElsewhere
+        case pausedNoPlanShown
+        case paused
+        case resumed
+        case leftInICloud
+    }
+    let kind: Kind
+    var libraries: [ICloudLibrary]
+    var text: String?
 }
 
 /// What a sync pass found that a person should be told of, besides the names it returns.
 nonisolated struct SyncPassFindings: Sendable {
     /// Libraries that became Local Only here because another device moved them off iCloud.
-    var movedOffElsewhere: [String] = []
+    var movedOffElsewhere: [ICloudLibrary] = []
     /// Libraries left in iCloud because the plan has no room for them here. Nil when the pass didn't get that far.
     var leftInICloud: [ICloudLibrary]?
+    /// Libraries whose search index couldn't be synced this time. Everything else of theirs was.
+    var indexesWaiting: [String] = []
+    /// Libraries left in iCloud because sync doesn't take the kind of search index they have.
+    var unsupportedInICloud: [String] = []
 }
 
 struct PersistedIngestionContextRecord: Codable, Sendable {
@@ -322,9 +390,11 @@ final class WorkspaceSyncService: ObservableObject {
     nonisolated static let copiesLeftInICloudDefaultsKey = "openIntelligence.workspaceSync.copiesLeftInICloud"
     /// The libraries found in iCloud that a person answered Not Now to (5.9.1).
     nonisolated static let declinedICloudLibraryIdsDefaultsKey = "openIntelligence.workspaceSync.declinedICloudLibraryIds"
-    /// The libraries last named as left in iCloud for want of room, so each is named once (5.9.1).
-    nonisolated static let namedAsLeftInICloudDefaultsKey = "openIntelligence.workspaceSync.namedAsLeftInICloud"
-    nonisolated static let syncNoticeDefaultsKey = "openIntelligence.workspaceSync.notice"
+    /// The sync mode a pass gave a library, until the app's own list has it too (5.9.1).
+    nonisolated static let modesSetBySyncDefaultsKey = "openIntelligence.workspaceSync.modesSetBySync"
+    nonisolated static let syncNoticesDefaultsKey = "openIntelligence.workspaceSync.notices"
+    /// Which line was said last of each library, so none is said again after it was answered (5.9.1).
+    nonisolated static let lastNoticeDefaultsKey = "openIntelligence.workspaceSync.lastNotice"
     nonisolated static let deviceIdentifierDefaultsKey = "openIntelligence.workspaceSync.deviceID"
     nonisolated static let lastSyncAttemptDefaultsKey = "openIntelligence.workspaceSync.lastAttemptAt"
     nonisolated static let lastSuccessfulSyncDefaultsKey = "openIntelligence.workspaceSync.lastSuccessfulSyncAt"
@@ -372,12 +442,21 @@ final class WorkspaceSyncService: ObservableObject {
     @Published var unsupportedSyncContainerNames: [String] = []
     /// What a sync changed that a person should read. Unlike `lastErrorMessage`, which the next pass clears, it stays
     /// until they answer it (5.9.1).
-    @Published private(set) var syncNotice: String?
+    @Published private(set) var syncNotices: [SyncNotice] = []
+    /// While `connectExistingICloudLibraries` runs.
+    @Published var isAddingLibraries = false
     /// The libraries iCloud has and this device doesn't, looked for while nothing here syncs (5.9.1).
     @Published var librariesFoundInICloud: [ICloudLibrary] = []
     nonisolated let passFindings = OSAllocatedUnfairLock(initialState: SyncPassFindings())
+    /// The library `moveLibraryOffICloud` is moving, for every screen that shows it.
+    @Published var libraryMovingOffICloud: ICloudLibrary?
+    /// This device's folder and iCloud's, set by a test to two folders of its own.
+    var foldersForTesting: (local: URL, shared: URL)?
+    var localWorkspaceRoot: URL { foldersForTesting?.local ?? OpenIntelligenceRuntimePaths.applicationSupportRoot() }
     var iCloudLook: Task<Void, Never>?
     var lastICloudLookAt: Date?
+    var syncRetry: Task<Void, Never>?
+    var syncRetries = 0
 
     nonisolated(unsafe) let defaults: UserDefaults
     nonisolated(unsafe) let fileManager: FileManager
@@ -396,7 +475,8 @@ final class WorkspaceSyncService: ObservableObject {
         self.fileManager = fileManager
         self.lastSyncAttemptAt = defaults.object(forKey: Self.lastSyncAttemptDefaultsKey) as? Date
         self.lastSuccessfulSyncAt = defaults.object(forKey: Self.lastSuccessfulSyncDefaultsKey) as? Date
-        self.syncNotice = defaults.string(forKey: Self.syncNoticeDefaultsKey)
+        self.syncNotices = defaults.data(forKey: Self.syncNoticesDefaultsKey)
+            .flatMap { try? JSONDecoder().decode([SyncNotice].self, from: $0) } ?? []
         Self.ensureDeviceIdentifier(in: defaults)
         activateLocalWorkspace(reason: "All libraries are local only.")
 
@@ -414,7 +494,9 @@ final class WorkspaceSyncService: ObservableObject {
             .debounce(for: .seconds(2.0), scheduler: DispatchQueue.main)
             .sink { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    _ = await self?.reconfigureIfNeeded(bootstrapBehavior: .autoMergeLibraries)
+                    // The notice is of the app's own folder, and a test's service has two others.
+                    guard let self, foldersForTesting == nil else { return }
+                    _ = await reconfigureIfNeeded(bootstrapBehavior: .autoMergeLibraries)
                 }
             }
             .store(in: &cancellables)
@@ -435,20 +517,13 @@ final class WorkspaceSyncService: ObservableObject {
         }
     }
 
-    /// Adds a line to `syncNotice`, after one not answered yet. `earlier` is a line this one makes untrue.
-    func noteSync(_ message: String, insteadOf earlier: String? = nil) {
-        var unanswered = syncNotice ?? ""
-        if let earlier { unanswered = unanswered.replacingOccurrences(of: earlier, with: "") }
-        guard !unanswered.contains(message) else { return }
-        let notice = "\(unanswered) \(message)".trimmingCharacters(in: .whitespaces)
-        syncNotice = notice
-        defaults.set(notice, forKey: Self.syncNoticeDefaultsKey)
+    func setSyncNotices(_ notices: [SyncNotice]) {
+        guard notices != syncNotices else { return }
+        syncNotices = notices
+        defaults.set(try? JSONEncoder().encode(notices), forKey: Self.syncNoticesDefaultsKey)
     }
 
-    func dismissSyncNotice() {
-        syncNotice = nil
-        defaults.removeObject(forKey: Self.syncNoticeDefaultsKey)
-    }
+    func dismissSyncNotice() { setSyncNotices([]) }
 
     /// Changes a set of ids kept in the defaults, and writes it only when it changed.
     nonisolated func changeSavedIds(_ key: String, _ change: (inout Set<String>) -> Void) {
@@ -480,7 +555,7 @@ final class WorkspaceSyncService: ObservableObject {
         guard !unsupportedSyncContainerNames.isEmpty else { return nil }
 
         let containerList = unsupportedSyncContainerNames.joined(separator: ", ")
-        return "iCloud library sync currently supports Standard Vector Store libraries only. Update these libraries before syncing: \(containerList)."
+        return "Only libraries with the Standard Vector Store can sync with iCloud, so these don't: \(containerList)."
     }
 
 }

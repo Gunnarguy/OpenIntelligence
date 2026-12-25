@@ -16,7 +16,8 @@ import Foundation
 /// while a sheet is on screen. The first window to claim a request shows it, so a second window on
 /// the Mac or iPad does not show it twice. A request that no window has shown within `deadline` is
 /// given up: the engine's question goes on without Private Cloud Compute, and nothing is
-/// remembered, unlike Don't Allow.
+/// remembered, unlike Don't Allow. A window says that its sheet is open through its `CloudConsentTurn`, so a request
+/// whose window went away with the sheet up has that limit again (5.9.1).
 @MainActor
 final class CloudConsentRelay: ObservableObject {
     static let shared = CloudConsentRelay()
@@ -38,7 +39,6 @@ final class CloudConsentRelay: ObservableObject {
     var deadline: Duration = .seconds(15)
 
     private var claimedBy: UUID?
-    private var isShown = false
     private var watchdog: Task<Void, Never>?
 
     func post(
@@ -49,7 +49,7 @@ final class CloudConsentRelay: ObservableObject {
         let incoming = Request(record: record, resolve: resolve, abandon: abandon)
         // A sheet on screen is never taken away while the person answers it. A request that comes in
         // the meantime is given up at once, and its question goes on without Private Cloud Compute.
-        if current != nil, isShown {
+        if let current, CloudConsentTurn.isOpen(current.id) {
             incoming.abandon()
             return
         }
@@ -59,9 +59,12 @@ final class CloudConsentRelay: ObservableObject {
         let id = record.id
         let deadline = deadline
         watchdog = Task { [weak self] in
-            try? await Task.sleep(for: deadline)
-            guard !Task.isCancelled else { return }
-            self?.expire(id)
+            // An open sheet waits for the person, however long that takes.
+            repeat {
+                try? await Task.sleep(for: deadline)
+                guard !Task.isCancelled, self?.current?.id == id else { return }
+            } while CloudConsentTurn.isOpen(id)
+            self?.giveUp()
         }
     }
 
@@ -71,14 +74,6 @@ final class CloudConsentRelay: ObservableObject {
         if let claimedBy { return claimedBy == window }
         claimedBy = window
         return true
-    }
-
-    /// The sheet is on screen: the request now waits for the person, however long that takes.
-    func markShown(_ id: UUID) {
-        guard current?.id == id else { return }
-        isShown = true
-        watchdog?.cancel()
-        watchdog = nil
     }
 
     /// The person's choice, passed to the engine that asked.
@@ -94,11 +89,6 @@ final class CloudConsentRelay: ObservableObject {
         clear()
     }
 
-    private func expire(_ id: UUID) {
-        guard current?.id == id, !isShown else { return }
-        giveUp()
-    }
-
     private func giveUp() {
         guard let asked = current else { return }
         clear()
@@ -111,6 +101,5 @@ final class CloudConsentRelay: ObservableObject {
         current = nil
         request = nil
         claimedBy = nil
-        isShown = false
     }
 }

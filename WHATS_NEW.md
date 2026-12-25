@@ -3,7 +3,7 @@
 What changed in each version of OpenIntelligence, newest first, through 5.9.1.  The list the app shows under Version History is [`Docs/USER_CHANGELOG.md`](Docs/USER_CHANGELOG.md).
 
 ## 5.9.1
-5.9.1 is all bug fixes.  In 5.9, Discard and Undo could lose a document and turning on iCloud Sync could remove a library.  Documents comes first, because files added right after you open the app need a step from you.
+5.9.1 is mostly bug fixes, and two things are new.  Keyword search finds words in Japanese, Chinese and Thai, and a file you opened from another app and never answered for is offered again.  In 5.9, Discard and Undo could lose a document and turning on iCloud Sync could remove a library.  Two things need you: files added right after you opened 5.9 need to be deleted and added again, and 14 Siri and Shortcuts actions now need your device unlocked, which can stop an automation you've set up.
 
 ### Documents
 
@@ -12,9 +12,26 @@ What changed in each version of OpenIntelligence, newest first, through 5.9.1.  
 - **Discard only takes out files that are still waiting.**  It could delete a finished document with the same contents, or the documents a paused rebuild hadn't reached yet.
 - **Undo brings a document back with its file.**  If you'd deleted it during a library rebuild and closed the import panel first, only the entry in the list came back.
 - **Files come in closer to how they're printed.**  A PDF page turned sideways is read whole, PowerPoint slides come in the order you see them, a Word table with merged cells keeps its columns, and "1½" is no longer stored as "11/2".  Documents you already imported keep the old reading until you delete them and add the files again.
+- **A file you opened from another app is offered again if you never answered.**  When the app closed before you tapped Add to Library or Don't Add, its copy of the file stayed in storage and nothing showed it.
+- **A large PDF or text file gets its overview and tags.**  Files already in your library get them while the app is open and not busy.
+- **If your device isn't set to English, recordings in your language are transcribed in it.**  5.9 took them for English unless the file name said another language.
+
+### Privacy, Siri and Shortcuts
+
+- **14 Siri and Shortcuts actions need your device unlocked.**  They're the ones that show what's in your library or delete from it, like Ask My Documents, Find Passages and Export Conversation.  In 5.9 none of them asked for that.  An automation that runs one while your iPhone or iPad is locked now asks you for the unlock, and can't finish without it.
+- **On-Device covers every question.**  It only covered the ones you sent in Chat.  Go Deeper, questions from Siri and Shortcuts and questions about an image could still have their answer written in Private Cloud Compute, if you'd allowed it.
+- **Illustrate asks before your answer's text leaves your device.**  On iOS, iPadOS and macOS 27, Apple makes the picture in Private Cloud Compute, and 5.9 didn't ask.  On-Device and Never stop it now.
+- **Translate runs on your device.**  It opened Apple's Translate sheet, and Apple says text can be sent to them from there unless both languages are downloaded.
+
+### Search
+
+- **Keyword search finds words in Japanese, Chinese and Thai.**  I asked 20 questions in each language about one license text, with keyword search alone, on a Mac.  The right passage came first for 18 in Japanese, 17 in Chinese and 17 in Thai, where 5.9 got 0, 0 and 3.  You don't need to add anything again.
+- **A search index the app can't read isn't treated as empty.**  5.9 could rebuild the whole library after one failed read.  Now the app tries again, and offers Rebuild if it still can't read the index.
 
 ### Answers
 
+- **The app says so when it has no documents to answer from.**  With an empty library, or when a search found nothing, Standard answered from what the model knows, and only the No Sources label told you.
+- **Fact Check in Standard lists the claims your documents don't support.**  It left them out, so an answer could read Verified with an unsupported sentence in it.
 - **A range is given whole.**  Where the document says "30-35 psi", Deep Think or Maximum could answer "35 psi".
 - **Answers in Chinese, Japanese, Korean and Russian keep all their sentences.**  Different sentences looked the same to the step that removes repeats, and all but one were dropped.
 - **The end of an answer isn't cut off.**  One that ended without a period could lose its last list items, table row or paragraph.
@@ -31,6 +48,12 @@ What changed in each version of OpenIntelligence, newest first, through 5.9.1.  
 - **Turning on iCloud Sync no longer removes a library or its documents.**  If another device had deleted the library from iCloud, turning on sync for the Local Only copy on this one deleted that too.  It now stays as Local Only, and the app tells you why.
 - **Deleting a document in a Local Only library deletes it on this device only.**
 - **A conversation you continue on two devices keeps the messages from both.**
+
+### Plans and the Mac
+
+- **A Maximum run that fails or that you stop isn't counted.**  Go Deeper uses one now when Maximum is selected, which it didn't before.  Prices and limits are the same.
+- **The plans screen says first what your device can't do.**
+- **You can save an exported conversation on the Mac.**  The Save panel didn't open, and nothing told you.
 
 ## 5.9
 5.9 is about getting the same right answer from the same documents.  An answer about one document no longer picks up an earlier answer about another, a number counts only when the document says what it is, and importing a file twice gives the same summary.

@@ -39,8 +39,7 @@ final class Night591ProjectFileTests: XCTestCase {
         }
     }
 
-    /// Through 5.9 the Mac app could only read a file the person picked, so Export Conversation saved nothing. Xcode adds
-    /// the setting's entitlement to the file's when it signs, so the two have to agree.
+    /// The entitlements file and the project's setting both say read-write.
     func testTheMacAppMayWriteAFileThePersonPicks() throws {
         let entitlements = try PropertyListDecoder().decode(
             FileAccess.self, from: Data(try text("OpenIntelligence/OpenIntelligence.entitlements").utf8))

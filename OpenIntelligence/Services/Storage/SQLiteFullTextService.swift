@@ -78,7 +78,15 @@ actor SQLiteFullTextService {
 
     var database: OpaquePointer?
     private var isInitialized = false
+    /// Documents whose text, or a part of it, could not be written since the app started (`store(text:)`).
+    var textsNotStored: Set<UUID> = []
+    /// When `text_form` could last not be added to an open database, which is then tried again.
+    private var columnFailedAt: ContinuousClock.Instant?
     private let fileManager = FileManager.default
+    /// How long an open database goes without another try for it. Each try can wait three seconds for a lock.
+    private let columnPause: Duration
+    /// Where a test keeps a database of its own.
+    private let folder: URL?
     let jsonEncoder = JSONEncoder()
 
     nonisolated static var directDatabaseURL: URL {
@@ -89,14 +97,17 @@ actor SQLiteFullTextService {
 
     /// Database file location
     var databasePath: URL {
-        let dir = AppSupportPaths.localCacheDir().appendingPathComponent("FTS5", isDirectory: true)
+        let dir = folder ?? AppSupportPaths.localCacheDir().appendingPathComponent("FTS5", isDirectory: true)
         try? fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("fulltext.sqlite")
     }
 
     // MARK: - Initialization
 
-    private init() {
+    /// The app has one, `shared`. A test names a folder, so that nothing it writes goes into the library on the device.
+    init(folder: URL? = nil, columnPause: Duration = .seconds(10)) {
+        self.folder = folder
+        self.columnPause = columnPause
         // Don't initialize in background - use ensureInitialized() for lazy init
     }
 
@@ -108,7 +119,7 @@ actor SQLiteFullTextService {
 
     /// Shutdown and close the SQLite database cleanly, executing a WAL checkpoint first.
     func shutdown() {
-        guard isInitialized, let db = database else { return }
+        guard let db = database else { return }
         
         Log.info("[SQLiteFTS5] Shutting down FTS5 database connection...", category: .vectorDB)
         
@@ -123,6 +134,7 @@ actor SQLiteFullTextService {
         sqlite3_close(db)
         database = nil
         isInitialized = false
+        columnFailedAt = nil
         Log.info("[SQLiteFTS5] FTS5 database shutdown completed cleanly.", category: .vectorDB)
     }
 
@@ -161,12 +173,17 @@ actor SQLiteFullTextService {
     /// Called automatically by all public methods
     func ensureInitialized() {
         guard !isInitialized else { return }
+        // An open database that only lacks `text_form` can be searched and written meanwhile, and the next call after a
+        // pause tries for the column again.
+        if database != nil, let columnFailedAt, columnFailedAt.duration(to: .now) < columnPause { return }
         isInitialized = initializeDatabase()
     }
 
     /// Initialize SQLite database with FTS5 table
+    /// - Returns: false when it could not be opened, or is open without the `text_form` column.
     @discardableResult
     private func initializeDatabase() -> Bool {
+        if database != nil { return addTextForm() }
         let path = databasePath.path
 
         guard sqlite3_open(path, &database) == SQLITE_OK else {
@@ -309,7 +326,7 @@ actor SQLiteFullTextService {
         _ = execute(sql: "CREATE INDEX IF NOT EXISTS idx_chunk_table_rows_document ON chunk_table_rows(document_id)")
         _ = execute(sql: "CREATE INDEX IF NOT EXISTS idx_chunk_table_rows_chunk ON chunk_table_rows(chunk_id)")
 
-        for migration in ColumnMigration.allCases {
+        for migration in ColumnMigration.allCases where migration != .documentMetaTextForm {
             ensureColumnExists(migration)
         }
 
@@ -346,8 +363,21 @@ actor SQLiteFullTextService {
         _ = execute(sql: createSemanticQueryCacheSQL)
         _ = execute(sql: "CREATE INDEX IF NOT EXISTS idx_semantic_query_cache_container ON semantic_query_cache(container_id)")
 
-        return true
+        return addTextForm()
     }
+
+    /// Adds `text_form` to a database an earlier version made. A full disk or a lock can stop it.
+    private func addTextForm() -> Bool {
+        let added = ensureColumnExists(.documentMetaTextForm)
+        columnFailedAt = added ? nil : .now
+        if !added {
+            Log.warning("[SQLiteFTS5] document_meta has no text_form yet, so it is tried again later", category: .vectorDB)
+        }
+        return added
+    }
+
+    /// Whether `document_meta` has the `text_form` column.
+    var hasTextForm: Bool { isInitialized }
 
     // NOTE: Bulk backfill removed — caused actor thread blocking.
     // Individual documents are migrated on-demand in readFromFTS5Fallback().
@@ -465,7 +495,7 @@ actor SQLiteFullTextService {
                  .chunkTableRowsExtractionQuality:
                 return "REAL NOT NULL DEFAULT 0"
             // 1 for a document written with `KeywordText.indexed`. 5.9 and earlier leave it at 0, which is how
-            // `splitStoredText` finds their rows.
+            // `splitStoredText` finds their rows. 2 while it writes a very long one again.
             case .chunkTableRowsIsLowQuality, .documentMetaTextForm:
                 return "INTEGER NOT NULL DEFAULT 0"
             case .chunkStructuredExtractionSource, .chunkTableRowsExtractionSource:
@@ -474,8 +504,10 @@ actor SQLiteFullTextService {
         }
     }
 
-    private func ensureColumnExists(_ migration: ColumnMigration) {
-        guard let db = database else { return }
+    /// - Returns: whether the column is there now.
+    @discardableResult
+    private func ensureColumnExists(_ migration: ColumnMigration) -> Bool {
+        guard let db = database else { return false }
 
         // Defense in depth on top of the closed enum: identifier-shape
         // validation (#27) and identifier/literal quoting (#55). The enum makes
@@ -485,25 +517,25 @@ actor SQLiteFullTextService {
         guard migration.table.range(of: identifier, options: .regularExpression) != nil,
               migration.column.range(of: identifier, options: .regularExpression) != nil else {
             Log.error("[SQLiteFTS5] Rejected malformed migration identifier for \(migration.table).\(migration.column)", category: .vectorDB)
-            return
+            return false
         }
 
         // PRAGMA takes a single-quoted literal; DDL identifiers are double-quoted.
         let pragmaTable = "'" + migration.table.replacingOccurrences(of: "'", with: "''") + "'"
         let pragmaSQL = "PRAGMA table_info(\(pragmaTable))"
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, pragmaSQL, -1, &statement, nil) == SQLITE_OK else { return }
+        guard sqlite3_prepare_v2(db, pragmaSQL, -1, &statement, nil) == SQLITE_OK else { return false }
         defer { sqlite3_finalize(statement) }
 
         while sqlite3_step(statement) == SQLITE_ROW {
             if let namePtr = sqlite3_column_text(statement, 1), String(cString: namePtr) == migration.column {
-                return
+                return true
             }
         }
 
         let quotedTable = "\"" + migration.table.replacingOccurrences(of: "\"", with: "\"\"") + "\""
         let quotedColumn = "\"" + migration.column.replacingOccurrences(of: "\"", with: "\"\"") + "\""
-        _ = execute(sql: "ALTER TABLE \(quotedTable) ADD COLUMN \(quotedColumn) \(migration.definition)")
+        return execute(sql: "ALTER TABLE \(quotedTable) ADD COLUMN \(quotedColumn) \(migration.definition)")
     }
 
     private func structuredTextQualityScore(_ text: String) -> Double {
@@ -594,8 +626,10 @@ actor SQLiteFullTextService {
         // Note: FTS5 porter stemmer handles morphological variants automatically
         // ("running" → "run", "oils" → "oil"), so AND won't miss inflected forms.
         //
-        // FTS5 has no implicit AND beside a parenthesis, so it is written out where a term has one (`keywordTerm`).
-        return terms.joined(separator: terms.contains { $0.hasPrefix("(") } ? " AND " : " ")
+        // FTS5 has no implicit AND beside a parenthesis, so it is written out where a term has one (`keywordTerm`). A
+        // written AND wants a hit for every term, and the index holds nothing for one like ">=", which is left out.
+        guard terms.contains(where: { $0.hasPrefix("(") }) else { return terms.joined(separator: " ") }
+        return terms.filter(KeywordText.hasWordCharacter).joined(separator: " AND ")
     }
 
     /// Build an OR-based FTS5 query for broad recall (fallback when AND returns nothing)
@@ -627,9 +661,10 @@ actor SQLiteFullTextService {
             "show", "shows", "tell", "tells"
         ]
 
+        let inJapanese = KeywordText.isJapanese(question)
         var terms: [String] = []
         var grammar: [String] = []
-        for stretch in question.lowercased().split(whereSeparator: { $0.isWhitespace || $0.isNewline }) {
+        for stretch in KeywordText.scripted(question).lowercased().split(whereSeparator: { $0.isWhitespace || $0.isNewline }) {
             let word = String(stretch).trimmingCharacters(in: .punctuationCharacters)
             guard KeywordText.isUnspaced(word) else {
                 if word.count >= 2 && !ftsStop.contains(word) { terms.append(Self.keywordTerm(word)) }
@@ -637,7 +672,7 @@ actor SQLiteFullTextService {
             }
             // A stretch of Chinese, Japanese or Thai is several words (5.9.1). Through 5.9 it was looked up as one.
             for part in KeywordText.words(in: word) where !ftsStop.contains(part) {
-                if KeywordText.isGrammar(part) {
+                if KeywordText.isGrammar(part, inJapanese: inJapanese) {
                     grammar.append(Self.keywordTerm(part))
                 } else {
                     terms.append(Self.keywordTerm(part))
@@ -648,7 +683,7 @@ actor SQLiteFullTextService {
     }
 
     /// One word as FTS5 is asked for it: quoted, its letters in a row where the index holds letters (`KeywordText`),
-    /// and in each way its digits can be written, so "CO2" finds CO₂ and "CO₂" finds CO2 (5.9.1).
+    /// and in each way its digits can be written, so "CO2", "CO₂" and "CO_2" find each other (5.9.1).
     nonisolated static func keywordTerm(_ word: String) -> String {
         let forms = KeywordText.digitForms(word).map {
             "\"" + KeywordText.phrase($0).replacingOccurrences(of: "\"", with: "\"\"") + "\""

@@ -70,7 +70,7 @@ extension WorkspaceSyncService {
 
     func startObservingSharedWorkspace(at root: URL) {
         let standardizedRoot = root.standardizedFileURL
-        guard metadataQuery == nil || monitoredWorkspaceRoot != standardizedRoot else { return }
+        guard metadataQuery == nil || monitoredWorkspaceRoot != standardizedRoot, foldersForTesting == nil else { return }
 
         stopObservingSharedWorkspace()
 
@@ -199,7 +199,8 @@ extension WorkspaceSyncService {
         return hasher.finalize()
     }
 
-    @concurrent nonisolated func copyItem(at source: URL, to destination: URL) async throws {
+    /// With `onlyIfAbsent`, a file that has come to be at the destination meanwhile stays as it is.
+    @concurrent nonisolated func copyItem(at source: URL, to destination: URL, onlyIfAbsent: Bool = false) async throws {
         try ensureDirectory(destination.deletingLastPathComponent())
         if source.hasDirectoryPath {
             try fileManager.copyItem(at: source, to: destination)
@@ -207,7 +208,7 @@ extension WorkspaceSyncService {
         }
 
         try await Task.detached {
-            try Self.coordinatedCopyItem(at: source, to: destination)
+            try Self.coordinatedCopyItem(at: source, to: destination, onlyIfAbsent: onlyIfAbsent)
         }.value
     }
 
@@ -215,7 +216,10 @@ extension WorkspaceSyncService {
         try fileManager.createDirectory(at: url, withIntermediateDirectories: true)
     }
 
-    nonisolated func nextAvailableImportedDocumentURL(in sharedRoot: URL, preferredFileName: String) -> URL {
+    /// `taken` is paths some record in the folder names, in lowercase, whether or not their files are there.
+    nonisolated func nextAvailableImportedDocumentURL(
+        in sharedRoot: URL, preferredFileName: String, taken: Set<String>
+    ) -> URL {
         let importedDocumentsDirectory = sharedRoot.appendingPathComponent(Self.importedDocumentsFolderName, isDirectory: true)
         try? ensureDirectory(importedDocumentsDirectory)
 
@@ -228,7 +232,8 @@ extension WorkspaceSyncService {
         var candidateURL = importedDocumentsDirectory.appendingPathComponent(candidateName)
         var counter = 2
 
-        while fileManager.fileExists(atPath: candidateURL.path) {
+        while ubiquitousItemExists(at: candidateURL)
+            || taken.contains("\(Self.importedDocumentsFolderName)/\(candidateName)".lowercased()) {
             candidateName = ext.isEmpty ? "\(stem)-\(counter)" : "\(stem)-\(counter).\(ext)"
             candidateURL = importedDocumentsDirectory.appendingPathComponent(candidateName)
             counter += 1
@@ -245,14 +250,15 @@ extension WorkspaceSyncService {
         return String(filePath.dropFirst(rootPrefix.count))
     }
 
-    /// The small lists a sync pass reads and rewrites on the main actor (5.8, `waitUntilSyncFilesAreFree`), which every
-    /// device rewrites and iCloud holds while it uploads them. Not the vector stores: the pass reads those only when
+    /// The small lists a sync pass reads and rewrites (5.8, `waitUntilSyncFilesAreFree`), which every device rewrites
+    /// and iCloud holds while it uploads them. Not the vector stores: the pass reads those only when
     /// their signature changed, and through `ensureItemsAvailableLocally`, which has its own limit; a wait on one could
     /// last a whole download. Not iCloud's conflict copies ("documents_metadata 3.json"), which the pass never reads.
     nonisolated static func syncFilesToWaitFor(in root: URL, fileManager: FileManager = .default) -> [URL] {
         let lists: Set<String> = [
             "containers.json", "documents_metadata.json", "deleted_documents.json", "deleted_containers.json",
             "ingestion_queue.json", EvidenceThreadStore.deletedThreadsFileName, movedOffLibrariesFileName,
+            deletedDocumentFilesFileName,
         ]
         guard let items = try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else {
             return []
@@ -260,22 +266,22 @@ extension WorkspaceSyncService {
         return items.filter { lists.contains($0.lastPathComponent) }.sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
-    /// Waits, off the main thread, until no other process holds the lists a pass is about to read, before the pass
-    /// reads them on the main actor as it always has (5.8). Gives up after `timeout` and lets the pass go on.
+    /// Waits, off the main actor, until no other process holds the lists a pass is about to read (5.8). Gives up after
+    /// `timeout` and lets the pass go on.
     ///
-    /// Why: on the owner's Mac on 2026-11-03 the window froze at launch while the pass waited in `NSFileCoordinator`
-    /// for iCloud to release `deleted_documents.json` (`sample`: the main thread in `_blockOnAccessClaim` for all 4 s,
-    /// at about 1% CPU). Moving the pass itself off the main thread was tried and taken back the same day: a refuting
-    /// review showed the pass's read-merge-write steps, which run with no `await` on the main actor, would then let the
-    /// app's own writes land between a read and its write, so a deletion could be overwritten and come back on every
-    /// device. So the pass is unchanged and this runs first, at the `await` that already followed
-    /// `prepareWorkspaceDownloads`: one coordinated read of every list, granted once iCloud has finished with all of
-    /// them, so the pass's own reads find them free. iCloud can take a file again in the moment between, which this
-    /// narrows and doesn't close. A list iCloud has evicted is listed as ".name.icloud" and isn't waited for.
+    /// Why: on the owner's Mac on 2026-11-03 the window froze at launch while the pass, which ran on the main actor
+    /// then, waited in `NSFileCoordinator` for iCloud to release `deleted_documents.json` (`sample`: the main thread in
+    /// `_blockOnAccessClaim` for all 4 s, at about 1% CPU). Since 5.9 the pass runs off the main actor
+    /// (`synchronizeConfiguredLibraries`), so such a wait no longer stops the window. This still keeps a pass from
+    /// starting while iCloud holds a list: one coordinated read of every list, granted once iCloud has finished with
+    /// all of them. iCloud can take a file again in the moment between, which this narrows and doesn't close.
     ///
+    /// Off the main actor, the app's own writes can land between a pass's read of a list and its write. So each list is
+    /// changed under one claim that spans both (`coordinatedMergeData`), never written from an earlier read.
+    ///
+    /// A list iCloud has evicted is listed as ".name.icloud" and isn't waited for here (`requireICloudsLists` does).
     /// The limit: a claim nobody releases would otherwise hold every later pass, since a pass that hasn't finished
-    /// makes the next one wait its turn. After `timeout` the pass reads as it did before 5.8, which can block the main
-    /// thread again but can't hang sync for good.
+    /// makes the next one wait its turn.
     @concurrent nonisolated static func waitUntilSyncFilesAreFree(
         in roots: [URL], timeout: Duration = .seconds(20)
     ) async {
@@ -317,13 +323,12 @@ extension WorkspaceSyncService {
     /// Why: on the owner's iCloud on 2026-11-03 there were 497, every one for a library in neither device's list and
     /// none with an original, so nothing could read them. Earlier versions wrote these files without coordination, so
     /// two devices writing at once left a copy (the newest was from 2026-09-10, since that was fixed), and deleting a
-    /// library removed its files but never their copies. A copy whose library still exists, or whose original is still
-    /// there, could hold something the original lacks and is kept.
+    /// library removed its files but never their copies. A copy whose library isn't recorded as deleted, or whose
+    /// original is still there, could hold something the original lacks and is kept.
     nonisolated static func orphanedConflictCopies(
-        in root: URL, libraryIds: Set<UUID>, fileManager: FileManager = .default
+        in root: URL, deletedLibraries: Set<UUID>, fileManager: FileManager = .default
     ) -> [URL] {
-        // With no library known on either side the lists weren't read, and every library would look deleted.
-        guard !libraryIds.isEmpty,
+        guard !deletedLibraries.isEmpty,
             let items = try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
         else {
             return []
@@ -335,7 +340,7 @@ extension WorkspaceSyncService {
             let range = NSRange(name.startIndex..., in: name)
             guard let match = regex.firstMatch(in: name, range: range),
                 let idRange = Range(match.range(at: 2), in: name), let id = UUID(uuidString: String(name[idRange])),
-                !libraryIds.contains(id)
+                deletedLibraries.contains(id)
             else { return false }
             // The original is the name without iCloud's number: "transcript_<id>.json".
             let original = name.replacingOccurrences(of: #" [0-9]+\.(json|bin)$"#, with: ".$1", options: .regularExpression)
@@ -348,8 +353,8 @@ extension WorkspaceSyncService {
     /// Removes `orphanedConflictCopies` from the iCloud workspace, off the main thread (5.8). Nothing in the app reads
     /// or writes a file with iCloud's number in its name, so this can't race the app's own writes. Each run's count
     /// goes to the trace and, in a development build, the event journal.
-    @concurrent nonisolated static func removeOrphanedConflictCopies(in root: URL, libraryIds: Set<UUID>) async {
-        let copies = orphanedConflictCopies(in: root, libraryIds: libraryIds)
+    @concurrent nonisolated static func removeOrphanedConflictCopies(in root: URL, deletedLibraries: Set<UUID>) async {
+        let copies = orphanedConflictCopies(in: root, deletedLibraries: deletedLibraries)
         guard !copies.isEmpty else { return }
         var removed = 0
         var failed = 0
@@ -443,8 +448,10 @@ extension WorkspaceSyncService {
     ///
     /// Keep `transform` cheap and free of I/O or `await`. Anything slow belongs
     /// outside, computed optimistically and reconciled here.
+    /// `announced` is false for a change that is one step of a longer one, which a sync pass shouldn't start in.
     nonisolated static func coordinatedMergeData(
         at url: URL,
+        announced: Bool = true,
         transform: (Data?) throws -> Data
     ) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -489,7 +496,7 @@ extension WorkspaceSyncService {
 
         // The notification is gated on the same condition. Announcing a change that did not
         // happen is the other half of the loop: it feeds the debounced reconfigure directly.
-        if didChangeBytes,
+        if didChangeBytes, announced,
            url.path.hasPrefix(OpenIntelligenceRuntimePaths.applicationSupportRoot().path),
            !WorkspaceSyncService.isSyncWriteInProgress {
             NotificationCenter.default.post(name: .localWorkspaceDidChange, object: nil)
@@ -524,7 +531,7 @@ extension WorkspaceSyncService {
         }
     }
 
-    nonisolated static func coordinatedCopyItem(at source: URL, to destination: URL) throws {
+    nonisolated static func coordinatedCopyItem(at source: URL, to destination: URL, onlyIfAbsent: Bool = false) throws {
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
 
         let coordinator = NSFileCoordinator(filePresenter: nil)
@@ -540,6 +547,7 @@ extension WorkspaceSyncService {
             options: .forReplacing,
             error: &coordinationError
         ) { coordinatedSourceURL, coordinatedDestinationURL in
+            if onlyIfAbsent, FileManager.default.fileExists(atPath: coordinatedDestinationURL.path) { return }
             do {
                 wrote = try replaceItemIfDifferent(at: coordinatedDestinationURL, withCopyOf: coordinatedSourceURL)
             } catch {
@@ -587,9 +595,12 @@ extension WorkspaceSyncService {
             staging = try fileManager.url(
                 for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: destination, create: true)
         } catch {
-            // No replacement folder on this volume: fall back to what every earlier build did.
-            try fileManager.removeItem(at: destination)
-            try fileManager.copyItem(at: source, to: destination)
+            // No replacement folder on this volume: written beside it first, so the old file goes only once the new one
+            // is whole.
+            let beside = destination.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).incoming")
+            defer { try? fileManager.removeItem(at: beside) }
+            try fileManager.copyItem(at: source, to: beside)
+            _ = try fileManager.replaceItemAt(destination, withItemAt: beside)
             return true
         }
         defer { try? fileManager.removeItem(at: staging) }
@@ -601,8 +612,8 @@ extension WorkspaceSyncService {
 
     /// Replaces a vector store's files in iCloud with the ones in `staged`, under one coordinated
     /// claim on all of them (5.7), so neither iCloud nor another reader on this device sees a mix
-    /// of old and new files. A file missing from `staged` is removed. `destinations[i]` takes
-    /// `staged[i]`.
+    /// of old and new files. With a file missing from `staged` it throws and touches nothing: half a store
+    /// loads empty. `destinations[i]` takes `staged[i]`.
     ///
     /// Through 5.6 sync wrote a store into iCloud by opening it there, clearing it (which deletes
     /// its files) and writing new ones, with no coordination, so iCloud could upload a store whose
@@ -610,6 +621,9 @@ extension WorkspaceSyncService {
     /// that loads empty.
     @concurrent nonisolated static func coordinatedReplaceItems(at destinations: [URL], with staged: [URL]) async throws {
         precondition(destinations.count == staged.count)
+        guard staged.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
         let intents = destinations.map { NSFileAccessIntent.writingIntent(with: $0, options: .forReplacing) }
         let coordinator = NSFileCoordinator(filePresenter: nil)
         let queue = OperationQueue()
@@ -623,14 +637,10 @@ extension WorkspaceSyncService {
                 do {
                     for (intent, source) in zip(intents, staged) {
                         let destination = intent.url
-                        if fileManager.fileExists(atPath: source.path) {
-                            if fileManager.fileExists(atPath: destination.path) {
-                                _ = try fileManager.replaceItemAt(destination, withItemAt: source)
-                            } else {
-                                try fileManager.moveItem(at: source, to: destination)
-                            }
-                        } else if fileManager.fileExists(atPath: destination.path) {
-                            try fileManager.removeItem(at: destination)
+                        if fileManager.fileExists(atPath: destination.path) {
+                            _ = try fileManager.replaceItemAt(destination, withItemAt: source)
+                        } else {
+                            try fileManager.moveItem(at: source, to: destination)
                         }
                     }
                     continuation.resume()
@@ -639,6 +649,29 @@ extension WorkspaceSyncService {
                 }
             }
         }
+    }
+
+    /// Writes a file only while it still holds `expected`, nil for no file, under one claim that spans both. Says whether
+    /// it did.
+    nonisolated static func replace(_ url: URL, holding expected: Data?, with data: Data, dated date: Date) throws -> Bool {
+        var coordinationError: NSError?
+        var writeError: Error?
+        var isWritten = false
+        let coordinator = NSFileCoordinator(filePresenter: nil)
+        coordinator.coordinate(writingItemAt: url, options: .forMerging, error: &coordinationError) { url in
+            let exists = FileManager.default.fileExists(atPath: url.path)
+            guard exists ? (try? Data(contentsOf: url)) == expected && expected != nil : expected == nil else { return }
+            do {
+                try data.write(to: url, options: .atomic)
+                isWritten = true
+                try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+            } catch {
+                writeError = error
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        if let writeError { throw writeError }
+        return isWritten
     }
 
     /// How many iCloud conflict copies of the per-library files sit in `root`: names such as

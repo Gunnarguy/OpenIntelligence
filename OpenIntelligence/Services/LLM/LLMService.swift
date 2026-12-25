@@ -81,11 +81,15 @@ struct LLMStreamEvent: Sendable {
     let text: String
     let reasoning: String?
     let isFinal: Bool
+    /// Whether a Deep Think or Maximum run wrote it. False for Standard, also when a run was handed to it, and for a
+    /// direct reply. The chat keeps this with an answer it hasn't saved yet (5.9.1).
+    let isFromLongRun: Bool
 
-    init(text: String, reasoning: String? = nil, isFinal: Bool) {
+    init(text: String, reasoning: String? = nil, isFinal: Bool, isFromLongRun: Bool = false) {
         self.text = text
         self.reasoning = reasoning
         self.isFinal = isFinal
+        self.isFromLongRun = isFromLongRun
     }
 }
 
@@ -134,8 +138,11 @@ enum LLMStreamingContext {
 
     static func emit(text: String, reasoning: String? = nil, isFinal: Bool) {
         guard let handler = handler else { return }
+        // Set only inside `AgenticOrchestrator.execute`.
+        let isFromLongRun = finalAnswerHandler != nil
         Task {
-            await handler(LLMStreamEvent(text: text, reasoning: reasoning, isFinal: isFinal))
+            await handler(
+                LLMStreamEvent(text: text, reasoning: reasoning, isFinal: isFinal, isFromLongRun: isFromLongRun))
         }
     }
 }
